@@ -80,7 +80,7 @@ headerbar.flat-header button:checked {
 }
 headerbar.flat-header box.view-mode-group {
     background-color: $group_bg;
-    border: 1px solid $group_line;
+    border-width: 0;
     border-radius: 8px;
     padding: 2px;
 }
@@ -132,7 +132,6 @@ CHROME_PALETTES = {
         "checked": "rgba(255, 255, 255, 0.14)",
         "disabled": "rgba(230, 237, 243, 0.32)",
         "group_bg": "rgba(255, 255, 255, 0.055)",
-        "group_line": "rgba(255, 255, 255, 0.09)",
     },
     "light": {
         "bg": "#ffffff",
@@ -142,7 +141,6 @@ CHROME_PALETTES = {
         "checked": "rgba(0, 0, 0, 0.10)",
         "disabled": "rgba(27, 31, 36, 0.32)",
         "group_bg": "rgba(0, 0, 0, 0.035)",
-        "group_line": "rgba(0, 0, 0, 0.08)",
     },
 }
 
