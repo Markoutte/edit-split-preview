@@ -30,6 +30,9 @@ Node runtime, no network access required.
   Multiple selected columns open a combined line chart: pick the X axis in the
   chart modal and all selected numeric columns become Y series. Series share
   one Y scale, so compare values with the same unit.
+- Hover any chart for an exact readout: a crosshair and point highlight show the
+  row or X value and every series value. Frequency bars show the category count
+  and share.
 - CSV options for separator (auto, comma, semicolon, tab, pipe or custom),
   quote character, first-row header, whitespace trimming, empty rows, row
   numbers and cell wrapping. Settings are remembered.
@@ -206,6 +209,8 @@ close. The theme and view mode are remembered between launches.
   categories. Several columns open a combined multi-series line chart with an
   X-axis selector and a colour legend. The chart uses the current table order,
   so sort by a date column first for a chronological axis.
+- Move the pointer over a chart for a crosshair and an exact tooltip with the
+  row/X value and each series value. Frequency bars show count and share.
 - Numeric series share one Y scale; choose columns with the same unit (for
   example revenue and cost, not revenue and unit count).
 - Ragged rows are padded with empty cells and reported. The footer shows the

@@ -2067,9 +2067,8 @@ function svgText(parent, x, y, text, className, anchor) {
 }
 
 function chartTitle(svg, title, description) {
-  const titleElement = svgEl('title');
-  titleElement.textContent = title;
-  svg.appendChild(titleElement);
+  // Do not add an SVG <title>: WebKit would show its own black tooltip on top
+  // of the chart's interactive hover card.
   const descElement = svgEl('desc');
   descElement.textContent = description;
   svg.appendChild(descElement);
@@ -2082,6 +2081,168 @@ function chartNumber(value) {
   return Math.abs(rounded) >= 1000
     ? rounded.toLocaleString('en-US', { maximumFractionDigits: 1 })
     : String(rounded);
+}
+
+function chartExact(value) {
+  if (!isFinite(value)) return '';
+  return Number.isInteger(value)
+    ? value.toLocaleString('en-US')
+    : String(value);
+}
+
+function attachChartHover(svg) {
+  const spec = svg.__chartHover;
+  if (!spec) return;
+  const host = svg.parentElement;
+  if (!host) return;
+
+  const tooltip = document.createElement('div');
+  tooltip.className = 'chart-tooltip';
+  tooltip.hidden = true;
+  host.appendChild(tooltip);
+
+  const hit = svgEl('rect', {
+    x: spec.plotLeft,
+    y: spec.plotTop,
+    width: Math.max(0, spec.plotRight - spec.plotLeft),
+    height: Math.max(0, spec.plotBottom - spec.plotTop),
+    class: 'chart-hit',
+  });
+  svg.appendChild(hit);
+
+  const markers = [];
+  let crosshair = null;
+  if (spec.kind === 'x') {
+    crosshair = svgEl('line', {
+      x1: spec.plotLeft,
+      y1: spec.plotTop,
+      x2: spec.plotLeft,
+      y2: spec.plotBottom,
+      class: 'chart-crosshair',
+    });
+    crosshair.style.visibility = 'hidden';
+    svg.appendChild(crosshair);
+    (spec.markerColors || []).forEach((color) => {
+      const marker = svgEl('circle', {
+        cx: 0,
+        cy: 0,
+        r: 4.5,
+        class: 'chart-hover-point',
+      });
+      if (color) marker.style.fill = color;
+      marker.style.visibility = 'hidden';
+      svg.appendChild(marker);
+      markers.push(marker);
+    });
+    svg.style.cursor = 'crosshair';
+  } else {
+    svg.style.cursor = 'default';
+  }
+
+  const clear = () => {
+    tooltip.hidden = true;
+    if (crosshair) crosshair.style.visibility = 'hidden';
+    markers.forEach((marker) => {
+      marker.style.visibility = 'hidden';
+    });
+    if (spec.bars) spec.bars.forEach((bar) => bar.classList.remove('hover'));
+  };
+
+  const show = (event) => {
+    const rect = svg.getBoundingClientRect();
+    const view = svg.viewBox.baseVal;
+    if (!rect.width || !rect.height || !view.width || !view.height) return;
+    const point = {
+      x: ((event.clientX - rect.left) / rect.width) * view.width,
+      y: ((event.clientY - rect.top) / rect.height) * view.height,
+    };
+
+    let index = -1;
+    if (spec.kind === 'x') {
+      if (point.x < spec.plotLeft || point.x > spec.plotRight) {
+        clear();
+        return;
+      }
+      let best = Infinity;
+      spec.xs.forEach((x, candidate) => {
+        const distance = Math.abs(x - point.x);
+        if (distance < best) {
+          best = distance;
+          index = candidate;
+        }
+      });
+    } else if (spec.kind === 'bar') {
+      index = spec.indexAt(point);
+    }
+    if (index < 0) {
+      clear();
+      return;
+    }
+
+    const data = spec.tooltip(index);
+    tooltip.replaceChildren();
+    const title = document.createElement('div');
+    title.className = 'chart-tooltip-title';
+    title.textContent = data.title;
+    tooltip.appendChild(title);
+    (data.rows || []).forEach((row) => {
+      const line = document.createElement('div');
+      line.className = 'chart-tooltip-row';
+      if (row.color) {
+        const swatch = document.createElement('span');
+        swatch.className = 'chart-tooltip-swatch';
+        swatch.style.backgroundColor = row.color;
+        line.appendChild(swatch);
+      }
+      const label = document.createElement('span');
+      label.className = 'chart-tooltip-label';
+      label.textContent = row.label;
+      line.appendChild(label);
+      const value = document.createElement('span');
+      value.className = 'chart-tooltip-value';
+      value.textContent = row.value;
+      line.appendChild(value);
+      tooltip.appendChild(line);
+    });
+    tooltip.hidden = false;
+
+    if (crosshair) {
+      const x = spec.xs[index];
+      crosshair.setAttribute('x1', x);
+      crosshair.setAttribute('x2', x);
+      crosshair.style.visibility = 'visible';
+      const positions = spec.markersAt ? spec.markersAt(index) : [];
+      markers.forEach((marker, markerIndex) => {
+        const position = positions[markerIndex];
+        if (!position) {
+          marker.style.visibility = 'hidden';
+          return;
+        }
+        marker.setAttribute('cx', position.x);
+        marker.setAttribute('cy', position.y);
+        marker.style.visibility = 'visible';
+      });
+    }
+    if (spec.bars) {
+      spec.bars.forEach((bar, barIndex) => {
+        bar.classList.toggle('hover', barIndex === index);
+      });
+    }
+
+    const hostRect = host.getBoundingClientRect();
+    let left = event.clientX - hostRect.left + 14;
+    let top = event.clientY - hostRect.top - tooltip.offsetHeight - 12;
+    if (top < 4) top = event.clientY - hostRect.top + 18;
+    const maxLeft = host.clientWidth - tooltip.offsetWidth - 6;
+    left = Math.max(6, Math.min(left, maxLeft));
+    tooltip.style.left = left + 'px';
+    tooltip.style.top = top + 'px';
+  };
+
+  svg.addEventListener('pointermove', show);
+  svg.addEventListener('pointerdown', show);
+  svg.addEventListener('pointerleave', clear);
+  svg.addEventListener('pointercancel', clear);
 }
 
 function truncateChartLabel(value, max) {
@@ -2202,6 +2363,28 @@ function numericChartSvg(info) {
       );
     });
 
+  if (points.length) {
+    svg.__chartHover = {
+      kind: 'x',
+      plotLeft: L,
+      plotRight: W - R,
+      plotTop: T,
+      plotBottom: T + plotH,
+      xs: points.map((point) => point.x),
+      markerColors: [null],
+      markersAt(index) {
+        return [{ x: points[index].x, y: points[index].y }];
+      },
+      tooltip(index) {
+        const item = points[index].item;
+        return {
+          title: 'Row ' + (item.sourceIndex + 1),
+          rows: [{ label: info.label, value: chartExact(item.value) }],
+        };
+      },
+    };
+  }
+
   return svg;
 }
 
@@ -2217,6 +2400,7 @@ function categoricalChartSvg(info) {
   const H = Math.max(220, T + B + items.length * rowHeight);
   const plotW = W - L - R;
   const maxCount = Math.max(...items.map((item) => item.count), 1);
+  const bars = [];
 
   const svg = svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img' });
   chartTitle(
@@ -2254,8 +2438,34 @@ function categoricalChartSvg(info) {
     barTitle.textContent = item.label + ': ' + formatCount(item.count);
     bar.appendChild(barTitle);
     svg.appendChild(bar);
+    bars.push(bar);
     svgText(svg, L + barWidth + 8, y + barHeight * 0.72, formatCount(item.count), 'chart-value');
   });
+
+  svg.__chartHover = {
+    kind: 'bar',
+    plotLeft: L,
+    plotRight: W - R,
+    plotTop: T,
+    plotBottom: H - B,
+    bars,
+    indexAt(point) {
+      if (point.x < L || point.x > W - R) return -1;
+      const index = Math.floor((point.y - T) / rowHeight);
+      return index >= 0 && index < items.length ? index : -1;
+    },
+    tooltip(index) {
+      const item = items[index];
+      const rows = [{ label: 'Count', value: formatCount(item.count) }];
+      if (info.total) {
+        rows.push({
+          label: 'Share',
+          value: ((item.count / info.total) * 100).toFixed(1) + '%',
+        });
+      }
+      return { title: item.label, rows };
+    },
+  };
 
   return svg;
 }
@@ -2370,6 +2580,10 @@ function multiLineChartSvg(data, selected, x, yColumns) {
       points,
     };
   });
+
+  const valuesBySeries = series.map(
+    (item) => new Map(item.points.map((point) => [point.index, point.value]))
+  );
 
   const values = series.flatMap((item) => item.points.map((point) => point.value));
   if (!values.length) return null;
@@ -2510,6 +2724,36 @@ function multiLineChartSvg(data, selected, x, yColumns) {
       label.appendChild(full);
     });
 
+  svg.__chartHover = {
+    kind: 'x',
+    plotLeft: L,
+    plotRight: W - R,
+    plotTop: T,
+    plotBottom: T + plotH,
+    xs: rows.map((_, index) => xFor(index)),
+    markerColors: series.map((item) => item.color),
+    markersAt(index) {
+      return valuesBySeries.map((valuesForSeries) => {
+        const value = valuesForSeries.get(index);
+        return value === undefined ? null : { x: xFor(index), y: yFor(value) };
+      });
+    },
+    tooltip(index) {
+      const title = x === 'row' ? 'Row ' + xLabels[index] : xLabels[index];
+      return {
+        title,
+        rows: series.map((item, seriesIndex) => {
+          const value = valuesBySeries[seriesIndex].get(index);
+          return {
+            label: item.label,
+            value: value === undefined ? '—' : chartExact(value),
+            color: item.color,
+          };
+        }),
+      };
+    },
+  };
+
   return svg;
 }
 
@@ -2566,6 +2810,7 @@ function drawCsvChart() {
   }
 
   dom.chartBody.replaceChildren(svg);
+  attachChartHover(svg);
   updateChartLegend(data, yColumns);
   dom.chartNote.textContent =
     formatCount(sortCsvRows(data, state.csvSort).length) +
@@ -2604,9 +2849,10 @@ function openCsvChart() {
       info.type === 'numeric'
         ? 'Line chart · numeric values in file order'
         : 'Frequency chart · category counts';
-    dom.chartBody.replaceChildren(
-      info.type === 'numeric' ? numericChartSvg(info) : categoricalChartSvg(info)
-    );
+    const svg =
+      info.type === 'numeric' ? numericChartSvg(info) : categoricalChartSvg(info);
+    dom.chartBody.replaceChildren(svg);
+    attachChartHover(svg);
 
     let note;
     if (info.type === 'numeric') {
