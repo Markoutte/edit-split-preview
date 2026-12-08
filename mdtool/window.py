@@ -78,11 +78,25 @@ headerbar.flat-header button:checked {
     background-color: $checked;
     color: $fg;
 }
+headerbar.flat-header box.view-mode-group {
+    background-color: $group_bg;
+    border: 1px solid $group_line;
+    border-radius: 8px;
+    padding: 2px;
+}
 headerbar.flat-header button.view-mode {
-    border-radius: 6px;
-    margin: 1px 0;
+    border-radius: 0;
+    margin: 0;
     padding: 0 12px;
-    min-height: 26px;
+    min-height: 24px;
+}
+headerbar.flat-header button.view-mode-first {
+    border-top-left-radius: 6px;
+    border-bottom-left-radius: 6px;
+}
+headerbar.flat-header button.view-mode-last {
+    border-top-right-radius: 6px;
+    border-bottom-right-radius: 6px;
 }
 headerbar.flat-header button.view-mode:checked {
     background-color: $checked;
@@ -115,16 +129,20 @@ CHROME_PALETTES = {
         "fg": "#e6edf3",
         "hover": "rgba(255, 255, 255, 0.075)",
         "active": "rgba(255, 255, 255, 0.12)",
-        "checked": "rgba(255, 255, 255, 0.10)",
+        "checked": "rgba(255, 255, 255, 0.14)",
         "disabled": "rgba(230, 237, 243, 0.32)",
+        "group_bg": "rgba(255, 255, 255, 0.055)",
+        "group_line": "rgba(255, 255, 255, 0.09)",
     },
     "light": {
         "bg": "#ffffff",
         "fg": "#1b1f24",
         "hover": "rgba(0, 0, 0, 0.055)",
         "active": "rgba(0, 0, 0, 0.09)",
-        "checked": "rgba(0, 0, 0, 0.075)",
+        "checked": "rgba(0, 0, 0, 0.10)",
         "disabled": "rgba(27, 31, 36, 0.32)",
+        "group_bg": "rgba(0, 0, 0, 0.035)",
+        "group_line": "rgba(0, 0, 0, 0.08)",
     },
 }
 
@@ -308,7 +326,7 @@ class MainWindow(Gtk.ApplicationWindow):
         header.pack_end(self.theme_button)
 
         mode_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
-        mode_box.get_style_context().add_class("linked")
+        mode_box.get_style_context().add_class("view-mode-group")
         mode_box.set_valign(Gtk.Align.CENTER)
         mode_box.set_margin_top(6)
         mode_box.set_margin_bottom(6)
@@ -319,6 +337,10 @@ class MainWindow(Gtk.ApplicationWindow):
         ):
             button = Gtk.ToggleButton(label=label)
             button.get_style_context().add_class("view-mode")
+            if mode == "edit":
+                button.get_style_context().add_class("view-mode-first")
+            elif mode == "preview":
+                button.get_style_context().add_class("view-mode-last")
             button.set_tooltip_text(tooltip)
             button.set_focus_on_click(False)
             button.connect("clicked", self._on_mode_clicked, mode)
