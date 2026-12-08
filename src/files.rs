@@ -4,7 +4,9 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "linux")]
 use gtk::gio;
+#[cfg(target_os = "linux")]
 use gtk::gio::prelude::*;
 
 pub const MARKDOWN_EXTENSIONS: &[&str] = &[".md", ".markdown", ".mdown", ".mkd", ".mdx", ".txt"];
@@ -31,11 +33,24 @@ pub fn document_kind(path: Option<&Path>) -> &'static str {
     }
 }
 
+fn home_dir() -> PathBuf {
+    #[cfg(target_os = "linux")]
+    {
+        glib::home_dir()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default()
+    }
+}
+
 pub fn normalize_path(value: &str) -> PathBuf {
     let expanded = if value == "~" {
-        glib::home_dir()
+        home_dir()
     } else if let Some(rest) = value.strip_prefix("~/") {
-        glib::home_dir().join(rest)
+        home_dir().join(rest)
     } else {
         PathBuf::from(value)
     };
@@ -103,7 +118,26 @@ pub fn normalize_newlines(text: &str) -> (String, String) {
 }
 
 pub fn file_uri(path: &Path) -> String {
-    gio::File::for_path(path).uri().to_string()
+    #[cfg(target_os = "linux")]
+    {
+        gio::File::for_path(path).uri().to_string()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // RFC 8089 file URI. Encoding every byte outside the unreserved set is
+        // always valid, even when the result is more conservative than gio's.
+        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let mut uri = String::from("file://");
+        for &byte in absolute.to_string_lossy().as_bytes() {
+            match byte {
+                b'/' | b'-' | b'.' | b'_' | b'~' | b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' => {
+                    uri.push(byte as char)
+                }
+                _ => uri.push_str(&format!("%{byte:02X}")),
+            }
+        }
+        uri
+    }
 }
 
 /// Return a trailing-slash file URI for the directory containing `path`.
@@ -127,16 +161,94 @@ pub fn cwd_uri() -> String {
     uri
 }
 
+#[cfg(not(target_os = "linux"))]
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let hex = &value[index + 1..index + 3];
+            if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                out.push(byte);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Accept a plain path or a file:// URI and return a local path.
 pub fn uri_to_path(value: &str) -> Option<PathBuf> {
     if value.is_empty() {
         return None;
     }
     if value.starts_with("file://") {
-        return gio::File::for_uri(value).path();
+        #[cfg(target_os = "linux")]
+        {
+            return gio::File::for_uri(value).path();
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let rest = value.strip_prefix("file://").unwrap_or("");
+            let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+            if !rest.starts_with('/') {
+                return None;
+            }
+            return Some(PathBuf::from(percent_decode(rest)));
+        }
     }
     if value.contains("://") {
         return None;
     }
     Some(PathBuf::from(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_uris_round_trip() {
+        for path in [
+            Path::new("/tmp/plain.md"),
+            Path::new("/tmp/with space/notes & ideas.md"),
+            Path::new("/tmp/with space/файл (draft).csv"),
+        ] {
+            let uri = file_uri(path);
+            assert!(uri.starts_with("file:///"), "unexpected URI: {uri}");
+            assert_eq!(uri_to_path(&uri).as_deref(), Some(path), "URI: {uri}");
+        }
+    }
+
+    #[test]
+    fn dir_and_cwd_uris_end_with_slash() {
+        let uri = dir_uri(Path::new("/tmp/folder/notes.md"));
+        assert!(uri.ends_with("/folder/"), "unexpected URI: {uri}");
+        assert!(cwd_uri().ends_with('/'));
+    }
+
+    #[test]
+    fn plain_paths_are_accepted() {
+        assert_eq!(
+            uri_to_path("/tmp/plain.md"),
+            Some(PathBuf::from("/tmp/plain.md"))
+        );
+        assert_eq!(uri_to_path("https://example.com/notes.md"), None);
+    }
+
+    #[test]
+    fn line_endings_are_preserved() {
+        assert_eq!(
+            normalize_newlines("a\r\nb\r\n"),
+            ("a\nb\n".to_string(), "\r\n".to_string())
+        );
+        assert_eq!(
+            normalize_newlines("a\nb\n"),
+            ("a\nb\n".to_string(), "\n".to_string())
+        );
+    }
 }

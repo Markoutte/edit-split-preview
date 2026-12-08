@@ -1,9 +1,10 @@
 # Markdown Viewer
 
-A small, fast, **native** Markdown and CSV reader and editor for Linux, written
-in **Rust**. The window is GTK 3; the document surface is WebKit2GTK. Rendering
-is powered by bundled Mermaid, KaTeX, marked and CodeMirror — no Electron, no
-Node runtime, no network access required.
+A small, fast, **native** Markdown and CSV reader and editor for **Linux and
+macOS**, written in **Rust**. The window is GTK 3 + WebKit2GTK on Linux and
+AppKit + WKWebView on macOS. Rendering is powered by bundled Mermaid, KaTeX,
+marked and CodeMirror — no Electron, no Node runtime, no network access
+required.
 
 ![Markdown Viewer in split view](docs/screenshot.png)
 
@@ -70,15 +71,20 @@ Node runtime, no network access required.
 ![Markdown and CSV documents open in tabs](docs/tabs.png)
 
 **Native shell**
-- Flat, title-less header integrated with the document surface; the view
-  switch is centered, plus native menu, About dialog and file chooser.
+- Flat, title-less header integrated with the document surface on Linux. On
+  macOS there is a compact native header (Open, Save, centered view switch and
+  theme toggle) above the tab strip, alongside the standard macOS menu bar.
+- Native menus, About panel and file choosers on both platforms. The macOS
+  bundle registers Markdown, CSV and TSV documents with Finder.
 - Follows the system light/dark theme on first run; explicit choice is
   remembered.
-- Keyboard-first, but everything important has a button.
+- Keyboard-first, but everything important has a button or a menu item.
 
 ## Requirements
 
-- Linux with **GTK 3** and **WebKit2GTK 4.1**
+### Linux
+
+- **GTK 3** and **WebKit2GTK 4.1**
 - Rust and Cargo (install with [rustup](https://rustup.rs))
 
 On Debian/Ubuntu:
@@ -87,15 +93,26 @@ On Debian/Ubuntu:
 sudo apt install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev
 ```
 
+Tested with Rust 1.100, GTK 3.24 and WebKitGTK 2.52 on Ubuntu 26.04.
+
+### macOS
+
+- macOS 11 or newer (the bundle's deployment target is 11.0)
+- Xcode Command Line Tools (`xcode-select --install`) and Rust
+- No Homebrew packages: the shell uses Apple's AppKit and WebKit frameworks,
+  and the small Objective-C glue in `src/macos/shell.m` is compiled by
+  `build.rs` with the system clang.
+
+Built with Xcode 27 and Rust 1.94 on macOS 27.
+
 There are no npm/pip dependencies. All web libraries and fonts are vendored in
 `assets/vendor/`.
-
-Tested with Rust 1.100, GTK 3.24 and WebKitGTK 2.52 on Ubuntu 26.04.
 
 ## Run
 
 From the checkout (the launcher builds a release binary on first use and then
-reuses it; set `MDVIEW_REBUILD=1` after changing the Rust sources):
+reuses it; set `MDVIEW_REBUILD=1` after changing the Rust sources). The same
+launcher works on Linux and macOS:
 
 ```bash
 ./mdview                      # welcome screen
@@ -111,6 +128,11 @@ You can also build and run it directly with Cargo:
 cargo run --release -- examples/demo.md
 ```
 
+On macOS, `MDVIEW_SMOKE=1 ./target/release/mdview examples/demo.md` boots the
+whole UI, prints a JSON summary of the loaded page and exits. It is useful as a
+GUI smoke test on a build machine; `MDVIEW_SMOKE=close` and `MDVIEW_SMOKE=quit`
+exercise the window-close and application-quit paths instead.
+
 `examples/demo.md` tours the Markdown rendering features;
 `examples/people.csv` shows the CSV table and its settings panel. Open
 `examples/sales.csv`, click **date**, Ctrl-click **online** and **in_store**,
@@ -124,6 +146,8 @@ then press **Chart** for a combined multi-series chart.
 </details>
 
 ## Install
+
+### Linux
 
 ```bash
 ./install.sh
@@ -145,7 +169,33 @@ xdg-mime default mdview.desktop text/tab-separated-values
 
 Remove it with `./uninstall.sh`.
 
+### macOS
+
+```bash
+./install-macos.sh
+open -a "Markdown Viewer"
+```
+
+This builds the release binary and creates
+`~/Applications/Markdown Viewer.app` with the web assets, the app icon and a
+generated `Info.plist`; it also links `~/bin/mdview` and registers the bundle
+with Launch Services. It does not need root. Use
+`PREFIX=/Applications ./install-macos.sh` to install system-wide, or
+`PREFIX=/some/prefix ./install-macos.sh` to install elsewhere.
+
+The bundle declares Markdown, CSV, TSV and plain-text documents, so Finder's
+**Open With** works immediately. macOS does not let an app force itself to be
+the default for a file type; use Finder's **Get Info → Open With → Change All…**
+if you want that.
+
+Remove it with `./uninstall-macos.sh`.
+
 ## Keyboard shortcuts
+
+On macOS use <kbd>⌘</kbd> wherever <kbd>Ctrl</kbd> is listed; the in-app
+shortcut sheet (<kbd>?</kbd>) and the menus show the platform's modifier
+automatically. Fullscreen is <kbd>F11</kbd> on Linux and <kbd>F11</kbd> or
+<kbd>⌃</kbd><kbd>⌘</kbd><kbd>F</kbd> on macOS.
 
 | Action | Shortcut |
 | --- | --- |
@@ -237,17 +287,26 @@ close. The theme and view mode are remembered between launches.
 
 ```
 src/
-  main.rs          Gtk.Application, CLI, single-instance, asset discovery
-  window.rs        native window, tab strip, file I/O, dialogs, bridge
-  files.rs         decoding, atomic writes, line endings, URI helpers
-  exporter.rs      self-contained HTML export (fonts and local images)
-  theme.rs         flat header-bar colours for light and dark themes
+  main.rs          CLI, asset discovery, per-platform entry point
+  files.rs         decoding, atomic writes, line endings, URI helpers (shared)
+  exporter.rs      self-contained HTML export (shared)
+  window.rs        Linux shell: GTK window, tab strip, dialogs, bridge
+  theme.rs         Linux: flat header-bar colours for light and dark themes
+  macos/
+    shell.m        macOS shell: AppKit window, WKWebView tabs, menu bar, panels
+    shell.h        the C interface between shell.m and Rust
+    mod.rs         Rust callbacks from shell.m and thread-local app state
+    app.rs         macOS: tabs, save pipeline, bridge protocol, export
+    backend.rs     C bindings to shell.m
+    recents.rs     recent documents (Application Support store)
 assets/
   index.html       UI shell
   styles.css       themes and typography
   app.js           editor, Markdown preview, CSV parser/viewer and settings
   export.css       export-only layout overrides
-  icon.svg
+  icon.svg         application artwork
+  icon.icns        macOS bundle icon (rendered from icon.svg)
+  icon-1024.png    macOS icon source at 1024×1024
   vendor/          marked, DOMPurify, Mermaid, KaTeX, CodeMirror, highlight.js
 examples/
   demo.md          Markdown feature tour
@@ -255,11 +314,21 @@ examples/
   sales.csv        multi-column chart demo
 ```
 
+The two shells are independent but share the same web UI and the same
+file/export helpers. Linux lives in `src/window.rs` and `src/theme.rs`; macOS is
+split between `src/macos/app.rs` (documents, dirty state, save pipeline, bridge
+protocol) and `src/macos/shell.m` (AppKit and WKWebView). Both expose the same
+`window.mdtool` JavaScript API and receive the same bridge messages, so
+`assets/app.js` is platform-neutral — it only reads a `platform` hint from
+`init()` to show <kbd>⌘</kbd> instead of <kbd>Ctrl</kbd>.
+
 Rust owns files, paths, native dialogs and the window. JavaScript owns the
 editor text and rendering. They communicate through WebKit's script message
 handler (`window.webkit.messageHandlers.bridge`) and a small
 `window.mdtool` API for receiving documents and commands. No local HTTP server
-is used; the UI is loaded over `file://`.
+is used; the UI is loaded over `file://`. On macOS the WKWebView is granted
+read access to local files so relative images work; navigation away from the UI
+shell is intercepted by the navigation delegate and handed back to Rust.
 
 Heavy libraries are loaded lazily: Mermaid, KaTeX and highlight.js are only
 fetched when a document needs them. Mermaid output is cached by source and
@@ -270,8 +339,17 @@ third-party library and uses the same document, save and undo pipeline.
 
 ## Limitations
 
-- Linux/GTK 3 only. macOS and Windows would need a different shell.
-- Tabs share one window; there is no tab detaching or tab reordering yet.
+- Supported platforms are Linux (GTK 3 + WebKit2GTK) and macOS 11+
+  (AppKit + WKWebView). Windows is not supported.
+- Tabs share one window; there is no tab detaching or tab reordering yet. The
+  macOS tab strip is custom and does not use native window tabbing.
+- On macOS the commands live in the standard menu bar instead of an in-window
+  hamburger menu, the window keeps its native title bar, and recent documents
+  are stored in `~/Library/Application Support/Markdown Viewer/recents.json`
+  rather than in the desktop's recent-files list.
+- macOS applies App Transport Security to the web view. The installed bundle
+  declares the exceptions needed for `http` images; when running straight from
+  a checkout, remote images should use `https`.
 - No in-app find/replace yet.
 - Export is HTML; there is no PDF/print pipeline.
 - Remote images are loaded by WebKit and remain remote in exports.

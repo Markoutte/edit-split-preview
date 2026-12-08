@@ -1,0 +1,4 @@
+# macOS: keep the app runnable on older systems than the build machine's SDK.
+# The shell uses macOS 11 APIs and guards 12-only calls with @available.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "11.0"

@@ -1,5 +1,6 @@
 /* Markdown Viewer — renderer / editor frontend.
- * Runs inside WebKitGTK. Python owns files, dialogs and the native window.
+ * Runs inside WebKit2GTK on Linux and WKWebView on macOS. The native shell owns
+ * files, dialogs and the window and talks to this page over the bridge.
  */
 'use strict';
 
@@ -72,6 +73,44 @@ function stored(key, fallback) {
 
 function store(key, value) {
   try { localStorage.setItem(key, String(value)); } catch (e) {}
+}
+
+/* ------------------------------------------------------------------ *
+ * Platform labels
+ * ------------------------------------------------------------------ */
+// The native shell reports its platform in window.mdtool.init({platform}).
+function isMacPlatform() {
+  return document.documentElement.dataset.platform === 'mac';
+}
+
+function modLabel() {
+  return isMacPlatform() ? '⌘' : 'Ctrl';
+}
+
+function platformLabel(text) {
+  if (!isMacPlatform()) return text;
+  return text.replace(/Ctrl-click/g, '⌘-click').replace(/Ctrl\+/g, '⌘');
+}
+
+// Rewrite the static shortcut sheet and hints for macOS (⌘ instead of Ctrl).
+function localizePlatformLabels() {
+  if (!isMacPlatform()) return;
+  document.querySelectorAll('kbd').forEach((el) => {
+    const text = el.textContent.trim();
+    if (text === 'Ctrl') el.textContent = '⌘';
+    else if (text === 'F11') el.textContent = '⌃⌘F';
+  });
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  nodes.forEach((node) => {
+    const value = node.nodeValue;
+    if (!value || !/Ctrl[-+]/.test(value)) return;
+    // Never rewrite document text: only the app's own labels and hints.
+    const parent = node.parentElement;
+    if (parent && parent.closest('.CodeMirror, #preview, #viewer-content')) return;
+    node.nodeValue = platformLabel(value);
+  });
 }
 
 /* ------------------------------------------------------------------ *
@@ -1266,7 +1305,7 @@ function updateCsvChartButton(data, available) {
   const text =
     'Chart selected columns: ' +
     labels.join(', ') +
-    ' · Ctrl-click headers to compare';
+    ' · ' + modLabel() + '-click headers to compare';
   dom.csvChartBtn.title = text;
   dom.csvChartBtn.setAttribute('aria-label', text);
 }
@@ -1440,7 +1479,7 @@ function renderCsvPreview(source) {
       sortButton.className = 'csv-sort';
       sortButton.setAttribute('data-column', String(column));
       sortButton.title =
-        'Sort by ' + label + ' · Ctrl-click to compare columns';
+        'Sort by ' + label + ' · ' + modLabel() + '-click to compare columns';
 
       const labelSpan = document.createElement('span');
       labelSpan.className = 'csv-sort-label';
@@ -3589,7 +3628,7 @@ function openCsvChart() {
           (info.blanks === 1 ? ' blank skipped' : ' blanks skipped');
       }
     }
-    note += ' · Ctrl-click column headers to compare multiple columns';
+    note += ' · ' + modLabel() + '-click column headers to compare multiple columns';
     dom.chartNote.textContent = note;
     try { dom.chartClose.focus(); } catch (e) {}
     return;
@@ -3883,11 +3922,14 @@ function renderRecents(recents) {
 }
 
 /* ------------------------------------------------------------------ *
- * Document lifecycle (called from Python)
+ * Document lifecycle (called from the native shell)
  * ------------------------------------------------------------------ */
 window.mdtool = {
   init(payload) {
     const data = payload || {};
+    document.documentElement.dataset.platform =
+      data.platform === 'macos' ? 'mac' : 'linux';
+    localizePlatformLabels();
     state.systemTheme = data.systemTheme === 'dark' ? 'dark' : 'light';
     state.cwdHref = data.cwdHref || '';
     if (!state.baseHref) dom.base.href = state.cwdHref;
@@ -3906,7 +3948,11 @@ window.mdtool = {
     }
 
     const savedTheme = stored(STORE.theme, null);
-    if (savedTheme !== 'light' && savedTheme !== 'dark') {
+    if (savedTheme === 'light' || savedTheme === 'dark') {
+      // A remembered choice wins over the system appearance and notifies the
+      // native shell so its window chrome follows the same theme.
+      applyTheme(savedTheme, { persist: false });
+    } else {
       applyTheme(state.systemTheme, { persist: false, notify: false });
     }
 
@@ -4044,6 +4090,43 @@ window.mdtool = {
 
   toggleTheme() {
     toggleTheme();
+  },
+
+  undo() {
+    const active = document.activeElement;
+    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') &&
+        !active.closest('.CodeMirror')) {
+      document.execCommand('undo');
+      return;
+    }
+    if (!editor) return;
+    editor.focus();
+    editor.undo();
+  },
+
+  redo() {
+    const active = document.activeElement;
+    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') &&
+        !active.closest('.CodeMirror')) {
+      document.execCommand('redo');
+      return;
+    }
+    if (!editor) return;
+    editor.focus();
+    editor.redo();
+  },
+
+  selectAll() {
+    const active = document.activeElement;
+    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
+      active.select();
+      return;
+    }
+    if (editor && active && active.closest && active.closest('.CodeMirror')) {
+      editor.execCommand('selectAll');
+      return;
+    }
+    document.execCommand('selectAll');
   },
 
   showShortcuts() {

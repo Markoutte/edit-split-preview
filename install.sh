@@ -2,6 +2,12 @@
 # Install Markdown Viewer for the current user (no root required).
 set -euo pipefail
 
+if [[ "$(uname -s)" != "Linux" ]]; then
+  echo "This installer is for Linux (GTK 3 + WebKit2GTK)." >&2
+  echo "On macOS run ./install-macos.sh instead." >&2
+  exit 1
+fi
+
 here="$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)"
 prefix="${PREFIX:-$HOME/.local}"
 bindir="$prefix/bin"

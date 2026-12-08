@@ -26,21 +26,29 @@ texts are collected in `assets/vendor/licenses/`.
   licenses.
 - The KaTeX stylesheet references the vendored font files. The HTML exporter
   embeds the woff2 files as data URIs; the upstream license terms still apply.
-- The application icon (`assets/icon.svg`) and all application code are original
-  work, licensed MIT with the rest of this project.
+- The application icon (`assets/icon.svg`, plus the macOS `assets/icon.icns`
+  and `assets/icon-1024.png` rendered from it) and all application code are
+  original work, licensed MIT with the rest of this project.
 
 ## Rust dependencies
 
-The native shell is built with the Rust crates below. They are fetched by Cargo
-during the build rather than vendored in this repository; their license texts
-are available from their upstream projects.
+The native shells are built with the Rust crates below. They are fetched by
+Cargo during the build rather than vendored in this repository; their license
+texts are available from their upstream projects.
 
-| Crate | Version | License |
-| --- | --- | --- |
-| [gtk-rs](https://gtk-rs.org/) | 0.18 | MIT |
-| [webkit2gtk-rs](https://github.com/tauri-apps/webkit2gtk-rs) | 2.0 | MIT |
-| [serde_json](https://github.com/serde-rs/json) | 1 | MIT OR Apache-2.0 |
-| [regex](https://github.com/rust-lang/regex) | 1 | MIT OR Apache-2.0 |
-| [base64](https://github.com/marshallpierce/rust-base64) | 0.22 | MIT OR Apache-2.0 |
-| [mime_guess](https://github.com/abonander/mime_guess) | 2 | MIT |
-| [tempfile](https://github.com/Stebalien/tempfile) | 3 | MIT OR Apache-2.0 |
+| Crate | Version | License | Platforms |
+| --- | --- | --- | --- |
+| [gtk-rs](https://gtk-rs.org/) | 0.18 | MIT | Linux |
+| [webkit2gtk-rs](https://github.com/tauri-apps/webkit2gtk-rs) | 2.0 | MIT | Linux |
+| [serde_json](https://github.com/serde-rs/json) | 1 | MIT OR Apache-2.0 | both |
+| [regex](https://github.com/rust-lang/regex) | 1 | MIT OR Apache-2.0 | both |
+| [base64](https://github.com/marshallpierce/rust-base64) | 0.22 | MIT OR Apache-2.0 | both |
+| [mime_guess](https://github.com/abonander/mime_guess) | 2 | MIT | both |
+| [tempfile](https://github.com/Stebalien/tempfile) | 3 | MIT OR Apache-2.0 | both |
+| [cc](https://github.com/rust-lang/cc-rs) | 1 | MIT OR Apache-2.0 | macOS build script |
+
+## macOS system frameworks
+
+The macOS build links Apple's AppKit and WebKit frameworks from the operating
+system. They are not bundled or redistributed with this project; using them is
+governed by the macOS SDK license that accompanies Xcode.

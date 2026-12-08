@@ -1,27 +1,38 @@
 [package]
 name = "markdown-viewer"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2021"
 license = "MIT"
 description = "A fast native Markdown and CSV reader and editor"
+build = "build.rs"
 
 [[bin]]
 name = "mdview"
 path = "src/main.rs"
 
+# Platform-independent helpers (file I/O, HTML export, JSON bridge).
 [dependencies]
 base64 = "0.22"
-gio = "0.18"
-glib = "0.18"
-gtk = "0.18"
-gdk = "0.18"
-gdk-pixbuf = "0.18"
-javascriptcore-rs = { version = "1.1", features = ["v2_38"] }
 mime_guess = "2"
 regex = "1"
 serde_json = "1"
 tempfile = "3"
+
+# Linux shell: GTK 3 + WebKit2GTK.
+[target.'cfg(target_os = "linux")'.dependencies]
+gdk = "0.18"
+gdk-pixbuf = "0.18"
+gio = "0.18"
+glib = "0.18"
+gtk = "0.18"
+javascriptcore-rs = { version = "1.1", features = ["v2_38"] }
 webkit2gtk = { version = "2.0", features = ["v2_40"] }
+
+# macOS has no Rust crates to link: the AppKit/WKWebView shell lives in
+# src/macos/shell.m and is compiled by build.rs with the system clang.
+
+[build-dependencies]
+cc = "1"
 
 [profile.release]
 opt-level = 2

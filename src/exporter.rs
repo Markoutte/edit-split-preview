@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use base64::Engine;
-use gtk::gio::prelude::*;
 use regex::Regex;
 
 const MAX_EMBEDDED_IMAGE: u64 = 8 * 1024 * 1024;
@@ -69,7 +68,7 @@ fn embed_image(src: &str, base_dir: &Path) -> String {
     }
 
     let path: PathBuf = if src.starts_with("file://") {
-        match gtk::gio::File::for_uri(src).path() {
+        match crate::files::uri_to_path(src) {
             Some(path) => path,
             None => return src.to_string(),
         }
@@ -185,4 +184,42 @@ pub fn build_export(
         "</html>".to_string(),
     ]
     .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assets() -> PathBuf {
+        crate::assets_dir()
+    }
+
+    #[test]
+    fn export_inlines_styles_and_fonts() {
+        let html = build_export("<p>Hello</p>", "Notes", true, true, "dark", "", &assets());
+        assert!(html.starts_with("<!doctype html>"));
+        assert!(html.contains(r#"data-theme="dark""#));
+        assert!(html.contains("data:font/woff2;base64,"));
+        assert!(html.contains("<p>Hello</p>"));
+    }
+
+    #[test]
+    fn export_embeds_local_images() {
+        let dir = std::env::temp_dir().join(format!("mdview-export-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("pixel.svg");
+        fs::write(&image, "<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
+        let src = crate::files::file_uri(&image);
+        let html = build_export(
+            &format!(r#"<img src="{src}">"#),
+            "Image",
+            false,
+            false,
+            "light",
+            "",
+            &assets(),
+        );
+        assert!(html.contains("data:image/svg+xml;base64,"), "{html}");
+        let _ = fs::remove_dir_all(dir);
+    }
 }

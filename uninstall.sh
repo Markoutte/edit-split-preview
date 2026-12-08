@@ -2,6 +2,12 @@
 # Remove a user installation created by install.sh.
 set -euo pipefail
 
+if [[ "$(uname -s)" != "Linux" ]]; then
+  echo "This script removes a Linux installation." >&2
+  echo "On macOS run ./uninstall-macos.sh instead." >&2
+  exit 1
+fi
+
 prefix="${PREFIX:-$HOME/.local}"
 bindir="$prefix/bin"
 appsdir="$prefix/share/applications"

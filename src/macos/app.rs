@@ -1,0 +1,1665 @@
+//! Document model, save pipeline and bridge protocol for the macOS shell.
+//!
+//! This mirrors `src/window.rs` (the GTK shell) but talks to AppKit through the
+//! small C interface in `backend.rs`. The browser side — the HTML shell, the
+//! editor and the preview — is exactly the same on both platforms.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+
+use crate::exporter::build_export;
+use crate::files;
+use crate::macos::backend;
+use crate::macos::recents;
+use crate::{APP_NAME, VERSION};
+
+/// There is a single window on macOS; every document is a tab inside it.
+const WIN: u64 = 1;
+
+#[derive(Clone)]
+enum PendingDoc {
+    Path(PathBuf),
+    Empty,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Confirm {
+    Cancel,
+    Reject,
+    Accept,
+}
+
+impl Confirm {
+    fn from_code(code: i32) -> Self {
+        match code {
+            2 => Confirm::Accept,
+            1 => Confirm::Reject,
+            _ => Confirm::Cancel,
+        }
+    }
+}
+
+type Then = Option<Box<dyn FnOnce(&mut App, bool)>>;
+type JsCallback = Box<dyn FnOnce(&mut App, Option<String>)>;
+type PathCallback = Box<dyn FnOnce(&mut App, Option<PathBuf>)>;
+type ConfirmCallback = Box<dyn FnOnce(&mut App, Confirm)>;
+type TimerCallback = Box<dyn FnOnce(&mut App)>;
+
+struct Tab {
+    id: u64,
+    ready: bool,
+    pending: Option<PendingDoc>,
+    path: Option<PathBuf>,
+    saved_text: String,
+    eol: String,
+    dirty: bool,
+    has_doc: bool,
+    missing_notified: bool,
+    external_seen: Option<String>,
+}
+
+pub struct App {
+    win: u64,
+    tabs: Vec<Tab>,
+    active: u64,
+    next_tab: u64,
+
+    mode: String,
+    theme: String,
+    system_theme: String,
+    zoom: f64,
+
+    assets: PathBuf,
+    index_uri: String,
+    debug: bool,
+
+    saving: bool,
+    closing: bool,
+    force_close: bool,
+    quitting: bool,
+
+    next_req: u64,
+    js_callbacks: HashMap<u64, JsCallback>,
+    path_callbacks: HashMap<u64, PathCallback>,
+    confirm_callbacks: HashMap<u64, ConfirmCallback>,
+    timers: HashMap<u64, TimerCallback>,
+
+    cli_paths: Vec<String>,
+    smoke: bool,
+}
+
+impl App {
+    pub fn new(assets: PathBuf, debug: bool, cli_paths: Vec<String>, smoke: bool) -> Self {
+        let index_uri = files::file_uri(&assets.join("index.html"));
+        Self {
+            win: WIN,
+            tabs: Vec::new(),
+            active: 0,
+            next_tab: 1,
+            mode: "split".to_string(),
+            theme: "light".to_string(),
+            system_theme: "light".to_string(),
+            zoom: 1.0,
+            assets,
+            index_uri,
+            debug,
+            saving: false,
+            closing: false,
+            force_close: false,
+            quitting: false,
+            next_req: 0,
+            js_callbacks: HashMap::new(),
+            path_callbacks: HashMap::new(),
+            confirm_callbacks: HashMap::new(),
+            timers: HashMap::new(),
+            cli_paths,
+            smoke,
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Startup and window
+    // ------------------------------------------------------------------
+    pub fn launch(&mut self) {
+        self.system_theme = if backend::system_is_dark() {
+            "dark".to_string()
+        } else {
+            "light".to_string()
+        };
+        self.theme = self.system_theme.clone();
+
+        backend::create_window(self.win);
+        backend::window_apply_theme(self.win, &self.theme);
+        backend::window_sync_mode(self.win, &self.mode);
+
+        self.add_tab(None, true);
+        self.update_chrome();
+
+        let paths = std::mem::take(&mut self.cli_paths);
+        for path in paths {
+            self.open_path(PathBuf::from(path));
+        }
+        backend::present(self.win);
+
+        if self.smoke {
+            // MDVIEW_SMOKE=1 prints a JSON summary and exits; "close" and "quit"
+            // exercise the native window/termination paths.
+            let mode = std::env::var("MDVIEW_SMOKE").unwrap_or_default();
+            let request = self.new_request();
+            self.timers.insert(
+                request,
+                Box::new(move |app| match mode.as_str() {
+                    "close" => app.close_window_soon(),
+                    "quit" => backend::app_terminate(),
+                    _ => App::run_smoke(app),
+                }),
+            );
+            backend::later(request, 2500);
+        }
+    }
+
+    fn run_smoke(app: &mut App) {
+        let id = app.active;
+        let script = "(function () { \
+            var initialTheme = window.__mdview ? window.__mdview.state.theme : null; \
+            if (window.__mdview) { \
+                window.__mdview.applyTheme(initialTheme === 'dark' ? 'light' : 'dark', \
+                                           { persist: false }); \
+            } \
+            return JSON.stringify({title: document.title, \
+            initialTheme: initialTheme, \
+            background: getComputedStyle(document.body).backgroundColor, \
+            booted: !!window.__mdview, \
+            editor: !!(window.__mdview && window.__mdview.editor), \
+            hasDoc: !!(window.__mdview && window.__mdview.state.hasDoc), \
+            mode: window.__mdview ? window.__mdview.state.mode : null, \
+            theme: window.__mdview ? window.__mdview.state.theme : null, \
+            platform: document.documentElement.dataset.platform || '', \
+            modKeys: Array.from(document.querySelectorAll('#shortcuts kbd')) \
+                .filter((k) => k.textContent.indexOf('⌘') >= 0).length, \
+            openHint: document.querySelector('#welcome kbd') \
+                ? document.querySelector('#welcome kbd').textContent : '', \
+            status: document.getElementById('status-stats') \
+                ? document.getElementById('status-stats').textContent : '', \
+            mermaid: document.querySelectorAll('#preview .mermaid svg').length, \
+            math: document.querySelectorAll('#preview .katex').length, \
+            code: document.querySelectorAll('#preview pre code.hljs').length, \
+            previewLength: document.getElementById('preview') \
+                ? document.getElementById('preview').innerHTML.length : -1, \
+            image: (function () { \
+                var img = document.querySelector('#preview img'); \
+                return img ? {complete: img.complete, width: img.naturalWidth} : null; \
+            })(), \
+            storage: (function () { \
+                try { \
+                    localStorage.setItem('mdview.smoke', '1'); \
+                    var ok = localStorage.getItem('mdview.smoke') === '1'; \
+                    localStorage.removeItem('mdview.smoke'); \
+                    return ok; \
+                } catch (error) { \
+                    return false; \
+                } \
+            })()}); \
+        })()";
+        app.eval_js(
+            id,
+            script,
+            Box::new(|_, value| match value {
+                Some(value) => {
+                    println!("mdview smoke: {value}");
+                    std::process::exit(0);
+                }
+                None => {
+                    eprintln!("mdview smoke: could not evaluate the page");
+                    std::process::exit(1);
+                }
+            }),
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // Tabs
+    // ------------------------------------------------------------------
+    fn tab(&self, id: u64) -> Option<&Tab> {
+        self.tabs.iter().find(|tab| tab.id == id)
+    }
+
+    fn tab_mut(&mut self, id: u64) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|tab| tab.id == id)
+    }
+
+    fn active_tab(&self) -> Option<&Tab> {
+        self.tab(self.active)
+    }
+
+    fn active_has_doc(&self) -> bool {
+        self.active_tab().map(|tab| tab.has_doc).unwrap_or(false)
+    }
+
+    fn tab_name(tab: &Tab) -> String {
+        if let Some(path) = &tab.path {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Untitled".to_string())
+        } else if tab.has_doc {
+            "Untitled".to_string()
+        } else {
+            "Welcome".to_string()
+        }
+    }
+
+    fn add_tab(&mut self, pending: Option<PendingDoc>, activate: bool) -> u64 {
+        let id = self.next_tab;
+        self.next_tab += 1;
+
+        let (path, has_doc, pending) = match pending {
+            Some(PendingDoc::Path(path)) => {
+                (Some(path.clone()), true, Some(PendingDoc::Path(path)))
+            }
+            Some(PendingDoc::Empty) => (None, true, Some(PendingDoc::Empty)),
+            None => (None, false, None),
+        };
+
+        self.tabs.push(Tab {
+            id,
+            ready: false,
+            pending,
+            path,
+            saved_text: String::new(),
+            eol: "\n".to_string(),
+            dirty: false,
+            has_doc,
+            missing_notified: false,
+            external_seen: None,
+        });
+        self.update_tab_label(id);
+
+        backend::tab_create(self.win, id, &self.index_uri);
+        backend::tab_load(self.win, id, &self.index_uri);
+        backend::tab_set_zoom(self.win, id, self.zoom);
+        backend::tab_set_background(self.win, id, background_color(&self.theme));
+        self.update_tab_bar();
+
+        if activate {
+            self.select_tab(id);
+        }
+        id
+    }
+
+    fn select_tab(&mut self, id: u64) {
+        if self.tab(id).is_none() {
+            return;
+        }
+        self.active = id;
+        backend::tab_select(self.win, id);
+        self.update_title();
+        self.update_chrome();
+        if self.tab(id).map(|tab| tab.ready).unwrap_or(false) {
+            backend::tab_focus(self.win, id);
+        }
+    }
+
+    fn update_tab_bar(&self) {
+        backend::tab_set_bar_visible(self.win, self.tabs.len() > 1);
+    }
+
+    fn update_tab_label(&mut self, id: u64) {
+        let Some(tab) = self.tab(id) else {
+            return;
+        };
+        let name = Self::tab_name(tab);
+        let tooltip = match &tab.path {
+            Some(path) => path.to_string_lossy().into_owned(),
+            None if tab.has_doc => "Unsaved document".to_string(),
+            None => "Welcome screen".to_string(),
+        };
+        let dirty = tab.dirty;
+        backend::tab_update(self.win, id, &name, dirty, &tooltip);
+    }
+
+    fn update_title(&mut self) {
+        let title = match self.active_tab() {
+            Some(tab) if tab.has_doc => {
+                let mark = if tab.dirty { "• " } else { "" };
+                format!("{mark}{} — {APP_NAME}", Self::tab_name(tab))
+            }
+            _ => APP_NAME.to_string(),
+        };
+        backend::window_set_title(self.win, &title);
+    }
+
+    fn update_chrome(&mut self) {
+        let (has_doc, has_path, dirty) = match self.active_tab() {
+            Some(tab) => (tab.has_doc, tab.path.is_some(), tab.dirty),
+            None => (false, false, false),
+        };
+        backend::window_set_doc_state(self.win, has_doc, has_path, dirty);
+        self.update_title();
+    }
+
+    fn busy(&self) -> bool {
+        self.saving
+            || self.closing
+            || !self.path_callbacks.is_empty()
+            || !self.confirm_callbacks.is_empty()
+    }
+
+    fn close_tab_by_id(&mut self, id: u64) {
+        if self.tabs.len() <= 1 {
+            self.request_close();
+            return;
+        }
+        if self.busy() || self.tab(id).is_none() {
+            return;
+        }
+        let dirty = self.tab(id).map(|tab| tab.dirty).unwrap_or(false);
+        if !dirty {
+            self.remove_tab(id);
+            return;
+        }
+
+        let name = self.tab(id).map(Self::tab_name).unwrap_or_default();
+        let request = self.new_request();
+        self.confirm_callbacks.insert(
+            request,
+            Box::new(move |app, answer| match answer {
+                Confirm::Accept => app.request_save_tab(
+                    id,
+                    false,
+                    Some(Box::new(move |app, saved| {
+                        if saved {
+                            app.remove_tab(id);
+                        }
+                    })),
+                ),
+                Confirm::Reject => app.remove_tab(id),
+                Confirm::Cancel => {}
+            }),
+        );
+        backend::dialog_confirm(
+            self.win,
+            request,
+            &format!("Save changes to “{name}”?"),
+            "Your changes will be lost if you don’t save them before closing this tab.",
+            "Save",
+            "Discard Changes",
+            "Cancel",
+        );
+    }
+
+    fn remove_tab(&mut self, id: u64) {
+        if self.tabs.len() <= 1 {
+            return;
+        }
+        let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        backend::tab_unwatch(self.win, id);
+        backend::tab_remove(self.win, id);
+        self.tabs.remove(index);
+        if self.active == id {
+            let next = index
+                .saturating_sub(1)
+                .min(self.tabs.len().saturating_sub(1));
+            let next = self.tabs.get(next).map(|tab| tab.id).unwrap_or(0);
+            self.active = next;
+            backend::tab_select(self.win, next);
+        }
+        self.update_tab_bar();
+        self.update_title();
+        self.update_chrome();
+        if self.active != 0 {
+            backend::tab_focus(self.win, self.active);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Documents
+    // ------------------------------------------------------------------
+    fn document_payload(tab: &Tab, text: &str, preserve: bool) -> Value {
+        let (name, base) = match &tab.path {
+            Some(path) => (
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Untitled".to_string()),
+                files::dir_uri(path),
+            ),
+            None => ("Untitled".to_string(), files::cwd_uri()),
+        };
+        json!({
+            "path": tab.path.as_ref().map(|path| path.to_string_lossy().into_owned()),
+            "name": name,
+            "baseHref": base,
+            "content": text,
+            "preserve": preserve,
+            "kind": files::document_kind(tab.path.as_deref()),
+        })
+    }
+
+    fn send_document(&mut self, id: u64, text: &str, preserve: bool) {
+        let payload = match self.tab(id) {
+            Some(tab) => Self::document_payload(tab, text, preserve),
+            None => return,
+        };
+        self.js_call(id, "loadDocument", Some(payload));
+    }
+
+    pub fn open_uri(&mut self, uri: &str) {
+        match files::uri_to_path(uri) {
+            Some(path) => {
+                if files::is_supported(&path) {
+                    self.open_path(path);
+                } else {
+                    self.open_external(uri);
+                }
+            }
+            None => {
+                if uri.contains("://") || uri.starts_with("mailto:") {
+                    self.open_external(uri);
+                }
+            }
+        }
+    }
+
+    pub fn open_path(&mut self, path: PathBuf) {
+        let path = files::normalize_path(&path.to_string_lossy());
+        if !path.is_file() {
+            self.toast(&format!("File not found: {}", path.display()), "error");
+            return;
+        }
+        if self.busy() {
+            return;
+        }
+
+        let existing = self
+            .tabs
+            .iter()
+            .find(|tab| tab.path.as_deref() == Some(path.as_path()))
+            .map(|tab| tab.id);
+        if let Some(id) = existing {
+            self.select_tab(id);
+            return;
+        }
+
+        let welcome = if self.tabs.len() == 1 {
+            let tab = &self.tabs[0];
+            if !tab.has_doc && tab.path.is_none() {
+                Some(tab.id)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some(id) = welcome {
+            self.assign_path(id, path);
+        } else {
+            self.add_tab(Some(PendingDoc::Path(path)), true);
+        }
+    }
+
+    fn new_document(&mut self) {
+        if self.busy() {
+            return;
+        }
+        let welcome = if self.tabs.len() == 1 {
+            let tab = &self.tabs[0];
+            if !tab.has_doc && tab.path.is_none() {
+                Some(tab.id)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(id) = welcome {
+            self.assign_empty(id);
+        } else {
+            self.add_tab(Some(PendingDoc::Empty), true);
+        }
+    }
+
+    fn assign_path(&mut self, id: u64, path: PathBuf) {
+        let ready = match self.tab_mut(id) {
+            Some(tab) => {
+                tab.path = Some(path.clone());
+                tab.has_doc = true;
+                tab.dirty = false;
+                if !tab.ready {
+                    tab.pending = Some(PendingDoc::Path(path.clone()));
+                }
+                tab.ready
+            }
+            None => return,
+        };
+        self.update_tab_label(id);
+        if self.active == id {
+            self.update_chrome();
+        }
+        if ready {
+            self.load_path(id, &path);
+        }
+    }
+
+    fn assign_empty(&mut self, id: u64) {
+        let ready = match self.tab_mut(id) {
+            Some(tab) => {
+                tab.path = None;
+                tab.has_doc = true;
+                tab.dirty = false;
+                if !tab.ready {
+                    tab.pending = Some(PendingDoc::Empty);
+                }
+                tab.ready
+            }
+            None => return,
+        };
+        self.update_tab_label(id);
+        if self.active == id {
+            self.update_chrome();
+        }
+        if ready {
+            self.load_empty(id);
+        }
+    }
+
+    fn read_normalized(path: &Path) -> std::io::Result<(String, String, bool)> {
+        let (raw, replaced) = files::read_text(path)?;
+        let (text, eol) = files::normalize_newlines(&raw);
+        Ok((text, eol, replaced))
+    }
+
+    fn load_path(&mut self, id: u64, path: &Path) {
+        let (text, eol, replaced) = match Self::read_normalized(path) {
+            Ok(value) => value,
+            Err(error) => {
+                self.toast_tab(id, &format!("Could not open file: {error}"), "error");
+                return;
+            }
+        };
+
+        {
+            let Some(tab) = self.tab_mut(id) else {
+                return;
+            };
+            tab.path = Some(path.to_path_buf());
+            tab.eol = eol;
+            tab.saved_text = text.clone();
+            tab.dirty = false;
+            tab.has_doc = true;
+            tab.pending = None;
+            tab.missing_notified = false;
+            tab.external_seen = None;
+        }
+        self.update_tab_label(id);
+        if self.active == id {
+            self.update_chrome();
+        }
+        self.watch_tab(id, Some(path));
+        self.send_document(id, &text, false);
+        recents::add(path);
+        if replaced {
+            self.toast_tab(
+                id,
+                "This file is not valid UTF-8; replacement characters were used",
+                "error",
+            );
+        }
+    }
+
+    fn load_empty(&mut self, id: u64) {
+        {
+            let Some(tab) = self.tab_mut(id) else {
+                return;
+            };
+            tab.path = None;
+            tab.saved_text.clear();
+            tab.eol = "\n".to_string();
+            tab.dirty = false;
+            tab.has_doc = true;
+            tab.pending = None;
+            tab.missing_notified = false;
+            tab.external_seen = None;
+        }
+        self.unwatch_tab(id);
+        self.update_tab_label(id);
+        if self.active == id {
+            self.update_chrome();
+        }
+        self.send_document(id, "", false);
+    }
+
+    pub fn on_tab_ready(&mut self, win: u64, id: u64) {
+        if win != self.win {
+            return;
+        }
+        let pending = match self.tab_mut(id) {
+            Some(tab) => {
+                tab.ready = true;
+                tab.pending.take()
+            }
+            None => return,
+        };
+        if self.debug {
+            eprintln!("mdview: tab {id} ready");
+        }
+        self.send_init_tab(id);
+        match pending {
+            Some(PendingDoc::Path(path)) => self.load_path(id, &path),
+            Some(PendingDoc::Empty) => self.load_empty(id),
+            None => {}
+        }
+        if self.active == id {
+            backend::tab_focus(self.win, id);
+        }
+    }
+
+    pub fn on_tab_failed(&mut self, win: u64, id: u64, message: &str) {
+        if win != self.win || self.tab(id).is_none() {
+            return;
+        }
+        if self.debug {
+            eprintln!("mdview: tab {id} failed: {message}");
+        }
+        self.show_error("The interface could not be loaded", message);
+    }
+
+    // ------------------------------------------------------------------
+    // Saving
+    // ------------------------------------------------------------------
+    fn request_save(&mut self, save_as: bool, then: Then) {
+        if self.active == 0 {
+            self.finish_save(false, then);
+            return;
+        }
+        let id = self.active;
+        self.request_save_tab(id, save_as, then);
+    }
+
+    fn request_save_tab(&mut self, id: u64, save_as: bool, then: Then) {
+        let Some(tab) = self.tab(id) else {
+            self.finish_save(false, then);
+            return;
+        };
+        if !tab.ready || !tab.has_doc {
+            self.finish_save(false, then);
+            return;
+        }
+        if self.saving || !self.path_callbacks.is_empty() {
+            return;
+        }
+        self.saving = true;
+
+        self.eval_js(
+            id,
+            "window.mdtool.getContent(true)",
+            Box::new(move |app, raw| {
+                let parsed = raw
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                    .and_then(|value| {
+                        let text = value.get("text")?.as_str()?.to_string();
+                        let rev = value.get("rev").and_then(Value::as_i64).unwrap_or(0);
+                        Some((text, rev))
+                    });
+                let Some((text, rev)) = parsed else {
+                    app.finish_save(false, then);
+                    app.toast("Could not read the editor content", "error");
+                    return;
+                };
+
+                let path = app.tab(id).and_then(|tab| tab.path.clone());
+                if save_as || path.is_none() {
+                    app.ask_save_path(id, text, rev, then);
+                } else if let Some(path) = path {
+                    app.write_and_finish(id, &path, &text, rev, then);
+                }
+            }),
+        );
+    }
+
+    fn ask_save_path(&mut self, id: u64, text: String, rev: i64, then: Then) {
+        let Some(tab) = self.tab(id) else {
+            self.finish_save(false, then);
+            return;
+        };
+        let current = tab.path.clone();
+        let dir = current
+            .as_ref()
+            .and_then(|path| path.parent())
+            .map(Path::to_path_buf)
+            .or_else(default_directory);
+        let dir_text = dir.map(|path| path.to_string_lossy().into_owned());
+        let name = current
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled.md".to_string());
+        let extension = current
+            .as_ref()
+            .and_then(|path| path.extension())
+            .map(|ext| ext.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "md".to_string());
+        let chosen_extension = extension.clone();
+
+        let request = self.new_request();
+        self.path_callbacks.insert(
+            request,
+            Box::new(move |app, chosen| match chosen {
+                None => app.finish_save(false, then),
+                Some(mut path) => {
+                    if path.extension().is_none() {
+                        path.set_extension(&chosen_extension);
+                    }
+                    app.write_and_finish(id, &path, &text, rev, then);
+                }
+            }),
+        );
+        backend::dialog_save(
+            self.win,
+            request,
+            dir_text.as_deref(),
+            &name,
+            &extension,
+            "Save Markdown File",
+        );
+    }
+
+    fn write_and_finish(&mut self, id: u64, path: &Path, text: &str, rev: i64, then: Then) {
+        let eol = self
+            .tab(id)
+            .map(|tab| tab.eol.clone())
+            .unwrap_or_else(|| "\n".to_string());
+        let disk_text = if eol == "\n" {
+            text.to_string()
+        } else {
+            text.replace('\n', &eol)
+        };
+        if let Err(error) = files::write_text(path, &disk_text) {
+            self.finish_save(false, then);
+            self.show_error("Could not save the file", &error.to_string());
+            return;
+        }
+
+        let updated = match self.tab_mut(id) {
+            Some(tab) => {
+                tab.path = Some(path.to_path_buf());
+                tab.saved_text = text.to_string();
+                tab.dirty = false;
+                tab.has_doc = true;
+                tab.missing_notified = false;
+                tab.external_seen = None;
+                true
+            }
+            None => false,
+        };
+        if !updated {
+            self.finish_save(false, then);
+            return;
+        }
+
+        self.update_tab_label(id);
+        if self.active == id {
+            self.update_chrome();
+        }
+        self.watch_tab(id, Some(path));
+        recents::add(path);
+
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.js_call(
+            id,
+            "markSaved",
+            Some(json!({
+                "rev": rev,
+                "path": path.to_string_lossy(),
+                "name": name,
+                "baseHref": files::dir_uri(path),
+                "kind": files::document_kind(Some(path)),
+            })),
+        );
+        self.toast_tab(id, &format!("Saved {name}"), "success");
+        self.finish_save(true, then);
+    }
+
+    fn finish_save(&mut self, ok: bool, then: Then) {
+        self.saving = false;
+        if let Some(then) = then {
+            then(self, ok);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Reload and external changes
+    // ------------------------------------------------------------------
+    fn reload_tab(&mut self, id: u64, confirm: bool) {
+        let Some(tab) = self.tab(id) else {
+            return;
+        };
+        let Some(path) = tab.path.clone() else {
+            return;
+        };
+        if !tab.ready || self.busy() {
+            return;
+        }
+
+        if confirm && tab.dirty {
+            let name = Self::tab_name(tab);
+            let request = self.new_request();
+            self.confirm_callbacks.insert(
+                request,
+                Box::new(move |app, answer| match answer {
+                    Confirm::Accept => app.request_save_tab(
+                        id,
+                        false,
+                        Some(Box::new(move |app, saved| {
+                            if saved {
+                                app.reload_tab_now(id, &path);
+                            }
+                        })),
+                    ),
+                    Confirm::Reject => app.reload_tab_now(id, &path),
+                    Confirm::Cancel => {}
+                }),
+            );
+            backend::dialog_confirm(
+                self.win,
+                request,
+                &format!("Save changes to “{name}” before reloading from disk?"),
+                "Your changes will be lost if you don’t save them before reloading from disk.",
+                "Save",
+                "Discard Changes",
+                "Cancel",
+            );
+        } else {
+            self.reload_tab_now(id, &path);
+        }
+    }
+
+    fn reload_tab_now(&mut self, id: u64, path: &Path) {
+        let (text, eol, replaced) = match Self::read_normalized(path) {
+            Ok(value) => value,
+            Err(error) => {
+                self.toast_tab(id, &format!("Could not reload file: {error}"), "error");
+                return;
+            }
+        };
+        {
+            let Some(tab) = self.tab_mut(id) else {
+                return;
+            };
+            tab.eol = eol;
+            tab.saved_text = text.clone();
+            tab.dirty = false;
+            tab.has_doc = true;
+            tab.missing_notified = false;
+            tab.external_seen = None;
+        }
+        self.update_tab_label(id);
+        if self.active == id {
+            self.update_chrome();
+        }
+        self.send_document(id, &text, true);
+        self.watch_tab(id, Some(path));
+        self.toast_tab(id, "Reloaded from disk", "");
+        if replaced {
+            self.toast_tab(
+                id,
+                "The file is not valid UTF-8; replacement characters were used",
+                "error",
+            );
+        }
+    }
+
+    fn watch_tab(&mut self, id: u64, path: Option<&Path>) {
+        match path {
+            Some(path) => backend::tab_watch(self.win, id, &path.to_string_lossy()),
+            None => backend::tab_unwatch(self.win, id),
+        }
+    }
+
+    fn unwatch_tab(&mut self, id: u64) {
+        backend::tab_unwatch(self.win, id);
+    }
+
+    pub fn on_file_changed(&mut self, win: u64, id: u64) {
+        if win != self.win {
+            return;
+        }
+        self.check_disk(id);
+    }
+
+    fn check_disk(&mut self, id: u64) {
+        let (path, busy) = match self.tab(id) {
+            Some(tab) => (tab.path.clone(), self.saving || !tab.has_doc || !tab.ready),
+            None => return,
+        };
+        let Some(path) = path else {
+            return;
+        };
+        if busy {
+            return;
+        }
+
+        if !path.exists() {
+            let notify = match self.tab_mut(id) {
+                Some(tab) if !tab.missing_notified => {
+                    tab.missing_notified = true;
+                    true
+                }
+                _ => false,
+            };
+            if notify {
+                self.toast_tab(id, "The file was removed from disk", "error");
+            }
+            return;
+        }
+        if let Some(tab) = self.tab_mut(id) {
+            tab.missing_notified = false;
+        }
+
+        let (text, eol) = match Self::read_normalized(&path) {
+            Ok((text, eol, _)) => (text, eol),
+            Err(_) => return,
+        };
+        let (dirty, saved) = match self.tab(id) {
+            Some(tab) => (tab.dirty, tab.saved_text.clone()),
+            None => return,
+        };
+        if let Some(tab) = self.tab_mut(id) {
+            tab.eol = eol;
+        }
+
+        if text == saved {
+            if let Some(tab) = self.tab_mut(id) {
+                tab.external_seen = None;
+            }
+            // An atomic save replaces the file, so the old vnode watcher is
+            // spent even when the contents already match what we have.
+            self.watch_tab(id, Some(&path));
+            return;
+        }
+
+        if dirty {
+            let changed =
+                self.tab(id).and_then(|tab| tab.external_seen.as_deref()) != Some(text.as_str());
+            if changed {
+                if let Some(tab) = self.tab_mut(id) {
+                    tab.external_seen = Some(text);
+                }
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.js_call(id, "externalChange", Some(json!({"name": name})));
+            }
+            self.watch_tab(id, Some(&path));
+        } else {
+            if let Some(tab) = self.tab_mut(id) {
+                tab.external_seen = None;
+                tab.saved_text = text.clone();
+            }
+            self.send_document(id, &text, true);
+            self.toast_tab(id, "Reloaded changes from disk", "");
+            self.watch_tab(id, Some(&path));
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Dialogs, closing and quitting
+    // ------------------------------------------------------------------
+    fn ask_open(&mut self) {
+        if self.busy() {
+            return;
+        }
+        let current = self.active_tab().and_then(|tab| tab.path.clone());
+        let dir = current
+            .as_ref()
+            .and_then(|path| path.parent())
+            .map(|path| path.to_string_lossy().into_owned());
+        let request = self.new_request();
+        self.path_callbacks.insert(
+            request,
+            Box::new(|app, chosen| {
+                if let Some(path) = chosen {
+                    app.open_path(path);
+                }
+            }),
+        );
+        backend::dialog_open(self.win, request, dir.as_deref());
+    }
+
+    pub fn on_window_should_close(&mut self, win: u64) {
+        if win != self.win {
+            return;
+        }
+        self.request_close();
+    }
+
+    /// Close after the current AppKit callback returns. Calling `close` from
+    /// inside `windowShouldClose:` would re-enter AppKit's close machinery.
+    fn close_window_soon(&mut self) {
+        let request = self.new_request();
+        self.timers.insert(
+            request,
+            Box::new(|app| {
+                app.force_close = true;
+                backend::close_window(app.win);
+            }),
+        );
+        backend::later(request, 0);
+    }
+
+    fn request_close(&mut self) {
+        if self.force_close {
+            backend::close_window(self.win);
+            return;
+        }
+        if self.busy() {
+            return;
+        }
+
+        let dirty: Vec<(u64, String)> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.dirty)
+            .map(|tab| (tab.id, Self::tab_name(tab)))
+            .collect();
+        if dirty.is_empty() {
+            self.close_window_soon();
+            return;
+        }
+
+        let count = dirty.len();
+        let first_id = dirty[0].0;
+        let message = if count == 1 {
+            format!("Save changes to “{}” before closing?", dirty[0].1)
+        } else {
+            format!("Save changes to {count} documents before closing?")
+        };
+        let accept = if count == 1 { "Save" } else { "Save All" };
+        let reject = if count == 1 {
+            "Discard Changes"
+        } else {
+            "Discard All"
+        };
+
+        self.closing = true;
+        let request = self.new_request();
+        self.confirm_callbacks.insert(
+            request,
+            Box::new(move |app, answer| match answer {
+                Confirm::Cancel => {
+                    app.closing = false;
+                }
+                Confirm::Reject => {
+                    for tab in &mut app.tabs {
+                        tab.dirty = false;
+                    }
+                    app.closing = false;
+                    app.close_window_soon();
+                }
+                Confirm::Accept => {
+                    if count == 1 {
+                        app.request_save_tab(
+                            first_id,
+                            false,
+                            Some(Box::new(|app, saved| {
+                                app.closing = false;
+                                if saved {
+                                    app.close_window_soon();
+                                }
+                            })),
+                        );
+                    } else {
+                        app.save_all_dirty();
+                    }
+                }
+            }),
+        );
+        backend::dialog_confirm(
+            self.win,
+            request,
+            &message,
+            "Your changes will be lost if you don’t save them.",
+            accept,
+            reject,
+            "Cancel",
+        );
+    }
+
+    fn save_all_dirty(&mut self) {
+        let next = self.tabs.iter().find(|tab| tab.dirty).map(|tab| tab.id);
+        match next {
+            None => {
+                self.closing = false;
+                if self.quitting {
+                    backend::app_terminate();
+                } else {
+                    self.close_window_soon();
+                }
+            }
+            Some(id) => {
+                self.request_save_tab(
+                    id,
+                    false,
+                    Some(Box::new(move |app, saved| {
+                        if saved {
+                            app.save_all_dirty();
+                        } else {
+                            app.quitting = false;
+                            app.closing = false;
+                        }
+                    })),
+                );
+            }
+        }
+    }
+
+    pub fn request_quit(&mut self) -> i32 {
+        if self.debug {
+            eprintln!("mdview: quit requested");
+        }
+        if !self.path_callbacks.is_empty() || !self.confirm_callbacks.is_empty() || self.saving {
+            return -1;
+        }
+
+        let dirty: Vec<(u64, String)> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.dirty)
+            .map(|tab| (tab.id, Self::tab_name(tab)))
+            .collect();
+        if dirty.is_empty() {
+            return 1;
+        }
+
+        let count = dirty.len();
+        let message = if count == 1 {
+            format!("Save changes to “{}” before quitting?", dirty[0].1)
+        } else {
+            format!("Save changes to {count} documents before quitting?")
+        };
+        let accept = if count == 1 { "Save" } else { "Save All" };
+
+        self.closing = true;
+        self.quitting = false;
+        let request = self.new_request();
+        self.confirm_callbacks.insert(
+            request,
+            Box::new(move |app, answer| match answer {
+                Confirm::Cancel => {
+                    app.closing = false;
+                }
+                Confirm::Reject => {
+                    for tab in &mut app.tabs {
+                        tab.dirty = false;
+                    }
+                    app.closing = false;
+                    app.quitting = false;
+                    backend::app_terminate();
+                }
+                Confirm::Accept => {
+                    app.quitting = true;
+                    app.save_all_dirty();
+                }
+            }),
+        );
+        backend::dialog_confirm(
+            self.win,
+            request,
+            &message,
+            "Your changes will be lost if you don’t save them.",
+            accept,
+            "Discard Changes",
+            "Cancel",
+        );
+        0
+    }
+
+    fn show_error(&mut self, title: &str, detail: &str) {
+        backend::dialog_alert(self.win, title, detail);
+    }
+
+    fn open_external(&mut self, uri: &str) {
+        if !is_external_scheme(uri) && !uri.starts_with("file:") {
+            return;
+        }
+        backend::open_external(uri);
+    }
+
+    // ------------------------------------------------------------------
+    // Export
+    // ------------------------------------------------------------------
+    fn handle_export_data(&mut self, payload: &Value) {
+        if !self.active_has_doc() || self.busy() {
+            return;
+        }
+
+        let html = payload
+            .get("html")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let title = payload
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("Untitled")
+            .to_string();
+        let has_math = payload
+            .get("hasMath")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let has_code = payload
+            .get("hasCode")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let theme = payload
+            .get("theme")
+            .and_then(Value::as_str)
+            .unwrap_or("light")
+            .to_string();
+        let source_path = payload
+            .get("sourcePath")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let document = build_export(
+            &html,
+            &title,
+            has_math,
+            has_code,
+            &theme,
+            &source_path,
+            &self.assets,
+        );
+
+        let current = self.active_tab().and_then(|tab| tab.path.clone());
+        let dir = match &current {
+            Some(path) => path
+                .parent()
+                .map(|parent| parent.to_string_lossy().into_owned()),
+            None => default_directory().map(|path| path.to_string_lossy().into_owned()),
+        };
+        let name = match &current {
+            Some(path) => format!(
+                "{}.html",
+                path.file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Untitled".to_string())
+            ),
+            None => "Untitled.html".to_string(),
+        };
+
+        let request = self.new_request();
+        self.path_callbacks.insert(
+            request,
+            Box::new(move |app, chosen| {
+                let Some(mut path) = chosen else {
+                    return;
+                };
+                if path.extension().is_none() {
+                    path.set_extension("html");
+                }
+                if let Err(error) = files::write_text(&path, &document) {
+                    app.show_error("Could not export the file", &error.to_string());
+                    return;
+                }
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                app.toast(&format!("Exported {name}"), "success");
+            }),
+        );
+        backend::dialog_save(
+            self.win,
+            request,
+            dir.as_deref(),
+            &name,
+            "html",
+            "Export as HTML",
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // View state
+    // ------------------------------------------------------------------
+    fn apply_view_mode(&mut self, mode: &str, source: Option<u64>) {
+        let mode = match mode {
+            "edit" | "split" | "preview" => mode,
+            _ => "split",
+        };
+        self.mode = mode.to_string();
+        backend::window_sync_mode(self.win, mode);
+        let ids: Vec<u64> = self.tabs.iter().map(|tab| tab.id).collect();
+        for id in ids {
+            if Some(id) != source {
+                self.js_call(id, "setViewMode", Some(json!({"mode": mode})));
+            }
+        }
+    }
+
+    fn apply_theme(&mut self, theme: &str, source: Option<u64>) {
+        let theme = if theme == "dark" { "dark" } else { "light" };
+        self.theme = theme.to_string();
+        backend::window_apply_theme(self.win, theme);
+        let ids: Vec<u64> = self.tabs.iter().map(|tab| tab.id).collect();
+        for id in ids {
+            backend::tab_set_background(self.win, id, background_color(theme));
+            if Some(id) != source {
+                self.js_call(id, "setTheme", Some(json!({"theme": theme})));
+            }
+        }
+    }
+
+    fn apply_zoom(&mut self, level: f64, source: Option<u64>) {
+        let level = level.clamp(0.5, 3.0);
+        self.zoom = level;
+        let ids: Vec<u64> = self.tabs.iter().map(|tab| tab.id).collect();
+        for id in ids {
+            backend::tab_set_zoom(self.win, id, level);
+            if Some(id) != source {
+                self.js_call(id, "setZoomState", Some(json!({"level": level})));
+            }
+        }
+    }
+
+    fn update_ui_state(
+        &mut self,
+        source: u64,
+        mode: Option<&str>,
+        theme: Option<&str>,
+        has_doc: Option<bool>,
+    ) {
+        if self.active != source {
+            return;
+        }
+
+        if let Some(mode) = mode {
+            if ["edit", "split", "preview"].contains(&mode) {
+                if self.mode != mode {
+                    self.apply_view_mode(mode, Some(source));
+                } else {
+                    backend::window_sync_mode(self.win, mode);
+                }
+            }
+        }
+
+        if let Some(theme) = theme {
+            if (theme == "light" || theme == "dark") && self.theme != theme {
+                self.apply_theme(theme, Some(source));
+            }
+        }
+
+        if let Some(has_doc) = has_doc {
+            if has_doc {
+                let changed = match self.tab_mut(source) {
+                    Some(tab) if !tab.has_doc => {
+                        tab.has_doc = true;
+                        true
+                    }
+                    _ => false,
+                };
+                if changed {
+                    self.update_chrome();
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Bridge
+    // ------------------------------------------------------------------
+    pub fn on_bridge(&mut self, win: u64, id: u64, json: &str) {
+        if win != self.win {
+            return;
+        }
+        let Ok(payload) = serde_json::from_str::<Value>(json) else {
+            return;
+        };
+        let Some(kind) = payload.get("type").and_then(Value::as_str) else {
+            return;
+        };
+
+        match kind {
+            "changed" => {
+                let dirty = payload
+                    .get("dirty")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let changed = match self.tab_mut(id) {
+                    Some(tab) if tab.dirty != dirty => {
+                        tab.dirty = dirty;
+                        true
+                    }
+                    _ => false,
+                };
+                if changed {
+                    self.update_tab_label(id);
+                    if self.active == id {
+                        self.update_chrome();
+                    }
+                }
+            }
+            "ui-state" => {
+                let mode = payload.get("mode").and_then(Value::as_str);
+                let theme = payload.get("theme").and_then(Value::as_str);
+                let has_doc = payload.get("hasDoc").and_then(Value::as_bool);
+                self.update_ui_state(id, mode, theme, has_doc);
+            }
+            "save-request" => self.request_save_tab(id, false, None),
+            "save-as-request" => self.request_save_tab(id, true, None),
+            "open-request" => self.ask_open(),
+            "new-request" => self.new_document(),
+            "reload-request" => self.reload_tab(id, true),
+            "close-request" => {
+                if self.tabs.len() > 1 {
+                    self.close_tab_by_id(id);
+                } else {
+                    self.request_close();
+                }
+            }
+            "quit-request" => {
+                if self.request_quit() == 1 {
+                    backend::app_terminate();
+                }
+            }
+            "open-path" => {
+                let value = payload
+                    .get("uri")
+                    .or_else(|| payload.get("path"))
+                    .and_then(Value::as_str);
+                if let Some(value) = value {
+                    self.open_uri(value);
+                }
+            }
+            "open-external" => {
+                if let Some(uri) = payload.get("uri").and_then(Value::as_str) {
+                    self.open_external(uri);
+                }
+            }
+            "zoom" => {
+                if let Some(level) = payload.get("level").and_then(Value::as_f64) {
+                    self.apply_zoom(level, Some(id));
+                }
+            }
+            "export-data" => self.handle_export_data(&payload),
+            _ => {}
+        }
+    }
+
+    pub fn on_command(&mut self, win: u64, tab: u64, command: i32) {
+        if win != self.win {
+            return;
+        }
+        match command {
+            backend::CMD_NEW => self.new_document(),
+            backend::CMD_OPEN => self.ask_open(),
+            backend::CMD_SAVE => self.request_save(false, None),
+            backend::CMD_SAVE_AS => self.request_save(true, None),
+            backend::CMD_RELOAD => {
+                let id = self.active;
+                self.reload_tab(id, true);
+            }
+            backend::CMD_EXPORT => {
+                if self.active_has_doc() {
+                    self.js_call_active("sendExport", None);
+                }
+            }
+            backend::CMD_FULLSCREEN => backend::window_toggle_fullscreen(self.win),
+            backend::CMD_SHORTCUTS => self.js_call_active("showShortcuts", None),
+            backend::CMD_CLOSE_TAB => {
+                let id = if tab != 0 { tab } else { self.active };
+                if self.tabs.len() > 1 {
+                    self.close_tab_by_id(id);
+                } else {
+                    self.request_close();
+                }
+            }
+            backend::CMD_SELECT_TAB => {
+                if tab != 0 {
+                    self.select_tab(tab);
+                }
+            }
+            backend::CMD_MODE_EDIT => self.apply_view_mode("edit", None),
+            backend::CMD_MODE_SPLIT => self.apply_view_mode("split", None),
+            backend::CMD_MODE_PREVIEW => self.apply_view_mode("preview", None),
+            backend::CMD_TOGGLE_THEME => self.js_call_active("toggleTheme", None),
+            backend::CMD_ZOOM_IN => self.apply_zoom(self.zoom + 0.1, None),
+            backend::CMD_ZOOM_OUT => self.apply_zoom(self.zoom - 0.1, None),
+            backend::CMD_ZOOM_RESET => self.apply_zoom(1.0, None),
+            backend::CMD_UNDO => self.js_call_active("undo", None),
+            backend::CMD_REDO => self.js_call_active("redo", None),
+            backend::CMD_SELECT_ALL => self.js_call_active("selectAll", None),
+            backend::CMD_ABOUT => backend::show_about(VERSION),
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // JS helpers
+    // ------------------------------------------------------------------
+    fn new_request(&mut self) -> u64 {
+        self.next_req += 1;
+        self.next_req
+    }
+
+    fn eval_js(&mut self, id: u64, script: &str, callback: JsCallback) {
+        let ready = self.tab(id).map(|tab| tab.ready).unwrap_or(false);
+        if !ready {
+            if self.debug {
+                eprintln!("mdview: JS skipped, tab {id} is not ready yet");
+            }
+            callback(self, None);
+            return;
+        }
+        let request = self.new_request();
+        self.js_callbacks.insert(request, callback);
+        backend::tab_eval(self.win, id, script, request, true);
+    }
+
+    fn js_call(&mut self, id: u64, function: &str, payload: Option<Value>) {
+        let script = match payload {
+            None => format!("window.mdtool.{function}();"),
+            Some(payload) => format!(
+                "window.mdtool.{function}({});",
+                serde_json::to_string(&payload).unwrap_or_else(|_| "null".to_string())
+            ),
+        };
+        self.eval_js(id, &script, Box::new(|_, _| {}));
+    }
+
+    fn js_call_active(&mut self, function: &str, payload: Option<Value>) {
+        if self.active != 0 {
+            let id = self.active;
+            self.js_call(id, function, payload);
+        }
+    }
+
+    fn send_init_tab(&mut self, id: u64) {
+        let payload = json!({
+            "systemTheme": self.system_theme,
+            "mode": self.mode,
+            "theme": self.theme,
+            "zoom": self.zoom,
+            "cwdHref": files::cwd_uri(),
+            "recents": recents::entries(),
+            "version": VERSION,
+            "platform": "macos",
+        });
+        self.js_call(id, "init", Some(payload));
+    }
+
+    fn toast(&mut self, text: &str, kind: &str) {
+        if self.active != 0 {
+            let id = self.active;
+            self.toast_tab(id, text, kind);
+        } else {
+            eprintln!("mdview: {text}");
+        }
+    }
+
+    fn toast_tab(&mut self, id: u64, text: &str, kind: &str) {
+        let ready = self.tab(id).map(|tab| tab.ready).unwrap_or(false);
+        if ready {
+            self.js_call(id, "toast", Some(json!({"text": text, "kind": kind})));
+        } else {
+            eprintln!("mdview: {text}");
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Async results
+    // ------------------------------------------------------------------
+    pub fn on_js_result(&mut self, request: u64, value: Option<String>) {
+        if let Some(callback) = self.js_callbacks.remove(&request) {
+            callback(self, value);
+        }
+    }
+
+    pub fn on_dialog_path(&mut self, request: u64, path: Option<PathBuf>) {
+        if let Some(callback) = self.path_callbacks.remove(&request) {
+            callback(self, path);
+        }
+    }
+
+    pub fn on_dialog_answer(&mut self, request: u64, answer: i32) {
+        if let Some(callback) = self.confirm_callbacks.remove(&request) {
+            callback(self, Confirm::from_code(answer));
+        }
+    }
+
+    pub fn on_timer(&mut self, request: u64) {
+        if let Some(callback) = self.timers.remove(&request) {
+            callback(self);
+        }
+    }
+}
+
+/// A sensible folder for a save panel: the working directory, except when the
+/// app was started by Finder (where the working directory is "/").
+fn default_directory() -> Option<PathBuf> {
+    match std::env::current_dir() {
+        Ok(directory) if directory != Path::new("/") => Some(directory),
+        _ => std::env::var_os("HOME").map(PathBuf::from),
+    }
+}
+
+fn is_external_scheme(uri: &str) -> bool {
+    let scheme = uri.split(':').next().unwrap_or("").to_lowercase();
+    scheme == "http" || scheme == "https" || scheme == "mailto"
+}
+
+fn background_color(theme: &str) -> &'static str {
+    if theme == "dark" {
+        "#0e1116"
+    } else {
+        "#ffffff"
+    }
+}

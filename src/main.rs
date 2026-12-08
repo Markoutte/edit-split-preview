@@ -1,15 +1,27 @@
 //! Markdown Viewer — a fast native Markdown and CSV reader and editor.
 //!
-//! Native shell: GTK 3 + WebKit2GTK, written in Rust. Rendering uses the
-//! vendored marked, DOMPurify, KaTeX and Mermaid bundles (fully offline).
+//! Two native shells share the same offline web renderer and file handling:
+//!
+//! - Linux: GTK 3 + WebKit2GTK (`src/main.rs` below, `src/window.rs`)
+//! - macOS: AppKit + WKWebView (`src/macos/`, written in Objective-C)
+//!
+//! Rendering uses the vendored marked, DOMPurify, KaTeX and Mermaid bundles
+//! (fully offline).
 
 mod exporter;
 mod files;
+
+#[cfg(target_os = "linux")]
 mod theme;
+#[cfg(target_os = "linux")]
 mod window;
+
+#[cfg(target_os = "macos")]
+mod macos;
 
 use std::path::PathBuf;
 
+#[cfg(target_os = "linux")]
 use gtk::prelude::*;
 
 pub const APP_NAME: &str = "Markdown Viewer";
@@ -27,12 +39,13 @@ pub fn assets_dir() -> PathBuf {
         if let Some(dir) = exe.parent() {
             let candidates = [
                 dir.join("assets"),
+                dir.join("../Resources/assets"),
                 dir.join("../share/markdown-viewer/assets"),
                 dir.join("../../assets"),
             ];
             for candidate in candidates {
                 if candidate.join("index.html").is_file() {
-                    return candidate;
+                    return candidate.canonicalize().unwrap_or(candidate);
                 }
             }
         }
@@ -42,21 +55,30 @@ pub fn assets_dir() -> PathBuf {
     if let Some(dir) = option_env!("CARGO_MANIFEST_DIR") {
         let candidate = PathBuf::from(dir).join("assets");
         if candidate.join("index.html").is_file() {
-            return candidate;
+            return candidate.canonicalize().unwrap_or(candidate);
         }
     }
 
     PathBuf::from("assets")
 }
 
-fn main() -> glib::ExitCode {
-    let args: Vec<String> = std::env::args().collect();
+/// Handle `--version` / `--help`; returns true when the process should exit.
+fn handle_cli(args: &[String]) -> bool {
     if args.iter().any(|arg| arg == "--version" || arg == "-V") {
         println!("mdview {VERSION}");
-        return glib::ExitCode::SUCCESS;
+        return true;
     }
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!("mdview {VERSION}\n\nUsage: mdview [FILE]\n\nOpen a Markdown, CSV or TSV file.");
+        return true;
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn main() -> glib::ExitCode {
+    let args: Vec<String> = std::env::args().collect();
+    if handle_cli(&args) {
         return glib::ExitCode::SUCCESS;
     }
 
@@ -108,6 +130,7 @@ fn main() -> glib::ExitCode {
     app.run()
 }
 
+#[cfg(target_os = "linux")]
 fn ensure_window(
     app: &gtk::Application,
     current: &std::rc::Rc<std::cell::RefCell<Option<window::SharedWindow>>>,
@@ -124,4 +147,18 @@ fn ensure_window(
     win.borrow().window.connect_destroy(move |_| app.quit());
 
     win
+}
+
+#[cfg(target_os = "macos")]
+fn main() {
+    let mut args: Vec<String> = std::env::args().collect();
+    if handle_cli(&args) {
+        return;
+    }
+    // Every non-option argument is a document to open in its own tab.
+    let paths: Vec<String> = args
+        .drain(1..)
+        .filter(|arg| !arg.starts_with('-') && !arg.is_empty())
+        .collect();
+    macos::main(paths);
 }
