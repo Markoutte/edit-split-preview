@@ -42,6 +42,7 @@ extern "C" {
     fn mdv_window_set_doc_state(win: u64, has_doc: c_int, has_path: c_int, dirty: c_int);
     fn mdv_window_sync_mode(win: u64, mode: *const c_char);
     fn mdv_window_apply_theme(win: u64, theme: *const c_char);
+    fn mdv_window_set_header_transparent(win: u64, transparent: c_int);
 
     fn mdv_tab_create(win: u64, tab: u64, index_uri: *const c_char);
     fn mdv_tab_load(win: u64, tab: u64, uri: *const c_char);
@@ -135,6 +136,10 @@ pub fn window_sync_mode(win: u64, mode: &str) {
 pub fn window_apply_theme(win: u64, theme: &str) {
     let theme = c_string(theme);
     unsafe { mdv_window_apply_theme(win, theme.as_ptr()) }
+}
+
+pub fn window_set_header_transparent(win: u64, transparent: bool) {
+    unsafe { mdv_window_set_header_transparent(win, transparent as c_int) }
 }
 
 pub fn tab_create(win: u64, tab: u64, index_uri: &str) {

@@ -781,7 +781,9 @@ body.document-csv #preview > *:first-child { margin-top: 0 !important; }
 .markdown-body .csv-table td:last-child { border-right: 0; }
 .markdown-body .csv-table thead th {
   position: sticky;
-  top: var(--mdv-top-inset);
+  /* The preview pane already pads by the native chrome height, so 0 docks
+     the header against the bottom of the title bar/tab strip. */
+  top: 0;
   z-index: 2;
   padding: 0;
   background: var(--bg-subtle);

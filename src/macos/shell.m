@@ -641,6 +641,8 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
 @property (nonatomic, strong) NSWindow *window;
 @property (nonatomic, strong) NSView *root;
 @property (nonatomic, strong) MDVBackgroundView *header;
+@property (nonatomic, strong) NSLayoutConstraint *headerTopConstraint;
+@property (nonatomic, strong) NSLayoutConstraint *openLeadingConstraint;
 @property (nonatomic, strong) MDVBackgroundView *tabBar;
 @property (nonatomic, strong) NSStackView *tabStack;
 @property (nonatomic, strong) NSView *content;
@@ -780,13 +782,17 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
                                      action:@selector(themeClicked:)];
     [self.header addSubview:self.themeButton];
 
+    self.headerTopConstraint = [self.header.topAnchor constraintEqualToAnchor:self.root.topAnchor];
+    self.openLeadingConstraint =
+        [self.openButton.leadingAnchor constraintEqualToAnchor:self.header.leadingAnchor
+                                                     constant:MDV_TRAFFIC_INSET];
     [NSLayoutConstraint activateConstraints:@[
-        [self.header.topAnchor constraintEqualToAnchor:self.root.topAnchor],
+        self.headerTopConstraint,
         [self.header.leadingAnchor constraintEqualToAnchor:self.root.leadingAnchor],
         [self.header.trailingAnchor constraintEqualToAnchor:self.root.trailingAnchor],
         [self.header.heightAnchor constraintEqualToConstant:MDV_HEADER_HEIGHT],
 
-        [self.tabBar.topAnchor constraintEqualToAnchor:self.header.bottomAnchor],
+        [self.tabBar.topAnchor constraintEqualToAnchor:self.root.topAnchor],
         [self.tabBar.leadingAnchor constraintEqualToAnchor:self.root.leadingAnchor],
         [self.tabBar.trailingAnchor constraintEqualToAnchor:self.root.trailingAnchor],
         [self.tabBar.heightAnchor constraintEqualToConstant:MDV_TAB_BAR_HEIGHT],
@@ -796,8 +802,7 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
         [self.content.trailingAnchor constraintEqualToAnchor:self.root.trailingAnchor],
         [self.content.bottomAnchor constraintEqualToAnchor:self.root.bottomAnchor],
 
-        [self.openButton.leadingAnchor constraintEqualToAnchor:self.header.leadingAnchor
-                                                      constant:MDV_TRAFFIC_INSET],
+        self.openLeadingConstraint,
         [self.openButton.centerYAnchor constraintEqualToAnchor:self.header.centerYAnchor],
         [self.saveButton.leadingAnchor constraintEqualToAnchor:self.openButton.trailingAnchor constant:2],
         [self.saveButton.centerYAnchor constraintEqualToAnchor:self.header.centerYAnchor],
@@ -806,7 +811,8 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
         [self.themeButton.trailingAnchor constraintEqualToAnchor:self.header.trailingAnchor constant:-12],
         [self.themeButton.centerYAnchor constraintEqualToAnchor:self.header.centerYAnchor],
 
-        [self.tabStack.leadingAnchor constraintEqualToAnchor:self.tabBar.leadingAnchor constant:8],
+        [self.tabStack.leadingAnchor constraintEqualToAnchor:self.tabBar.leadingAnchor
+                                                    constant:MDV_TRAFFIC_INSET],
         [self.tabStack.trailingAnchor constraintEqualToAnchor:self.tabBar.trailingAnchor constant:-8],
         [self.tabStack.topAnchor constraintEqualToAnchor:self.tabBar.topAnchor constant:3],
         [self.tabStack.bottomAnchor constraintEqualToAnchor:self.tabBar.bottomAnchor constant:-3],
@@ -961,7 +967,14 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
 }
 
 - (void)updateTabBarVisibility {
-    self.tabBar.hidden = self.tabs.count <= 1;
+    BOOL visible = self.tabs.count > 1;
+    self.tabBar.hidden = !visible;
+    // The opaque tab strip sits above the header. When it is visible the
+    // header moves below it, so the strip's opaque fill flows into the
+    // header's gradient; with a single tab the header uses the title area.
+    self.headerTopConstraint.constant = visible ? MDV_TAB_BAR_HEIGHT : 0;
+    self.openLeadingConstraint.constant = visible ? 14.0 : MDV_TRAFFIC_INSET;
+    [self.header setNeedsDisplay:YES];
 }
 
 - (void)updateTabWidths {
@@ -973,7 +986,7 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
     if (available < 2) {
         available = self.window.contentView.bounds.size.width;
     }
-    available -= 16;
+    available -= MDV_TRAFFIC_INSET + 8;
     if (available < 2) {
         return;
     }
@@ -1537,6 +1550,15 @@ void mdv_window_sync_mode(uint64_t win, const char *mode) {
 void mdv_window_apply_theme(uint64_t win, const char *theme) {
     MDVWindow *window = MDVWindowFor(win);
     [window applyTheme:MDVString(theme) ?: @"light"];
+}
+
+void mdv_window_set_header_transparent(uint64_t win, int transparent) {
+    MDVWindow *window = MDVWindowFor(win);
+    if (!window) {
+        return;
+    }
+    window.header.fadesOut = transparent != 0;
+    [window.header setNeedsDisplay:YES];
 }
 
 void mdv_tab_create(uint64_t win, uint64_t tab, const char *index_uri) {

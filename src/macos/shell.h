@@ -55,6 +55,7 @@ void mdv_window_toggle_fullscreen(uint64_t win);
 void mdv_window_set_doc_state(uint64_t win, int has_doc, int has_path, int dirty);
 void mdv_window_sync_mode(uint64_t win, const char *mode);
 void mdv_window_apply_theme(uint64_t win, const char *theme);
+void mdv_window_set_header_transparent(uint64_t win, int transparent);
 
 void mdv_tab_create(uint64_t win, uint64_t tab, const char *index_uri);
 void mdv_tab_load(uint64_t win, uint64_t tab, const char *uri);

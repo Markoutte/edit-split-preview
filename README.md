@@ -72,11 +72,15 @@ required.
 
 **Native shell**
 - Flat, title-less header integrated with the document surface on both
-  platforms. On macOS the native traffic lights float over a compact 32 pt
-  header with icon-only Open and Save buttons, a centered view switch and a
-  theme toggle; the tab strip sits directly below it. The macOS header fades
-  from the surface colour to clear, so content scrolls underneath it. Linux
-  keeps its centered view switch and window chips.
+  platforms. On macOS the native traffic lights sit over a custom opaque tab
+  strip at the very top; once several documents are open the strip is above a
+  compact 32 pt header, and its opaque fill flows into the header's gradient.
+  With one document the header itself fills the title area. The header carries
+  icon-only Open and Save buttons, the centered view switch and the theme
+  toggle; it fades from the surface colour to clear so Markdown content scrolls
+  underneath it. CSV documents keep the header solid and dock their sticky
+  table header directly below it. Linux keeps its centered view switch and
+  window chips.
 - Native menus, About panel and file choosers on both platforms. The macOS
   bundle registers Markdown, CSV and TSV documents with Finder.
 - Follows the system light/dark theme by default; on macOS, appearance changes
@@ -85,7 +89,7 @@ required.
   macOS returns to following it.
 - Keyboard-first, but everything important has a button or a menu item.
 
-![The flat, title-less macOS shell](docs/macos.png)
+![Custom tabs above the gradient title bar](docs/macos.png)
 
 ## Requirements
 
@@ -332,10 +336,13 @@ protocol) and `src/macos/shell.m` (AppKit and WKWebView). Both expose the same
 `assets/app.js` is platform-neutral — it only reads a `platform` hint from
 `init()` to show <kbd>⌘</kbd> instead of <kbd>Ctrl</kbd>.
 
-On macOS the web view fills the whole window and the native header and tab bar
-are translucent overlays above it. `init()` and `setTopInset` tell the web UI
-how much chrome to reserve at the top of each scroll pane, so the document starts
-below the controls but scrolls behind the fading title bar.
+On macOS the web view fills the whole window. The custom tab strip is opaque and
+sits at the very top, above the flat header; the header begins with the same
+surface colour and fades to clear, so the opaque strip flows into it. With one
+document the strip is hidden and the header occupies the title area. `init()`
+and `setTopInset` tell the web UI how much chrome to reserve at the top of each
+scroll pane, so the document starts below the controls but scrolls behind the
+fading header.
 
 Rust owns files, paths, native dialogs and the window. JavaScript owns the
 editor text and rendering. They communicate through WebKit's script message
@@ -356,8 +363,8 @@ third-party library and uses the same document, save and undo pipeline.
 
 - Supported platforms are Linux (GTK 3 + WebKit2GTK) and macOS 11+
   (AppKit + WKWebView). Windows is not supported.
-- Tabs share one window; there is no tab detaching or tab reordering yet. The
-  macOS tab strip is custom and does not use native window tabbing.
+- Tabs share one window on both platforms; there is no tab detaching or tab
+  reordering. The macOS tab strip is custom, not native window tabbing.
 - On macOS the commands live in the standard menu bar instead of an in-window
   hamburger menu, the window is title-less and the document name appears in the
   tab strip once more than one document is open (the window title is still set

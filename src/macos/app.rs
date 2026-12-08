@@ -361,6 +361,11 @@ impl App {
             None => (false, false, false),
         };
         backend::window_set_doc_state(self.win, has_doc, has_path, dirty);
+        let transparent_header = self
+            .active_tab()
+            .map(|tab| files::document_kind(tab.path.as_deref()) != "csv")
+            .unwrap_or(true);
+        backend::window_set_header_transparent(self.win, transparent_header);
         self.update_title();
     }
 
