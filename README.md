@@ -23,9 +23,13 @@ no network access required.
   zoom, drag-to-pan, fit-to-screen and actual-size controls.
 - CSV/TSV table preview with sticky headers, row numbers, numeric alignment,
   ragged-row warnings and horizontal scrolling.
-- Click any CSV column header to sort ascending/descending; the selected column
-  is highlighted and chartable columns expose a chart button. Numeric columns
-  open a line chart, categorical columns a frequency chart.
+- Click a CSV column header to sort and select it. Ctrl-click (⌘-click) adds
+  or removes columns for comparison. A **Chart** button appears in the status
+  bar when the selected columns can be charted.
+- A single column opens a numeric line chart or a categorical frequency chart.
+  Multiple selected columns open a combined line chart: pick the X axis in the
+  chart modal and all selected numeric columns become Y series. Series share
+  one Y scale, so compare values with the same unit.
 - CSV options for separator (auto, comma, semicolon, tab, pipe or custom),
   quote character, first-row header, whitespace trimming, empty rows, row
   numbers and cell wrapping. Settings are remembered.
@@ -85,11 +89,14 @@ From the checkout:
 ./mdview                      # welcome screen
 ./mdview examples/demo.md     # Markdown feature tour
 ./mdview examples/people.csv  # CSV table preview
+./mdview examples/sales.csv   # multi-column chart demo
 ./mdview --version
 ```
 
 `examples/demo.md` tours the Markdown rendering features;
-`examples/people.csv` shows the CSV table and its settings panel.
+`examples/people.csv` shows the CSV table and its settings panel. Open
+`examples/sales.csv`, click **date**, Ctrl-click **online** and **in_store**,
+then press **Chart** for a combined multi-series chart.
 
 <details>
 <summary>First launch / welcome screen</summary>
@@ -177,10 +184,15 @@ close. The theme and view mode are remembered between launches.
   restores the initial configuration.
 - Click a column header to sort it (ascending → descending → unsorted). Row
   numbers keep the original data-row numbers so sorted rows stay traceable.
-- The selected column is highlighted. If its values can be charted, a small
-  chart button appears in the header: numeric columns open an SVG line chart,
-  categorical columns a frequency bar chart. Charts use the file order and the
-  active CSV settings.
+- Selected columns are highlighted. Ctrl-click (or ⌘-click) additional headers
+  to combine columns into one chart; the **Chart** button in the status bar
+  appears when the selection can be charted.
+- One column opens a line chart for numeric data or a frequency bar chart for
+  categories. Several columns open a combined multi-series line chart with an
+  X-axis selector and a colour legend. The chart uses the current table order,
+  so sort by a date column first for a chronological axis.
+- Numeric series share one Y scale; choose columns with the same unit (for
+  example revenue and cost, not revenue and unit count).
 - Ragged rows are padded with empty cells and reported. The footer shows the
   row/column counts and the active delimiter.
 - Large tables are capped at 2,000 data rows and 200 columns for responsiveness;
@@ -204,6 +216,7 @@ assets/
 examples/
   demo.md          Markdown feature tour
   people.csv       CSV table demo
+  sales.csv        multi-column chart demo
 ```
 
 Python owns files, paths, native dialogs and the window. JavaScript owns the
@@ -230,7 +243,8 @@ third-party library and uses the same document, save and undo pipeline.
 - CSV previews are limited to 2,000 data rows / 200 columns; the raw file is
   not truncated. CSV cells are not edited in place — use the text editor.
 - Charts plot up to 1,000 numeric values; category charts show the top
-  categories and group the rest as “Other”.
+  categories and group the rest as “Other”. Multi-series charts share one Y
+  scale, so compare series with compatible units.
 - CSV settings are shared by all CSV documents in the current profile.
 - Files are decoded as UTF-8 (with BOM support); other encodings are opened
   with replacement characters and saved as UTF-8.

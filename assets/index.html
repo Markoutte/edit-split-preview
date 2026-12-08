@@ -77,6 +77,15 @@
       <span id="status-stats">0 words</span>
       <span class="status-sep" aria-hidden="true">·</span>
       <span id="status-read">Markdown</span>
+      <button id="csv-chart-btn" class="status-btn" type="button" hidden
+              title="Chart selected columns">
+        <svg class="status-chart-icon" viewBox="0 0 12 12" aria-hidden="true">
+          <rect x="1" y="7" width="2.4" height="4" rx="1"/>
+          <rect x="4.8" y="4" width="2.4" height="7" rx="1"/>
+          <rect x="8.6" y="1" width="2.4" height="10" rx="1"/>
+        </svg>
+        <span id="csv-chart-label">Chart</span>
+      </button>
       <button id="csv-settings-btn" class="status-btn" type="button" hidden
               title="CSV settings" aria-expanded="false">
         <span class="status-gear" aria-hidden="true">⚙</span> CSV settings
@@ -120,6 +129,7 @@
     <label class="csv-check"><input type="checkbox" id="csv-row-numbers"> Show row numbers</label>
     <label class="csv-check"><input type="checkbox" id="csv-wrap"> Wrap long cells</label>
     <p id="csv-detected" class="csv-note"></p>
+    <p class="csv-tip">Ctrl-click column headers to compare columns in one chart.</p>
     <div class="csv-panel-foot">
       <button id="csv-reset" class="csv-reset" type="button">Reset defaults</button>
     </div>
@@ -134,7 +144,13 @@
         </div>
         <button id="chart-close" class="csv-panel-close" type="button" aria-label="Close chart">&times;</button>
       </div>
+      <div id="chart-controls" class="chart-controls" hidden>
+        <label for="chart-x">X axis</label>
+        <select id="chart-x"></select>
+        <span id="chart-series-info" class="chart-series-info"></span>
+      </div>
       <div id="chart-body" class="chart-body"></div>
+      <div id="chart-legend" class="chart-legend" hidden></div>
       <p id="chart-note" class="chart-note"></p>
     </div>
   </div>
