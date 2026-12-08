@@ -43,3 +43,7 @@ body {
   opacity: 1;
   cursor: default;
 }
+
+.export .csv-table thead th {
+  padding: 6px 10px;
+}

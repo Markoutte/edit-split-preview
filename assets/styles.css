@@ -750,17 +750,85 @@ body.document-csv #preview > *:first-child { margin-top: 0 !important; }
   position: sticky;
   top: 0;
   z-index: 2;
+  padding: 0;
   background: var(--bg-subtle);
   color: var(--text);
   font-weight: 600;
   white-space: nowrap;
   border-bottom: 1px solid var(--border-strong);
 }
+.markdown-body .csv-table thead th.selected {
+  background: color-mix(in srgb, var(--accent) 13%, var(--bg-subtle));
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.csv-th-inner {
+  display: flex;
+  align-items: center;
+  min-width: 100%;
+}
+.csv-sort {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.csv-sort:hover { color: var(--accent); }
+.csv-sort:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.csv-sort-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.csv-sort-indicator {
+  flex-shrink: 0;
+  color: var(--text-faint);
+  font-size: 10px;
+  line-height: 1;
+  opacity: 0.5;
+}
+.csv-sort-indicator.active {
+  color: var(--accent);
+  opacity: 1;
+}
+.csv-chart {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-right: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+}
+.csv-chart:hover { background: var(--bg-hover); }
+.csv-chart:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.csv-chart svg { width: 12px; height: 12px; fill: currentColor; }
 .markdown-body .csv-table tbody td { background: var(--bg); }
 .markdown-body .csv-table tbody tr:nth-child(even) td {
   background: color-mix(in srgb, var(--bg-subtle) 52%, var(--bg));
 }
 .markdown-body .csv-table tbody tr:hover td { background: var(--bg-hover); }
+.markdown-body .csv-table td.col-selected {
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg));
+}
+.markdown-body .csv-table tbody tr:nth-child(even) td.col-selected {
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-subtle));
+}
+.markdown-body .csv-table tbody tr:hover td.col-selected { background: var(--bg-hover); }
 .markdown-body .csv-table td.numeric {
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -779,6 +847,7 @@ body.document-csv #preview > *:first-child { margin-top: 0 !important; }
   user-select: none;
 }
 .markdown-body .csv-table thead .rownum { z-index: 3; }
+.markdown-body .csv-table thead th.rownum { padding: 6px 10px; }
 .markdown-body .csv-table.no-wrap th,
 .markdown-body .csv-table.no-wrap td {
   white-space: pre;
@@ -786,6 +855,74 @@ body.document-csv #preview > *:first-child { margin-top: 0 !important; }
   overflow-wrap: normal;
 }
 .markdown-body .csv-table thead th:not(.rownum) { cursor: default; }
+
+/* ---------- CSV column chart ---------- */
+.chart-card {
+  width: min(920px, 94vw);
+  max-height: 90vh;
+  overflow: auto;
+  padding: 20px 24px 18px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+.chart-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.chart-head h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+.chart-subtitle {
+  margin: 3px 0 0;
+  color: var(--text-faint);
+  font-size: 11.5px;
+}
+.chart-body { margin-top: 14px; }
+.chart-body svg { display: block; width: 100%; height: auto; overflow: visible; }
+.chart-note {
+  margin: 12px 0 0;
+  color: var(--text-faint);
+  font-size: 11.5px;
+}
+.chart-grid { stroke: var(--border); stroke-width: 1; }
+.chart-axis { stroke: var(--border-strong); stroke-width: 1; }
+.chart-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.chart-area { fill: color-mix(in srgb, var(--accent) 10%, transparent); }
+.chart-point { fill: var(--accent); }
+.chart-bar { fill: var(--accent); }
+.chart-bar.other { opacity: 0.55; }
+.chart-label {
+  fill: var(--text-faint);
+  font-family: var(--font-ui);
+  font-size: 11px;
+}
+.chart-label-strong {
+  fill: var(--text-dim);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.chart-value {
+  fill: var(--text-dim);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
 
 /* ---------- CSV settings panel ---------- */
 .csv-panel {

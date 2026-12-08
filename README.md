@@ -23,6 +23,9 @@ no network access required.
   zoom, drag-to-pan, fit-to-screen and actual-size controls.
 - CSV/TSV table preview with sticky headers, row numbers, numeric alignment,
   ragged-row warnings and horizontal scrolling.
+- Click any CSV column header to sort ascending/descending; the selected column
+  is highlighted and chartable columns expose a chart button. Numeric columns
+  open a line chart, categorical columns a frequency chart.
 - CSV options for separator (auto, comma, semicolon, tab, pipe or custom),
   quote character, first-row header, whitespace trimming, empty rows, row
   numbers and cell wrapping. Settings are remembered.
@@ -160,6 +163,8 @@ close. The theme and view mode are remembered between launches.
 
 ![CSV split view with the settings panel](docs/csv.png)
 
+![Sorted CSV table with a numeric column chart](docs/csv-chart.png)
+
 - `.csv`, `.tsv` and `.tab` files open in the same editor, split and preview
   modes as Markdown.
 - The table is read-only; edit the raw text in the editor and the table updates
@@ -170,6 +175,12 @@ close. The theme and view mode are remembered between launches.
   bar. Set the quote character, treat the first row as a header, trim fields,
   skip empty rows, show row numbers and wrap long cells. **Reset defaults**
   restores the initial configuration.
+- Click a column header to sort it (ascending → descending → unsorted). Row
+  numbers keep the original data-row numbers so sorted rows stay traceable.
+- The selected column is highlighted. If its values can be charted, a small
+  chart button appears in the header: numeric columns open an SVG line chart,
+  categorical columns a frequency bar chart. Charts use the file order and the
+  active CSV settings.
 - Ragged rows are padded with empty cells and reported. The footer shows the
   row/column counts and the active delimiter.
 - Large tables are capped at 2,000 data rows and 200 columns for responsiveness;
@@ -218,6 +229,8 @@ third-party library and uses the same document, save and undo pipeline.
   multi-megabyte files may feel heavier than small notes.
 - CSV previews are limited to 2,000 data rows / 200 columns; the raw file is
   not truncated. CSV cells are not edited in place — use the text editor.
+- Charts plot up to 1,000 numeric values; category charts show the top
+  categories and group the rest as “Other”.
 - CSV settings are shared by all CSV documents in the current profile.
 - Files are decoded as UTF-8 (with BOM support); other encodings are opened
   with replacement characters and saved as UTF-8.

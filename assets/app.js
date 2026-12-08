@@ -80,6 +80,8 @@ const state = {
   kind: 'markdown',
   csvSettings: null,
   csvStats: null,
+  csvSort: null,
+  csvColumn: null,
   mermaidTheme: null,
   resetScroll: true,
   pendingPreviewScroll: null,
@@ -585,6 +587,106 @@ function computeCsvData(source) {
   return { settings, delimiter, rows, header, dataRows, cols, ragged };
 }
 
+function csvColumnValues(data, column) {
+  const values = [];
+  data.dataRows.forEach((row, sourceIndex) => {
+    const raw =
+      row[column] === undefined || row[column] === null ? '' : String(row[column]);
+    const text = raw.trim();
+    if (text !== '') values.push({ text, sourceIndex });
+  });
+  return values;
+}
+
+function csvColumnLabel(data, column) {
+  const header = data.header ? data.header[column] : '';
+  return header !== undefined && header !== null && String(header).trim() !== ''
+    ? String(header)
+    : columnName(column);
+}
+
+function csvColumnIsNumeric(data, column) {
+  const values = csvColumnValues(data, column);
+  return values.length > 0 && values.every((item) => CSV_NUMERIC_RE.test(item.text));
+}
+
+function analyzeCsvColumn(data, column) {
+  const values = csvColumnValues(data, column);
+  if (values.length < 2) return null;
+
+  const numericValues = values.filter((item) => CSV_NUMERIC_RE.test(item.text));
+  if (numericValues.length / values.length >= 0.8) {
+    return {
+      type: 'numeric',
+      label: csvColumnLabel(data, column),
+      values: numericValues.map((item) => ({
+        value: Number(item.text),
+        sourceIndex: item.sourceIndex,
+      })),
+      total: values.length,
+      skipped: values.length - numericValues.length,
+      blanks: data.dataRows.length - values.length,
+    };
+  }
+
+  const counts = new Map();
+  values.forEach((item) => counts.set(item.text, (counts.get(item.text) || 0) + 1));
+  // A column of unique strings is not an interesting chart.
+  if (counts.size < 2 || counts.size >= values.length) return null;
+
+  let items = Array.from(counts, ([label, count]) => ({ label, count })).sort(
+    (a, b) => b.count - a.count || a.label.localeCompare(b.label)
+  );
+  let grouped = 0;
+  if (items.length > 12) {
+    const rest = items.slice(10);
+    grouped = rest.length;
+    items = items.slice(0, 10);
+    items.push({
+      label: 'Other',
+      count: rest.reduce((sum, item) => sum + item.count, 0),
+      other: true,
+    });
+  }
+  return {
+    type: 'categorical',
+    label: csvColumnLabel(data, column),
+    items,
+    total: values.length,
+    categories: counts.size,
+    grouped,
+    blanks: data.dataRows.length - values.length,
+  };
+}
+
+function sortCsvRows(data, sort) {
+  const rows = data.dataRows.map((cells, sourceIndex) => ({ cells, sourceIndex }));
+  if (!sort) return rows;
+  const numeric = csvColumnIsNumeric(data, sort.column);
+  rows.sort((a, b) => {
+    const av = a.cells[sort.column] == null ? '' : String(a.cells[sort.column]).trim();
+    const bv = b.cells[sort.column] == null ? '' : String(b.cells[sort.column]).trim();
+    const aEmpty = av === '';
+    const bEmpty = bv === '';
+    if (aEmpty || bEmpty) {
+      if (aEmpty && bEmpty) return a.sourceIndex - b.sourceIndex;
+      return aEmpty ? 1 : -1;
+    }
+    let comparison;
+    if (numeric) {
+      comparison = Number(av) - Number(bv);
+    } else {
+      comparison = av.localeCompare(bv, undefined, {
+        numeric: true,
+        sensitivity: 'base',
+      });
+    }
+    if (comparison === 0) comparison = a.sourceIndex - b.sourceIndex;
+    return comparison * sort.direction;
+  });
+  return rows;
+}
+
 function updateCsvPanelNote() {
   if (!dom.csvDetected) return;
   const stats = state.csvStats;
@@ -613,7 +715,20 @@ function updateCsvPanelNote() {
 function renderCsvPreview(source) {
   state.taskMap = [];
   const data = computeCsvData(source);
-  const shownRows = data.dataRows.slice(0, CSV_MAX_ROWS);
+
+  if (state.csvColumn != null && (state.csvColumn < 0 || state.csvColumn >= data.cols)) {
+    state.csvColumn = null;
+    state.csvSort = null;
+  }
+  if (state.csvSort && (state.csvSort.column < 0 || state.csvSort.column >= data.cols)) {
+    state.csvSort = null;
+  }
+  if (state.csvSort && state.csvColumn == null) state.csvColumn = state.csvSort.column;
+
+  const chartInfo =
+    state.csvColumn != null ? analyzeCsvColumn(data, state.csvColumn) : null;
+  const allRows = sortCsvRows(data, state.csvSort);
+  const shownRows = allRows.slice(0, CSV_MAX_ROWS);
   const shownCols = Math.min(data.cols, CSV_MAX_COLS);
   state.csvStats = {
     rows: data.dataRows.length,
@@ -686,24 +801,68 @@ function renderCsvPreview(source) {
     }
     for (let column = 0; column < shownCols; column++) {
       const th = document.createElement('th');
-      let label = data.header ? data.header[column] : '';
-      if (label === undefined || label === null || label === '') {
-        label = columnName(column);
+      const label = csvColumnLabel(data, column);
+      const selected = state.csvColumn === column;
+      const sortState =
+        state.csvSort && state.csvSort.column === column ? state.csvSort : null;
+      if (selected) th.classList.add('selected');
+      if (!data.header || String(data.header[column] || '').trim() === '') {
         th.classList.add('synthetic');
       }
-      th.textContent = String(label);
+      th.setAttribute(
+        'aria-sort',
+        sortState ? (sortState.direction === 1 ? 'ascending' : 'descending') : 'none'
+      );
+
+      const inner = document.createElement('div');
+      inner.className = 'csv-th-inner';
+
+      const sortButton = document.createElement('button');
+      sortButton.type = 'button';
+      sortButton.className = 'csv-sort';
+      sortButton.setAttribute('data-column', String(column));
+      sortButton.title = 'Sort by ' + label;
+
+      const labelSpan = document.createElement('span');
+      labelSpan.className = 'csv-sort-label';
+      labelSpan.textContent = label;
+      const indicator = document.createElement('span');
+      indicator.className = 'csv-sort-indicator' + (sortState ? ' active' : '');
+      indicator.textContent = sortState ? (sortState.direction === 1 ? '↑' : '↓') : '↕';
+      indicator.setAttribute('aria-hidden', 'true');
+      sortButton.append(labelSpan, indicator);
+      inner.appendChild(sortButton);
+
+      if (selected && chartInfo) {
+        const chartButton = document.createElement('button');
+        chartButton.type = 'button';
+        chartButton.className = 'csv-chart';
+        chartButton.setAttribute('data-column', String(column));
+        chartButton.title = 'Chart ' + label;
+        chartButton.setAttribute('aria-label', 'Chart ' + label);
+        chartButton.innerHTML =
+          '<svg viewBox="0 0 12 12" aria-hidden="true">' +
+          '<rect x="1" y="6" width="2.4" height="5" rx="1"/>' +
+          '<rect x="4.8" y="3" width="2.4" height="8" rx="1"/>' +
+          '<rect x="8.6" y="1" width="2.4" height="10" rx="1"/>' +
+          '</svg>';
+        inner.appendChild(chartButton);
+      }
+
+      th.appendChild(inner);
       headRow.appendChild(th);
     }
     thead.appendChild(headRow);
     table.appendChild(thead);
 
     const tbody = document.createElement('tbody');
-    shownRows.forEach((row, rowIndex) => {
+    shownRows.forEach((entry) => {
+      const row = entry.cells;
       const tr = document.createElement('tr');
       if (data.settings.rowNumbers) {
         const rownum = document.createElement('td');
         rownum.className = 'rownum';
-        rownum.textContent = String(rowIndex + 1);
+        rownum.textContent = String(entry.sourceIndex + 1);
         tr.appendChild(rownum);
       }
       for (let column = 0; column < shownCols; column++) {
@@ -713,6 +872,7 @@ function renderCsvPreview(source) {
             ? ''
             : String(row[column]);
         td.textContent = value;
+        if (state.csvColumn === column) td.classList.add('col-selected');
         if (CSV_NUMERIC_RE.test(value.trim())) td.classList.add('numeric');
         tr.appendChild(td);
       }
@@ -1184,6 +1344,9 @@ function setDocumentKind(kind) {
   state.kind = next;
   const isCsv = next === 'csv';
   state.csvStats = null;
+  state.csvSort = null;
+  state.csvColumn = null;
+  if (dom.chartOverlay && !dom.chartOverlay.hidden) closeCsvChart();
   document.body.classList.toggle('document-csv', isCsv);
 
   if (editor) {
@@ -1540,6 +1703,20 @@ function handlePreviewClick(event) {
     return;
   }
 
+  const chartButton = event.target.closest('#preview .csv-chart');
+  if (chartButton) {
+    event.preventDefault();
+    openCsvChart(Number(chartButton.getAttribute('data-column')));
+    return;
+  }
+
+  const sortButton = event.target.closest('#preview .csv-sort');
+  if (sortButton) {
+    event.preventDefault();
+    cycleCsvSort(Number(sortButton.getAttribute('data-column')));
+    return;
+  }
+
   const taskCheckbox = event.target.closest('#preview input[type="checkbox"][data-task-index]');
   if (taskCheckbox) {
     togglePreviewTask(taskCheckbox);
@@ -1821,13 +1998,333 @@ function togglePreviewTask(checkbox) {
   );
 }
 
+function cycleCsvSort(column) {
+  if (state.csvColumn !== column) {
+    state.csvColumn = column;
+    state.csvSort = { column, direction: 1 };
+  } else if (!state.csvSort || state.csvSort.column !== column) {
+    state.csvSort = { column, direction: 1 };
+  } else if (state.csvSort.direction === 1) {
+    state.csvSort.direction = -1;
+  } else {
+    state.csvSort = null;
+  }
+  scheduleRender(true);
+}
+
+/* ------------------------------------------------------------------ *
+ * CSV column charts
+ * ------------------------------------------------------------------ */
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const CSV_CHART_MAX_POINTS = 1000;
+
+function svgEl(name, attrs) {
+  const element = document.createElementNS(SVG_NS, name);
+  Object.entries(attrs || {}).forEach(([key, value]) => {
+    element.setAttribute(key, String(value));
+  });
+  return element;
+}
+
+function svgText(parent, x, y, text, className, anchor) {
+  const element = svgEl('text', {
+    x,
+    y,
+    class: className || 'chart-label',
+    'text-anchor': anchor || 'start',
+  });
+  element.textContent = text;
+  parent.appendChild(element);
+  return element;
+}
+
+function chartTitle(svg, title, description) {
+  const titleElement = svgEl('title');
+  titleElement.textContent = title;
+  svg.appendChild(titleElement);
+  const descElement = svgEl('desc');
+  descElement.textContent = description;
+  svg.appendChild(descElement);
+  svg.setAttribute('aria-label', title);
+}
+
+function chartNumber(value) {
+  if (!isFinite(value)) return '';
+  const rounded = Math.round(value * 100) / 100;
+  return Math.abs(rounded) >= 1000
+    ? rounded.toLocaleString('en-US', { maximumFractionDigits: 1 })
+    : String(rounded);
+}
+
+function truncateChartLabel(value, max) {
+  const text = String(value);
+  return text.length > max ? text.slice(0, max - 1) + '…' : text;
+}
+
+function numericChartSvg(info) {
+  const values = info.values.slice(0, CSV_CHART_MAX_POINTS);
+  const W = 760;
+  const H = 360;
+  const L = 60;
+  const R = 24;
+  const T = 24;
+  const B = 52;
+  const plotW = W - L - R;
+  const plotH = H - T - B;
+
+  const numbers = values.map((item) => item.value);
+  const min = Math.min(...numbers);
+  const max = Math.max(...numbers);
+  let padding = (max - min) * 0.08;
+  if (!padding) padding = Math.max(1, Math.abs(max) * 0.05 || 1);
+  const yMin = min - padding;
+  const yMax = max + padding;
+  const xFor = (index) =>
+    values.length === 1 ? L + plotW / 2 : L + (index / (values.length - 1)) * plotW;
+  const yFor = (value) => T + ((yMax - value) / (yMax - yMin)) * plotH;
+
+  const svg = svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img' });
+  chartTitle(
+    svg,
+    info.label + ' line chart',
+    'Line chart of ' + info.total + ' numeric values in file order.'
+  );
+
+  for (let tick = 0; tick <= 4; tick++) {
+    const value = yMin + ((yMax - yMin) * tick) / 4;
+    const y = yFor(value);
+    svg.appendChild(
+      svgEl('line', { x1: L, y1: y, x2: W - R, y2: y, class: 'chart-grid' })
+    );
+    svgText(svg, L - 8, y + 3, chartNumber(value), 'chart-label', 'end');
+  }
+  svg.appendChild(svgEl('line', { x1: L, y1: T, x2: L, y2: T + plotH, class: 'chart-axis' }));
+  svg.appendChild(
+    svgEl('line', {
+      x1: L,
+      y1: T + plotH,
+      x2: W - R,
+      y2: T + plotH,
+      class: 'chart-axis',
+    })
+  );
+
+  const points = values.map((item, index) => ({
+    x: xFor(index),
+    y: yFor(item.value),
+    item,
+  }));
+  if (points.length) {
+    const linePath =
+      'M' +
+      points
+        .map((point) => point.x.toFixed(1) + ',' + point.y.toFixed(1))
+        .join(' L');
+    const areaPath =
+      'M' +
+      points[0].x.toFixed(1) +
+      ',' +
+      (T + plotH).toFixed(1) +
+      ' L' +
+      points
+        .map((point) => point.x.toFixed(1) + ',' + point.y.toFixed(1))
+        .join(' L') +
+      ' L' +
+      points[points.length - 1].x.toFixed(1) +
+      ',' +
+      (T + plotH).toFixed(1) +
+      ' Z';
+    svg.appendChild(svgEl('path', { d: areaPath, class: 'chart-area' }));
+    svg.appendChild(svgEl('path', { d: linePath, class: 'chart-line' }));
+    if (points.length <= 200) {
+      points.forEach((point) => {
+        const circle = svgEl('circle', {
+          cx: point.x,
+          cy: point.y,
+          r: 2.6,
+          class: 'chart-point',
+        });
+        const title = svgEl('title');
+        title.textContent =
+          'Row ' +
+          (point.item.sourceIndex + 1) +
+          ': ' +
+          chartNumber(point.item.value);
+        circle.appendChild(title);
+        svg.appendChild(circle);
+      });
+    }
+  }
+
+  const labelIndices = new Set([0, values.length - 1]);
+  const step = Math.max(1, Math.ceil(values.length / 6));
+  for (let index = step; index < values.length - 1; index += step) {
+    labelIndices.add(index);
+  }
+  Array.from(labelIndices)
+    .sort((a, b) => a - b)
+    .forEach((index) => {
+      svgText(
+        svg,
+        xFor(index),
+        H - B + 22,
+        String(values[index].sourceIndex + 1),
+        'chart-label',
+        'middle'
+      );
+    });
+
+  return svg;
+}
+
+function categoricalChartSvg(info) {
+  const items = info.items;
+  const W = 760;
+  const L = 190;
+  const R = 90;
+  const T = 16;
+  const B = 24;
+  const rowHeight = 32;
+  const barHeight = 20;
+  const H = Math.max(220, T + B + items.length * rowHeight);
+  const plotW = W - L - R;
+  const maxCount = Math.max(...items.map((item) => item.count), 1);
+
+  const svg = svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img' });
+  chartTitle(
+    svg,
+    info.label + ' frequency chart',
+    'Frequency chart of ' + info.categories + ' categories.'
+  );
+  svg.appendChild(
+    svgEl('line', { x1: L, y1: T, x2: L, y2: H - B, class: 'chart-axis' })
+  );
+
+  items.forEach((item, index) => {
+    const y = T + index * rowHeight + (rowHeight - barHeight) / 2;
+    const barWidth = Math.max(1, (item.count / maxCount) * plotW);
+    const label = svgText(
+      svg,
+      L - 10,
+      y + barHeight * 0.72,
+      truncateChartLabel(item.label, 28),
+      'chart-label-strong',
+      'end'
+    );
+    const labelTitle = svgEl('title');
+    labelTitle.textContent = item.label;
+    label.appendChild(labelTitle);
+    const bar = svgEl('rect', {
+      x: L,
+      y,
+      width: barWidth,
+      height: barHeight,
+      rx: 3,
+      class: 'chart-bar' + (item.other ? ' other' : ''),
+    });
+    const barTitle = svgEl('title');
+    barTitle.textContent = item.label + ': ' + formatCount(item.count);
+    bar.appendChild(barTitle);
+    svg.appendChild(bar);
+    svgText(svg, L + barWidth + 8, y + barHeight * 0.72, formatCount(item.count), 'chart-value');
+  });
+
+  return svg;
+}
+
+function openCsvChart(column) {
+  if (state.kind !== 'csv' || !state.hasDoc) return;
+  const data = computeCsvData(editor.getValue());
+  if (column < 0 || column >= data.cols) return;
+  const info = analyzeCsvColumn(data, column);
+  if (!info) {
+    showToast('No chart is available for this column', '', 1800);
+    return;
+  }
+
+  if (!dom.csvPanel.hidden) closeCsvPanel();
+  dom.chartTitle.textContent = info.label;
+  dom.chartSubtitle.textContent =
+    info.type === 'numeric'
+      ? 'Line chart · numeric values in file order'
+      : 'Frequency chart · category counts';
+  dom.chartBody.replaceChildren(
+    info.type === 'numeric' ? numericChartSvg(info) : categoricalChartSvg(info)
+  );
+
+  let note;
+  if (info.type === 'numeric') {
+    note =
+      formatCount(info.values.length) +
+      (info.values.length === 1 ? ' numeric value' : ' numeric values');
+    if (info.skipped) {
+      note += ' · ' + formatCount(info.skipped) + ' non-numeric skipped';
+    }
+    if (info.blanks) {
+      note +=
+        ' · ' +
+        formatCount(info.blanks) +
+        (info.blanks === 1 ? ' blank skipped' : ' blanks skipped');
+    }
+    if (info.values.length > CSV_CHART_MAX_POINTS) {
+      note +=
+        ' · showing the first ' + formatCount(CSV_CHART_MAX_POINTS) + ' values';
+    }
+    note += ' · x-axis: data row';
+  } else {
+    note =
+      formatCount(info.total) +
+      ' values · ' +
+      formatCount(info.categories) +
+      ' categories';
+    if (info.grouped) {
+      note +=
+        ' · ' +
+        formatCount(info.grouped) +
+        ' smaller categories grouped as Other';
+    }
+    if (info.blanks) {
+      note +=
+        ' · ' + formatCount(info.blanks) + (info.blanks === 1 ? ' blank skipped' : ' blanks skipped');
+    }
+  }
+  dom.chartNote.textContent = note;
+  dom.chartOverlay.hidden = false;
+  try { dom.chartClose.focus(); } catch (e) {}
+}
+
+function closeCsvChart() {
+  if (!dom.chartOverlay) return;
+  const wasOpen = !dom.chartOverlay.hidden;
+  dom.chartOverlay.hidden = true;
+  dom.chartBody.replaceChildren();
+  if (wasOpen && state.csvColumn != null) {
+    const chartButton = dom.preview.querySelector(
+      '.csv-chart[data-column="' + state.csvColumn + '"]'
+    );
+    if (chartButton) {
+      try { chartButton.focus({ preventScroll: true }); } catch (e) {}
+    }
+  }
+}
+
+function setupCsvChart() {
+  if (!dom.chartOverlay) return;
+  dom.chartClose.addEventListener('click', closeCsvChart);
+  dom.chartOverlay.addEventListener('click', (event) => {
+    if (event.target === dom.chartOverlay) closeCsvChart();
+  });
+}
+
 function openShortcuts() {
   if (!dom.lightbox.hidden) closeOverlays();
   if (!dom.csvPanel.hidden) closeCsvPanel();
+  if (!dom.chartOverlay.hidden) closeCsvChart();
   dom.shortcuts.hidden = false;
 }
 
 function closeOverlays() {
+  if (dom.chartOverlay && !dom.chartOverlay.hidden) closeCsvChart();
   const hadViewer = !dom.lightbox.hidden;
   dom.shortcuts.hidden = true;
   dom.lightbox.hidden = true;
@@ -1956,6 +2453,8 @@ function setupCsvSettings() {
 
   dom.csvDelimiter.addEventListener('change', () => {
     const value = dom.csvDelimiter.value;
+    state.csvSort = null;
+    state.csvColumn = null;
     if (value === 'custom') {
       dom.csvCustomField.hidden = false;
       state.csvSettings.delimiter = dom.csvCustom.value || ',';
@@ -1969,6 +2468,8 @@ function setupCsvSettings() {
   });
 
   dom.csvCustom.addEventListener('input', () => {
+    state.csvSort = null;
+    state.csvColumn = null;
     state.csvSettings.delimiter = dom.csvCustom.value.slice(0, 3) || ',';
     dom.csvDelimiter.value = 'custom';
     dom.csvCustomField.hidden = false;
@@ -1977,6 +2478,8 @@ function setupCsvSettings() {
   });
 
   dom.csvQuote.addEventListener('change', () => {
+    state.csvSort = null;
+    state.csvColumn = null;
     state.csvSettings.quote = dom.csvQuote.value;
     csvSettingsChanged();
   });
@@ -1990,12 +2493,18 @@ function setupCsvSettings() {
   ];
   checks.forEach(([element, key]) => {
     element.addEventListener('change', () => {
+      if (key === 'header') {
+        state.csvSort = null;
+        state.csvColumn = null;
+      }
       state.csvSettings[key] = element.checked;
       csvSettingsChanged();
     });
   });
 
   dom.csvReset.addEventListener('click', () => {
+    state.csvSort = null;
+    state.csvColumn = null;
     state.csvSettings = Object.assign({}, CSV_DEFAULTS);
     saveCsvSettings();
     syncCsvControls();
@@ -2145,7 +2654,12 @@ window.mdtool = {
       }
     }
 
-    if (kindChanged) setDocumentKind(nextKind);
+    if (kindChanged) {
+      setDocumentKind(nextKind);
+    } else if (data.path && data.path !== oldPath && state.kind === 'csv') {
+      state.csvSort = null;
+      state.csvColumn = null;
+    }
     state.dirty = editor.getValue() !== state.savedText;
     updateDirtyUI();
     dom.banner.hidden = true;
@@ -2214,6 +2728,16 @@ window.mdtool = {
         input.removeAttribute('tabindex');
         input.removeAttribute('title');
       });
+      clone.querySelectorAll('.csv-chart').forEach((button) => button.remove());
+      clone.querySelectorAll('.csv-table th').forEach((th) => {
+        const label = th.querySelector('.csv-sort-label');
+        if (label) th.textContent = label.textContent;
+        th.classList.remove('selected');
+        th.removeAttribute('aria-sort');
+      });
+      clone.querySelectorAll('.col-selected').forEach((cell) => {
+        cell.classList.remove('col-selected');
+      });
       native.send('export-data', {
         html: clone.innerHTML,
         title: state.docName || 'Untitled',
@@ -2265,6 +2789,13 @@ function setupKeyboard() {
     if (event.defaultPrevented) return;
     if (!dom.lightbox.hidden) {
       handleViewerKey(event);
+      return;
+    }
+    if (!dom.chartOverlay.hidden) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeCsvChart();
+      }
       return;
     }
     const mod = event.ctrlKey || event.metaKey;
@@ -2360,6 +2891,12 @@ function cacheDom() {
   dom.csvWrap = document.getElementById('csv-wrap');
   dom.csvDetected = document.getElementById('csv-detected');
   dom.csvReset = document.getElementById('csv-reset');
+  dom.chartOverlay = document.getElementById('chart-overlay');
+  dom.chartTitle = document.getElementById('chart-title');
+  dom.chartSubtitle = document.getElementById('chart-subtitle');
+  dom.chartBody = document.getElementById('chart-body');
+  dom.chartNote = document.getElementById('chart-note');
+  dom.chartClose = document.getElementById('chart-close');
 }
 
 function boot() {
@@ -2377,6 +2914,7 @@ function boot() {
   setupOverlays();
   setupKeyboard();
   setupCsvSettings();
+  setupCsvChart();
 
   setSplit(state.split, false);
   applyMode(state.mode, { persist: false, notify: false });
