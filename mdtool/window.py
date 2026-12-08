@@ -41,6 +41,7 @@ ASSETS = ROOT / "assets"
 INDEX_URI = (ASSETS / "index.html").as_uri()
 
 MARKDOWN_EXTENSIONS = (".md", ".markdown", ".mdown", ".mkd", ".mdx", ".txt")
+CSV_EXTENSIONS = (".csv", ".tsv", ".tab")
 
 # Chrome is drawn with the same flat colours as the document surface. No
 # gradients, borders or shadows: the header should read as part of the editor.
@@ -130,6 +131,18 @@ CHROME_PALETTES = {
 
 def is_markdownish(path: str) -> bool:
     return path.lower().endswith(MARKDOWN_EXTENSIONS)
+
+
+def is_csvish(path: str) -> bool:
+    return path.lower().endswith(CSV_EXTENSIONS)
+
+
+def is_supported(path: str) -> bool:
+    return is_markdownish(path) or is_csvish(path)
+
+
+def document_kind(path: str | None) -> str:
+    return "csv" if path and is_csvish(path) else "markdown"
 
 
 class MainWindow(Gtk.ApplicationWindow):
@@ -439,8 +452,8 @@ class MainWindow(Gtk.ApplicationWindow):
         dialog.set_program_name(APP_NAME)
         dialog.set_version(VERSION)
         dialog.set_comments(
-            "A fast, native Markdown reader and editor with live Mermaid "
-            "diagrams, LaTeX math and a split preview."
+            "A fast, native Markdown and CSV reader and editor with live "
+            "Mermaid diagrams, LaTeX math, CSV tables and a split preview."
         )
         dialog.set_license_type(Gtk.License.MIT)
         dialog.set_authors(["Markdown Viewer contributors"])
@@ -636,7 +649,7 @@ class MainWindow(Gtk.ApplicationWindow):
             path = uri_to_path(uri)
             if not path or path in seen or not os.path.isfile(path):
                 continue
-            if not is_markdownish(path):
+            if not is_supported(path):
                 continue
             seen.add(path)
             entries.append(
@@ -671,6 +684,7 @@ class MainWindow(Gtk.ApplicationWindow):
             "baseHref": base,
             "content": text,
             "preserve": preserve,
+            "kind": document_kind(self.path),
         }
 
     def _send_document(self, text: str, preserve: bool = False) -> None:
@@ -805,7 +819,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 self._finish_save(False, then)
                 return
             if not Path(path).suffix:
-                path += ".md"
+                suffix = Path(self.path).suffix if self.path else ".md"
+                path += suffix or ".md"
             self._write_and_finish(path, text, rev, then)
 
         chooser.connect("response", on_response)
@@ -839,6 +854,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 "path": path,
                 "name": os.path.basename(path),
                 "baseHref": dir_uri(path),
+                "kind": document_kind(path),
             },
         )
         self._toast(f"Saved {os.path.basename(path)}", "success")
@@ -850,11 +866,26 @@ class MainWindow(Gtk.ApplicationWindow):
             then(ok)
 
     def _install_filters(self, chooser) -> None:
+        supported = Gtk.FileFilter()
+        supported.set_name("Markdown and CSV files")
+        for pattern in (
+            "*.md", "*.markdown", "*.mdown", "*.mkd", "*.mdx", "*.txt",
+            "*.csv", "*.tsv", "*.tab",
+        ):
+            supported.add_pattern(pattern)
+        chooser.add_filter(supported)
+
         markdown = Gtk.FileFilter()
         markdown.set_name("Markdown files")
         for pattern in ("*.md", "*.markdown", "*.mdown", "*.mkd", "*.mdx", "*.txt"):
             markdown.add_pattern(pattern)
         chooser.add_filter(markdown)
+
+        csv_filter = Gtk.FileFilter()
+        csv_filter.set_name("CSV and TSV files")
+        for pattern in ("*.csv", "*.tsv", "*.tab"):
+            csv_filter.add_pattern(pattern)
+        chooser.add_filter(csv_filter)
 
         everything = Gtk.FileFilter()
         everything.set_name("All files")
@@ -976,7 +1007,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if not self._web_ready or self._busy():
             return
         chooser = Gtk.FileChooserNative.new(
-            "Open Markdown File", self, Gtk.FileChooserAction.OPEN, "Open", "Cancel"
+            "Open File", self, Gtk.FileChooserAction.OPEN, "Open", "Cancel"
         )
         chooser.set_modal(True)
         self._install_filters(chooser)
@@ -1181,7 +1212,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if base.startswith("file://"):
             path = uri_to_path(uri)
             if path:
-                if is_markdownish(path):
+                if is_supported(path):
                     self.open_path(path)
                 else:
                     self._open_external(uri)
@@ -1192,10 +1223,10 @@ class MainWindow(Gtk.ApplicationWindow):
     def _on_create(self, webview, navigation_action):
         request = navigation_action.get_request()
         uri = request.get_uri() or ""
-        # Open new-window requests in the app (local Markdown) or externally.
+        # Open new-window requests in the app (local documents) or externally.
         if uri.startswith("file://"):
             path = uri_to_path(uri)
-            if path and is_markdownish(path):
+            if path and is_supported(path):
                 self.open_path(path)
             else:
                 self._open_external(uri)
@@ -1234,7 +1265,7 @@ class MainWindow(Gtk.ApplicationWindow):
         paths = []
         for uri in uris or []:
             path = uri_to_path(uri)
-            if path and os.path.isfile(path) and is_markdownish(path):
+            if path and os.path.isfile(path) and is_supported(path):
                 paths.append(path)
         if not paths:
             return False

@@ -26,7 +26,22 @@ const STORE = {
   mode: 'mdview.mode',
   split: 'mdview.split',
   zoom: 'mdview.zoom',
+  csv: 'mdview.csv',
 };
+
+const CSV_DEFAULTS = Object.freeze({
+  delimiter: 'auto',
+  quote: '"',
+  header: true,
+  trim: false,
+  skipEmpty: true,
+  rowNumbers: true,
+  wrap: true,
+});
+
+const CSV_MAX_ROWS = 2000;
+const CSV_MAX_COLS = 200;
+const CSV_NUMERIC_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
 
 function stored(key, fallback) {
   try {
@@ -62,6 +77,9 @@ const state = {
   renderToken: 0,
   taskMap: [],
   taskFocus: null,
+  kind: 'markdown',
+  csvSettings: null,
+  csvStats: null,
   mermaidTheme: null,
   resetScroll: true,
   pendingPreviewScroll: null,
@@ -358,6 +376,370 @@ function stripFrontmatter(source) {
   if (!m) return source;
   if (!/^\s*[\w-]+\s*:/m.test(m[1])) return source;
   return source.slice(m[0].length);
+}
+
+/* ------------------------------------------------------------------ *
+ * CSV support
+ * ------------------------------------------------------------------ */
+function loadCsvSettings() {
+  let saved = {};
+  try {
+    saved = JSON.parse(stored(STORE.csv, '{}')) || {};
+  } catch (e) {
+    saved = {};
+  }
+  const settings = Object.assign({}, CSV_DEFAULTS);
+  if (
+    typeof saved.delimiter === 'string' &&
+    (saved.delimiter === 'auto' ||
+      (saved.delimiter.length > 0 && saved.delimiter.length <= 3))
+  ) {
+    settings.delimiter = saved.delimiter;
+  }
+  if (saved.quote === '"' || saved.quote === "'" || saved.quote === '') {
+    settings.quote = saved.quote;
+  }
+  for (const key of ['header', 'trim', 'skipEmpty', 'rowNumbers', 'wrap']) {
+    if (typeof saved[key] === 'boolean') settings[key] = saved[key];
+  }
+  return settings;
+}
+
+function saveCsvSettings() {
+  store(STORE.csv, JSON.stringify(state.csvSettings || CSV_DEFAULTS));
+}
+
+function preferredCsvDelimiter() {
+  const path = (state.docPath || '').toLowerCase();
+  return path.endsWith('.tsv') || path.endsWith('.tab') ? '\t' : ',';
+}
+
+function parseDelimited(text, options) {
+  const delimiter = options.delimiter || ',';
+  const quote = options.quote || '';
+  const trim = !!options.trim;
+  const skipEmpty = !!options.skipEmpty;
+  const source = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  const rows = [];
+  let row = [];
+  let field = '';
+  let fieldStarted = false;
+  let inQuotes = false;
+  let i = 0;
+
+  const endField = () => {
+    let value = field;
+    if (trim) value = value.trim();
+    row.push(value);
+    field = '';
+    fieldStarted = false;
+  };
+
+  const endRow = () => {
+    if (!(skipEmpty && row.length === 1 && row[0].trim() === '')) rows.push(row);
+    row = [];
+  };
+
+  while (i < source.length) {
+    const ch = source[i];
+    if (inQuotes) {
+      if (quote && ch === quote) {
+        if (source[i + 1] === quote) {
+          field += quote;
+          i += 2;
+          continue;
+        }
+        inQuotes = false;
+        i++;
+        continue;
+      }
+      field += ch;
+      i++;
+      continue;
+    }
+
+    const atFieldStart = trim ? field.trim() === '' : field === '';
+    if (quote && ch === quote && atFieldStart) {
+      if (trim) field = '';
+      inQuotes = true;
+      fieldStarted = true;
+      i++;
+      continue;
+    }
+
+    if (delimiter && source.startsWith(delimiter, i)) {
+      endField();
+      i += delimiter.length;
+      continue;
+    }
+
+    if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && source[i + 1] === '\n') i++;
+      endField();
+      endRow();
+      i++;
+      continue;
+    }
+
+    field += ch;
+    fieldStarted = true;
+    i++;
+  }
+
+  if (field !== '' || fieldStarted || row.length > 0) {
+    endField();
+    endRow();
+  }
+  return rows;
+}
+
+function detectCsvDelimiter(text, quote, preferred) {
+  const sampleLines = text
+    .split(/\r?\n/)
+    .filter((line) => line.trim() !== '')
+    .slice(0, 40);
+  if (!sampleLines.length) return preferred;
+  const sample = sampleLines.join('\n');
+  let best = preferred;
+  let bestScore = -1;
+
+  for (const delimiter of ['\t', ',', ';', '|']) {
+    const rows = parseDelimited(sample, {
+      delimiter,
+      quote,
+      trim: false,
+      skipEmpty: true,
+    });
+    if (!rows.length) continue;
+    const counts = rows.map((row) => row.length).filter((count) => count > 1);
+    if (!counts.length) continue;
+    const frequency = new Map();
+    counts.forEach((count) => frequency.set(count, (frequency.get(count) || 0) + 1));
+    let modal = 0;
+    let modalCount = 0;
+    frequency.forEach((count, columns) => {
+      if (count > modalCount) {
+        modal = columns;
+        modalCount = count;
+      }
+    });
+    if (modal < 2) continue;
+    const consistency = modalCount / rows.length;
+    const score =
+      consistency * 100 + Math.min(modal, 25) + (delimiter === preferred ? 0.5 : 0);
+    if (score > bestScore) {
+      bestScore = score;
+      best = delimiter;
+    }
+  }
+  return best;
+}
+
+function resolveCsvDelimiter(source) {
+  const settings = state.csvSettings || CSV_DEFAULTS;
+  if (settings.delimiter !== 'auto') return settings.delimiter || ',';
+  return detectCsvDelimiter(source, settings.quote, preferredCsvDelimiter());
+}
+
+function delimiterName(delimiter) {
+  if (!delimiter) return 'comma';
+  if (delimiter === '\t') return 'tab';
+  if (delimiter === ',') return 'comma';
+  if (delimiter === ';') return 'semicolon';
+  if (delimiter === '|') return 'pipe';
+  return 'custom "' + delimiter + '"';
+}
+
+function columnName(index) {
+  let value = index + 1;
+  let name = '';
+  while (value > 0) {
+    value--;
+    name = String.fromCharCode(65 + (value % 26)) + name;
+    value = Math.floor(value / 26);
+  }
+  return name;
+}
+
+function isTsvDocument() {
+  const path = (state.docPath || '').toLowerCase();
+  return path.endsWith('.tsv') || path.endsWith('.tab');
+}
+
+function computeCsvData(source) {
+  const settings = state.csvSettings || CSV_DEFAULTS;
+  const delimiter = resolveCsvDelimiter(source);
+  const rows = parseDelimited(source, {
+    delimiter,
+    quote: settings.quote,
+    trim: settings.trim,
+    skipEmpty: settings.skipEmpty,
+  });
+  const cols = rows.reduce((max, row) => Math.max(max, row.length), 0);
+  const header = settings.header && rows.length ? rows[0] : null;
+  const dataRows = header ? rows.slice(1) : rows;
+  const ragged = rows.reduce(
+    (count, row) => count + (row.length !== cols ? 1 : 0),
+    0
+  );
+  return { settings, delimiter, rows, header, dataRows, cols, ragged };
+}
+
+function updateCsvPanelNote() {
+  if (!dom.csvDetected) return;
+  const stats = state.csvStats;
+  const settings = state.csvSettings || CSV_DEFAULTS;
+  if (!stats) {
+    dom.csvDetected.textContent = '';
+    return;
+  }
+  const prefix =
+    settings.delimiter === 'auto' ? 'Auto-detected separator: ' : 'Separator: ';
+  let text =
+    prefix +
+    delimiterName(stats.delimiter) +
+    ' · ' +
+    formatCount(stats.rows) +
+    (stats.rows === 1 ? ' row' : ' rows') +
+    ' · ' +
+    formatCount(stats.cols) +
+    (stats.cols === 1 ? ' column' : ' columns');
+  if (stats.ragged) {
+    text += ' · ' + formatCount(stats.ragged) + ' ragged';
+  }
+  dom.csvDetected.textContent = text;
+}
+
+function renderCsvPreview(source) {
+  state.taskMap = [];
+  const data = computeCsvData(source);
+  const shownRows = data.dataRows.slice(0, CSV_MAX_ROWS);
+  const shownCols = Math.min(data.cols, CSV_MAX_COLS);
+  state.csvStats = {
+    rows: data.dataRows.length,
+    cols: data.cols,
+    ragged: data.ragged,
+    delimiter: data.delimiter,
+    header: !!data.header,
+    truncatedRows: data.dataRows.length - shownRows.length,
+    truncatedCols: data.cols - shownCols,
+  };
+
+  const previousTop = dom.previewPane.scrollTop;
+  const previousLeft = dom.previewPane.scrollLeft;
+  const view = document.createElement('div');
+  view.className = 'csv-view';
+
+  const messages = [];
+  if (state.csvStats.truncatedRows > 0) {
+    messages.push(
+      'Showing the first ' +
+        formatCount(CSV_MAX_ROWS) +
+        ' of ' +
+        formatCount(data.dataRows.length) +
+        ' data rows.'
+    );
+  }
+  if (state.csvStats.truncatedCols > 0) {
+    messages.push(
+      'Showing the first ' +
+        formatCount(CSV_MAX_COLS) +
+        ' of ' +
+        formatCount(data.cols) +
+        ' columns.'
+    );
+  }
+  if (data.ragged > 0) {
+    messages.push(
+      formatCount(data.ragged) +
+        (data.ragged === 1 ? ' row has' : ' rows have') +
+        ' a different number of columns.'
+    );
+  }
+  if (messages.length) {
+    const notice = document.createElement('div');
+    notice.className = 'csv-notice';
+    messages.forEach((message) => {
+      const line = document.createElement('div');
+      line.textContent = message;
+      notice.appendChild(line);
+    });
+    view.appendChild(notice);
+  }
+
+  if (!data.rows.length || data.cols === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'csv-empty';
+    empty.textContent = 'No rows to preview. Start typing CSV above.';
+    view.appendChild(empty);
+  } else {
+    const table = document.createElement('table');
+    table.className = 'csv-table' + (data.settings.wrap ? '' : ' no-wrap');
+
+    const thead = document.createElement('thead');
+    const headRow = document.createElement('tr');
+    if (data.settings.rowNumbers) {
+      const corner = document.createElement('th');
+      corner.className = 'rownum';
+      corner.textContent = '#';
+      headRow.appendChild(corner);
+    }
+    for (let column = 0; column < shownCols; column++) {
+      const th = document.createElement('th');
+      let label = data.header ? data.header[column] : '';
+      if (label === undefined || label === null || label === '') {
+        label = columnName(column);
+        th.classList.add('synthetic');
+      }
+      th.textContent = String(label);
+      headRow.appendChild(th);
+    }
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
+    const tbody = document.createElement('tbody');
+    shownRows.forEach((row, rowIndex) => {
+      const tr = document.createElement('tr');
+      if (data.settings.rowNumbers) {
+        const rownum = document.createElement('td');
+        rownum.className = 'rownum';
+        rownum.textContent = String(rowIndex + 1);
+        tr.appendChild(rownum);
+      }
+      for (let column = 0; column < shownCols; column++) {
+        const td = document.createElement('td');
+        const value =
+          row[column] === undefined || row[column] === null
+            ? ''
+            : String(row[column]);
+        td.textContent = value;
+        if (CSV_NUMERIC_RE.test(value.trim())) td.classList.add('numeric');
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    view.appendChild(table);
+  }
+
+  dom.preview.replaceChildren(view);
+
+  if (state.resetScroll) {
+    dom.previewPane.scrollTop = 0;
+    dom.previewPane.scrollLeft = 0;
+    state.resetScroll = false;
+    state.pendingPreviewScroll = null;
+  } else if (state.pendingPreviewScroll != null) {
+    dom.previewPane.scrollTop = state.pendingPreviewScroll;
+    dom.previewPane.scrollLeft = 0;
+    state.pendingPreviewScroll = null;
+  } else {
+    dom.previewPane.scrollTop = previousTop;
+    dom.previewPane.scrollLeft = previousLeft;
+  }
+
+  updateCsvPanelNote();
+  updateStats();
 }
 
 /* ------------------------------------------------------------------ *
@@ -710,6 +1092,11 @@ async function renderPreview(force, options) {
   const opts = options || {};
   const source = editor.getValue();
 
+  if (state.kind === 'csv') {
+    renderCsvPreview(source);
+    return;
+  }
+
   let math;
   try {
     await ensureMarkdownLibs();
@@ -765,6 +1152,20 @@ async function renderPreview(force, options) {
 let statsTimer = null;
 function updateStats() {
   if (!editor) return;
+  if (state.kind === 'csv') {
+    const stats = state.csvStats;
+    const type = isTsvDocument() ? 'TSV' : 'CSV';
+    if (stats) {
+      dom.statusStats.textContent =
+        formatCount(stats.rows) + (stats.rows === 1 ? ' row' : ' rows') +
+        ' · ' + formatCount(stats.cols) + (stats.cols === 1 ? ' column' : ' columns');
+      dom.statusRead.textContent = type + ' · ' + delimiterName(stats.delimiter);
+    } else {
+      dom.statusStats.textContent = type;
+      dom.statusRead.textContent = type;
+    }
+    return;
+  }
   const text = editor.getValue();
   const trimmed = text.trim();
   const words = trimmed ? trimmed.split(/\s+/).length : 0;
@@ -776,6 +1177,27 @@ function updateStats() {
   let reading = '';
   if (words > 0) reading = Math.max(1, Math.round(words / 220)) + ' min read';
   dom.statusRead.textContent = reading || 'Markdown';
+}
+
+function setDocumentKind(kind) {
+  const next = kind === 'csv' ? 'csv' : 'markdown';
+  state.kind = next;
+  const isCsv = next === 'csv';
+  state.csvStats = null;
+  document.body.classList.toggle('document-csv', isCsv);
+
+  if (editor) {
+    editor.setOption('mode', isCsv ? null : MARKDOWN_MODE);
+    editor.setOption('lineWrapping', !isCsv);
+    editor.setOption('extraKeys', isCsv ? CSV_EXTRA_KEYS : MARKDOWN_EXTRA_KEYS);
+  }
+
+  if (dom.csvSettingsBtn) dom.csvSettingsBtn.hidden = !isCsv;
+  if (!isCsv) {
+    closeCsvPanel();
+    if (dom.previewPane) dom.previewPane.scrollLeft = 0;
+  }
+  updateStats();
 }
 
 function updateCursor() {
@@ -881,10 +1303,29 @@ function handleEnter(cm) {
   return undefined;
 }
 
+const MARKDOWN_MODE = { name: 'markdown', highlightFormatting: true };
+
+const MARKDOWN_EXTRA_KEYS = {
+  Enter: handleEnter,
+  Tab: (cm) => cm.execCommand('indentMore'),
+  'Shift-Tab': (cm) => cm.execCommand('indentLess'),
+  'Ctrl-B': (cm) => wrapSelection(cm, '**'),
+  'Ctrl-I': (cm) => wrapSelection(cm, '*'),
+  'Ctrl-K': (cm) => insertLink(cm),
+  'Cmd-B': (cm) => wrapSelection(cm, '**'),
+  'Cmd-I': (cm) => wrapSelection(cm, '*'),
+  'Cmd-K': (cm) => insertLink(cm),
+};
+
+const CSV_EXTRA_KEYS = {
+  Tab: (cm) => cm.execCommand('indentMore'),
+  'Shift-Tab': (cm) => cm.execCommand('indentLess'),
+};
+
 function createEditor() {
   editor = CodeMirror(dom.editor, {
     value: '',
-    mode: { name: 'markdown', highlightFormatting: true },
+    mode: MARKDOWN_MODE,
     theme: 'mdtool',
     lineWrapping: true,
     lineNumbers: false,
@@ -896,17 +1337,7 @@ function createEditor() {
     matchBrackets: true,
     styleActiveLine: { nonEmpty: true },
     scrollbarStyle: 'native',
-    extraKeys: {
-      Enter: handleEnter,
-      Tab: (cm) => cm.execCommand('indentMore'),
-      'Shift-Tab': (cm) => cm.execCommand('indentLess'),
-      'Ctrl-B': (cm) => wrapSelection(cm, '**'),
-      'Ctrl-I': (cm) => wrapSelection(cm, '*'),
-      'Ctrl-K': (cm) => insertLink(cm),
-      'Cmd-B': (cm) => wrapSelection(cm, '**'),
-      'Cmd-I': (cm) => wrapSelection(cm, '*'),
-      'Cmd-K': (cm) => insertLink(cm),
-    },
+    extraKeys: MARKDOWN_EXTRA_KEYS,
   });
 
   editor.on('change', () => {
@@ -1100,7 +1531,7 @@ function handlePreviewClick(event) {
     }
     if (url.protocol === 'file:') {
       const path = decodeURIComponent(url.pathname);
-      if (/\.(md|markdown|mdown|mkd|mdx|txt)$/i.test(path)) {
+      if (/\.(md|markdown|mdown|mkd|mdx|txt|csv|tsv|tab)$/i.test(path)) {
         native.send('open-path', { uri: url.href });
       } else {
         native.send('open-external', { uri: url.href });
@@ -1392,6 +1823,7 @@ function togglePreviewTask(checkbox) {
 
 function openShortcuts() {
   if (!dom.lightbox.hidden) closeOverlays();
+  if (!dom.csvPanel.hidden) closeCsvPanel();
   dom.shortcuts.hidden = false;
 }
 
@@ -1433,6 +1865,151 @@ function setupOverlays() {
     });
   });
   setupViewer();
+}
+
+/* ------------------------------------------------------------------ *
+ * CSV settings panel
+ * ------------------------------------------------------------------ */
+function syncCsvControls() {
+  if (!dom.csvDelimiter) return;
+  const settings = state.csvSettings || CSV_DEFAULTS;
+  const delimiter = settings.delimiter;
+
+  if (delimiter === 'auto') {
+    dom.csvDelimiter.value = 'auto';
+    dom.csvCustomField.hidden = true;
+  } else if (delimiter === ',' || delimiter === ';' || delimiter === '\t' || delimiter === '|') {
+    dom.csvDelimiter.value = delimiter;
+    dom.csvCustomField.hidden = true;
+  } else {
+    dom.csvDelimiter.value = 'custom';
+    dom.csvCustomField.hidden = false;
+    dom.csvCustom.value = delimiter || '';
+  }
+
+  dom.csvQuote.value = settings.quote;
+  dom.csvHeader.checked = !!settings.header;
+  dom.csvTrim.checked = !!settings.trim;
+  dom.csvSkip.checked = !!settings.skipEmpty;
+  dom.csvRowNumbers.checked = !!settings.rowNumbers;
+  dom.csvWrap.checked = !!settings.wrap;
+  updateCsvPanelNote();
+}
+
+function refreshCsvStatsOnly() {
+  if (!editor) return;
+  const data = computeCsvData(editor.getValue());
+  state.csvStats = {
+    rows: data.dataRows.length,
+    cols: data.cols,
+    ragged: data.ragged,
+    delimiter: data.delimiter,
+    header: !!data.header,
+    truncatedRows: 0,
+    truncatedCols: 0,
+  };
+  updateCsvPanelNote();
+  updateStats();
+}
+
+function refreshCsvAfterSettings() {
+  if (state.kind !== 'csv' || !state.hasDoc) return;
+  state.csvStats = null;
+  if (state.mode === 'edit') {
+    refreshCsvStatsOnly();
+  } else {
+    scheduleRender(true);
+  }
+}
+
+function csvSettingsChanged() {
+  saveCsvSettings();
+  syncCsvControls();
+  refreshCsvAfterSettings();
+}
+
+function setCsvPanel(open) {
+  if (!dom.csvPanel) return;
+  const show = !!open && state.kind === 'csv';
+  dom.csvPanel.hidden = !show;
+  if (dom.csvSettingsBtn) {
+    dom.csvSettingsBtn.setAttribute('aria-expanded', String(show));
+  }
+  if (show) syncCsvControls();
+}
+
+function closeCsvPanel() {
+  if (!dom.csvPanel) return;
+  dom.csvPanel.hidden = true;
+  if (dom.csvSettingsBtn) {
+    dom.csvSettingsBtn.setAttribute('aria-expanded', 'false');
+  }
+}
+
+function setupCsvSettings() {
+  if (!dom.csvSettingsBtn || !dom.csvPanel) return;
+
+  dom.csvSettingsBtn.addEventListener('click', () => {
+    setCsvPanel(dom.csvPanel.hidden);
+  });
+  dom.csvPanelClose.addEventListener('click', closeCsvPanel);
+
+  dom.csvDelimiter.addEventListener('change', () => {
+    const value = dom.csvDelimiter.value;
+    if (value === 'custom') {
+      dom.csvCustomField.hidden = false;
+      state.csvSettings.delimiter = dom.csvCustom.value || ',';
+      saveCsvSettings();
+      refreshCsvAfterSettings();
+    } else {
+      dom.csvCustomField.hidden = true;
+      state.csvSettings.delimiter = value;
+      csvSettingsChanged();
+    }
+  });
+
+  dom.csvCustom.addEventListener('input', () => {
+    state.csvSettings.delimiter = dom.csvCustom.value.slice(0, 3) || ',';
+    dom.csvDelimiter.value = 'custom';
+    dom.csvCustomField.hidden = false;
+    saveCsvSettings();
+    refreshCsvAfterSettings();
+  });
+
+  dom.csvQuote.addEventListener('change', () => {
+    state.csvSettings.quote = dom.csvQuote.value;
+    csvSettingsChanged();
+  });
+
+  const checks = [
+    [dom.csvHeader, 'header'],
+    [dom.csvTrim, 'trim'],
+    [dom.csvSkip, 'skipEmpty'],
+    [dom.csvRowNumbers, 'rowNumbers'],
+    [dom.csvWrap, 'wrap'],
+  ];
+  checks.forEach(([element, key]) => {
+    element.addEventListener('change', () => {
+      state.csvSettings[key] = element.checked;
+      csvSettingsChanged();
+    });
+  });
+
+  dom.csvReset.addEventListener('click', () => {
+    state.csvSettings = Object.assign({}, CSV_DEFAULTS);
+    saveCsvSettings();
+    syncCsvControls();
+    refreshCsvAfterSettings();
+  });
+
+  document.addEventListener('pointerdown', (event) => {
+    if (dom.csvPanel.hidden) return;
+    if (dom.csvPanel.contains(event.target)) return;
+    if (dom.csvSettingsBtn.contains(event.target)) return;
+    closeCsvPanel();
+  });
+
+  syncCsvControls();
 }
 
 /* ------------------------------------------------------------------ *
@@ -1500,6 +2077,7 @@ window.mdtool = {
     state.docName = data.name || 'Untitled';
     state.baseHref = data.baseHref || state.cwdHref || '';
     dom.base.href = state.baseHref;
+    setDocumentKind(data.kind === 'csv' ? 'csv' : 'markdown');
 
     document.body.classList.remove('empty');
     dom.welcome.hidden = true;
@@ -1528,6 +2106,7 @@ window.mdtool = {
       editor.setCursor({ line: 0, ch: 0 });
       editor.scrollTo(0, 0);
       dom.previewPane.scrollTop = 0;
+      dom.previewPane.scrollLeft = 0;
     }
 
     updateCursor();
@@ -1546,12 +2125,16 @@ window.mdtool = {
 
   markSaved(payload) {
     const data = payload || {};
+    const oldPath = state.docPath;
     if (state.pendingSave && state.pendingSave.rev === data.rev) {
       state.savedText = state.pendingSave.text;
     } else {
       state.savedText = editor.getValue();
     }
     state.pendingSave = null;
+
+    const nextKind = data.kind === 'csv' ? 'csv' : (data.kind === 'markdown' ? 'markdown' : state.kind);
+    const kindChanged = nextKind !== state.kind;
 
     if (data.path) {
       state.docPath = data.path;
@@ -1562,10 +2145,16 @@ window.mdtool = {
       }
     }
 
+    if (kindChanged) setDocumentKind(nextKind);
     state.dirty = editor.getValue() !== state.savedText;
     updateDirtyUI();
     dom.banner.hidden = true;
     native.send('changed', { dirty: state.dirty });
+
+    if (kindChanged || (data.path && data.path !== oldPath)) {
+      updateStats();
+      scheduleRender(true);
+    }
   },
 
   getContent(forSave) {
@@ -1706,6 +2295,11 @@ function setupKeyboard() {
     }
 
     if (key === 'Escape') {
+      if (!dom.csvPanel.hidden) {
+        event.preventDefault();
+        closeCsvPanel();
+        return;
+      }
       if (!dom.shortcuts.hidden) {
         event.preventDefault();
         closeOverlays();
@@ -1752,10 +2346,25 @@ function cacheDom() {
   dom.viewerFit = document.getElementById('viewer-fit');
   dom.viewerClose = document.getElementById('viewer-close');
   dom.shortcuts = document.getElementById('shortcuts');
+  dom.csvSettingsBtn = document.getElementById('csv-settings-btn');
+  dom.csvPanel = document.getElementById('csv-panel');
+  dom.csvPanelClose = document.getElementById('csv-panel-close');
+  dom.csvDelimiter = document.getElementById('csv-delimiter');
+  dom.csvCustomField = document.getElementById('csv-custom-field');
+  dom.csvCustom = document.getElementById('csv-custom');
+  dom.csvQuote = document.getElementById('csv-quote');
+  dom.csvHeader = document.getElementById('csv-header');
+  dom.csvTrim = document.getElementById('csv-trim');
+  dom.csvSkip = document.getElementById('csv-skip');
+  dom.csvRowNumbers = document.getElementById('csv-row-numbers');
+  dom.csvWrap = document.getElementById('csv-wrap');
+  dom.csvDetected = document.getElementById('csv-detected');
+  dom.csvReset = document.getElementById('csv-reset');
 }
 
 function boot() {
   cacheDom();
+  state.csvSettings = loadCsvSettings();
 
   state.theme = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
   state.mode = stored(STORE.mode, 'split');
@@ -1767,6 +2376,7 @@ function boot() {
   setupDivider();
   setupOverlays();
   setupKeyboard();
+  setupCsvSettings();
 
   setSplit(state.split, false);
   applyMode(state.mode, { persist: false, notify: false });

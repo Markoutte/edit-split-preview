@@ -1,9 +1,9 @@
 # Markdown Viewer
 
-A small, fast, **native** Markdown reader and editor for Linux. The window is
-GTK 3; the document surface is WebKit2GTK. Rendering is powered by bundled
-Mermaid, KaTeX, marked and CodeMirror — no Electron, no Node runtime, no
-network access required.
+A small, fast, **native** Markdown and CSV reader and editor for Linux. The
+window is GTK 3; the document surface is WebKit2GTK. Rendering is powered by
+bundled Mermaid, KaTeX, marked and CodeMirror — no Electron, no Node runtime,
+no network access required.
 
 ![Markdown Viewer in split view](docs/screenshot.png)
 
@@ -21,6 +21,11 @@ network access required.
   to the Markdown source and can be undone.
 - Click any image or Mermaid diagram for a focused viewer with wheel/button
   zoom, drag-to-pan, fit-to-screen and actual-size controls.
+- CSV/TSV table preview with sticky headers, row numbers, numeric alignment,
+  ragged-row warnings and horizontal scrolling.
+- CSV options for separator (auto, comma, semicolon, tab, pipe or custom),
+  quote character, first-row header, whitespace trimming, empty rows, row
+  numbers and cell wrapping. Settings are remembered.
 - Front matter is hidden from the preview but preserved in the editor.
 - Light and dark reading themes, 60–300 % zoom.
 
@@ -29,6 +34,8 @@ network access required.
   matching, active-line highlight and undo/redo.
 - Continue bullet, ordered and task lists automatically with <kbd>Enter</kbd>.
 - Markdown shortcuts for bold, italic and links.
+- CSV/TSV files are edited as raw text with wrapping off; the table preview
+  updates live. Word counts become row/column counts.
 - Live word/line count, cursor position and dirty-state indicator.
 
 **Files**
@@ -39,9 +46,10 @@ network access required.
 - Automatic reload when a file changes on disk while clean; a banner offers a
   reload when local edits would be lost.
 - Recent files, drag and drop, single-instance handling and opening files from
-  the file manager.
+  the file manager. Markdown, CSV and TSV files are supported.
 - Export the rendered document as one portable HTML file. Local images and
-  KaTeX fonts are embedded; remote images stay remote.
+  KaTeX fonts are embedded; remote images stay remote. CSV tables export as
+  static HTML tables.
 
 **Native shell**
 - Flat, title-less header integrated with the document surface; the view
@@ -72,11 +80,13 @@ From the checkout:
 
 ```bash
 ./mdview                      # welcome screen
-./mdview examples/demo.md     # open a file
+./mdview examples/demo.md     # Markdown feature tour
+./mdview examples/people.csv  # CSV table preview
 ./mdview --version
 ```
 
-`examples/demo.md` is a tour of the rendering features.
+`examples/demo.md` tours the Markdown rendering features;
+`examples/people.csv` shows the CSV table and its settings panel.
 
 <details>
 <summary>First launch / welcome screen</summary>
@@ -97,10 +107,12 @@ The installer copies a self-contained application to
 and an icon. It does not need root. Use `PREFIX=/some/prefix ./install.sh` to
 install elsewhere.
 
-To make Markdown Viewer the default handler for Markdown files:
+To make Markdown Viewer the default handler for Markdown and CSV files:
 
 ```bash
 xdg-mime default mdview.desktop text/markdown
+xdg-mime default mdview.desktop text/csv
+xdg-mime default mdview.desktop text/tab-separated-values
 ```
 
 Remove it with `./uninstall.sh`.
@@ -137,12 +149,31 @@ close. The theme and view mode are remembered between launches.
 - **Math:** `$x^2$` and `$$…$$` work outside code. A `$` followed by a digit
   is treated as currency, so `$5 and $10` stays text; escape a literal dollar
   as `\$`.
-- **Local links:** relative `.md`, `.markdown`, `.mdx` and `.txt` links open in
-  the app. Other links open with the system handler.
+- **Local links:** relative `.md`, `.markdown`, `.mdx`, `.txt`, `.csv`, `.tsv`
+  and `.tab` links open in the app. Other links open with the system handler.
 - **HTML:** inline HTML is supported but sanitised with DOMPurify. Scripts,
   event handlers and `style` attributes are removed.
 - Front matter (`---` at the top of a file with `key: value` entries) is not
   rendered.
+
+## CSV notes
+
+![CSV split view with the settings panel](docs/csv.png)
+
+- `.csv`, `.tsv` and `.tab` files open in the same editor, split and preview
+  modes as Markdown.
+- The table is read-only; edit the raw text in the editor and the table updates
+  live. Quoted fields, doubled quotes and multiline values are supported.
+- The delimiter is auto-detected from the first rows and the extension. You can
+  override it with comma, semicolon, tab, pipe or a custom separator.
+- CSV settings are available from the **CSV settings** button in the status
+  bar. Set the quote character, treat the first row as a header, trim fields,
+  skip empty rows, show row numbers and wrap long cells. **Reset defaults**
+  restores the initial configuration.
+- Ragged rows are padded with empty cells and reported. The footer shows the
+  row/column counts and the active delimiter.
+- Large tables are capped at 2,000 data rows and 200 columns for responsiveness;
+  the full file remains editable and saveable.
 
 ## How it works
 
@@ -155,12 +186,13 @@ mdtool/
 assets/
   index.html       UI shell
   styles.css       themes and typography
-  app.js           editor, preview pipeline, Mermaid/KaTeX integration
+  app.js           editor, Markdown preview, CSV parser/viewer and settings
   export.css       export-only layout overrides
   icon.svg
   vendor/          marked, DOMPurify, Mermaid, KaTeX, CodeMirror, highlight.js
 examples/
-  demo.md          feature tour
+  demo.md          Markdown feature tour
+  people.csv       CSV table demo
 ```
 
 Python owns files, paths, native dialogs and the window. JavaScript owns the
@@ -173,7 +205,8 @@ Heavy libraries are loaded lazily: Mermaid, KaTeX and highlight.js are only
 fetched when a document needs them. Mermaid output is cached by source and
 theme so typing elsewhere in a diagram-heavy document stays responsive.
 Rendering is debounced, and the preview is skipped entirely in editor-only
-mode.
+mode. CSV rendering is a small built-in RFC-4180-style parser; it needs no
+third-party library and uses the same document, save and undo pipeline.
 
 ## Limitations
 
@@ -183,6 +216,9 @@ mode.
 - Remote images are loaded by WebKit and remain remote in exports.
 - Very large documents are still re-rendered after edits (debounced), so
   multi-megabyte files may feel heavier than small notes.
+- CSV previews are limited to 2,000 data rows / 200 columns; the raw file is
+  not truncated. CSV cells are not edited in place — use the text editor.
+- CSV settings are shared by all CSV documents in the current profile.
 - Files are decoded as UTF-8 (with BOM support); other encodings are opened
   with replacement characters and saved as UTF-8.
 
