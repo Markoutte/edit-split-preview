@@ -37,6 +37,7 @@ enum {
     MDV_CMD_UNDO,
     MDV_CMD_REDO,
     MDV_CMD_SELECT_ALL,
+    MDV_CMD_SYSTEM_THEME,
 };
 
 /* ------------------------------------------------------------------------- *
@@ -44,6 +45,7 @@ enum {
  * ------------------------------------------------------------------------- */
 
 void mdv_run_app(int debug);
+void mdv_set_app_icon(const char *path);
 
 void mdv_window_create(uint64_t win);
 void mdv_window_present(uint64_t win);
@@ -100,5 +102,6 @@ void mdv_rust_file_changed(uint64_t win, uint64_t tab);
 void mdv_rust_window_should_close(uint64_t win);
 int mdv_rust_quit_request(void);
 void mdv_rust_timer(uint64_t req);
+void mdv_rust_system_theme_changed(int dark);
 
 #endif /* MDVIEW_SHELL_H */

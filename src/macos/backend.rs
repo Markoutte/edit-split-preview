@@ -28,9 +28,11 @@ pub const CMD_ZOOM_RESET: c_int = 18;
 pub const CMD_UNDO: c_int = 19;
 pub const CMD_REDO: c_int = 20;
 pub const CMD_SELECT_ALL: c_int = 21;
+pub const CMD_SYSTEM_THEME: c_int = 22;
 
 extern "C" {
     fn mdv_run_app(debug: c_int);
+    fn mdv_set_app_icon(path: *const c_char);
 
     fn mdv_window_create(win: u64);
     fn mdv_window_present(win: u64);
@@ -93,6 +95,11 @@ fn c_string(value: &str) -> CString {
 
 pub fn run_app(debug: bool) {
     unsafe { mdv_run_app(debug as c_int) }
+}
+
+pub fn set_app_icon(path: &str) {
+    let path = c_string(path);
+    unsafe { mdv_set_app_icon(path.as_ptr()) }
 }
 
 pub fn present(win: u64) {

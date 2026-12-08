@@ -9,9 +9,9 @@
 <script>
   // Apply the persisted theme before first paint to avoid a flash.
   try {
-    var saved = localStorage.getItem('mdview.theme');
-    if (saved === 'light' || saved === 'dark') {
-      document.documentElement.dataset.theme = saved;
+    var mode = localStorage.getItem('mdview.themeMode');
+    if (mode === 'light' || mode === 'dark') {
+      document.documentElement.dataset.theme = mode;
     } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
       document.documentElement.dataset.theme = 'dark';
     }

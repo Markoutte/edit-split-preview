@@ -15,8 +15,9 @@
 #import "shell.h"
 
 #define MDV_WIN 1
-#define MDV_HEADER_HEIGHT 44.0
-#define MDV_TAB_BAR_HEIGHT 34.0
+#define MDV_HEADER_HEIGHT 32.0
+#define MDV_TAB_BAR_HEIGHT 32.0
+#define MDV_TRAFFIC_INSET 76.0
 
 #if !__has_feature(objc_arc)
 #error "This file must be compiled with -fobjc-arc"
@@ -54,6 +55,26 @@ static NSColor *MDVGroup(BOOL dark) {
                 : [NSColor colorWithSRGBRed:0 green:0 blue:0 alpha:0.07];
 }
 
+static NSColor *MDVHover(BOOL dark) {
+    return dark ? [NSColor colorWithSRGBRed:1 green:1 blue:1 alpha:0.07]
+                : [NSColor colorWithSRGBRed:0 green:0 blue:0 alpha:0.05];
+}
+
+static NSColor *MDVSelected(BOOL dark) {
+    return dark ? [NSColor colorWithSRGBRed:1 green:1 blue:1 alpha:0.16]
+                : [NSColor colorWithSRGBRed:0 green:0 blue:0 alpha:0.11];
+}
+
+static NSColor *MDVDisabled(NSColor *foreground) {
+    return [foreground colorWithAlphaComponent:0.35];
+}
+
+static CGFloat MDVTabWidth(NSString *title) {
+    CGFloat text = (title.length > 0 ? title.length : 8) * 6.4;
+    CGFloat width = 8 + text + 24;
+    return fmin(220.0, fmax(96.0, ceil(width)));
+}
+
 static NSColor *MDVColorFromHex(NSString *hex) {
     NSString *value = hex ?: @"#ffffff";
     if ([value hasPrefix:@"#"]) {
@@ -74,6 +95,27 @@ static NSString *MDVString(const char *value) {
 }
 
 /* ------------------------------------------------------------------------- *
+ * Debug snapshot (MDVIEW_SNAPSHOT=/path renders the native chrome to PNG)
+ * ------------------------------------------------------------------------- */
+
+static void MDVWriteSnapshot(NSView *view, NSString *path) {
+    if (!view || path.length == 0) {
+        return;
+    }
+    NSRect bounds = view.bounds;
+    if (bounds.size.width < 2 || bounds.size.height < 2) {
+        return;
+    }
+    NSBitmapImageRep *rep = [view bitmapImageRepForCachingDisplayInRect:bounds];
+    if (!rep) {
+        return;
+    }
+    [view cacheDisplayInRect:bounds toBitmapImageRep:rep];
+    NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    [png writeToFile:path atomically:YES];
+}
+
+/* ------------------------------------------------------------------------- *
  * Drawing helpers
  * ------------------------------------------------------------------------- */
 
@@ -82,6 +124,9 @@ static NSString *MDVString(const char *value) {
 @end
 
 @implementation MDVBackgroundView
+- (BOOL)mouseDownCanMoveWindow {
+    return YES;
+}
 - (void)setFillColor:(NSColor *)fillColor {
     _fillColor = fillColor;
     self.needsDisplay = YES;
@@ -90,6 +135,138 @@ static NSString *MDVString(const char *value) {
     [self.fillColor setFill];
     NSRectFill(self.bounds);
 }
+@end
+
+/* ------------------------------------------------------------------------- *
+ * Flat toolbar controls
+ *
+ * Borderless icon buttons and a borderless segmented group with a subtle
+ * hover fill. Keeping the drawing here (instead of system bezels) is what makes
+ * the title-less header look like one flat surface.
+ * ------------------------------------------------------------------------- */
+
+@interface MDVFlatButton : NSButton
+@property (nonatomic, strong) NSTrackingArea *hoverTracking;
+@property (nonatomic, assign) BOOL hovered;
+@property (nonatomic, strong) NSColor *hoverColor;
+@property (nonatomic, strong) NSColor *foregroundColor;
+@property (nonatomic, strong) NSColor *disabledColor;
+- (void)applyColors;
+@end
+
+@implementation MDVFlatButton
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self) {
+        self.bordered = NO;
+        self.focusRingType = NSFocusRingTypeNone;
+        self.imagePosition = NSImageOnly;
+        self.imageScaling = NSImageScaleProportionallyDown;
+    }
+    return self;
+}
+
+- (NSEdgeInsets)alignmentRectInsets {
+    return NSEdgeInsetsZero;
+}
+
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (self.hoverTracking) {
+        [self removeTrackingArea:self.hoverTracking];
+    }
+    self.hoverTracking = [[NSTrackingArea alloc]
+        initWithRect:NSZeroRect
+             options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow |
+                     NSTrackingInVisibleRect
+               owner:self
+            userInfo:nil];
+    [self addTrackingArea:self.hoverTracking];
+}
+
+- (void)mouseEntered:(NSEvent *)event {
+    self.hovered = YES;
+    self.needsDisplay = YES;
+}
+
+- (void)mouseExited:(NSEvent *)event {
+    self.hovered = NO;
+    self.needsDisplay = YES;
+}
+
+- (void)setEnabled:(BOOL)enabled {
+    [super setEnabled:enabled];
+    [self applyColors];
+}
+
+- (void)applyColors {
+    if (self.image) {
+        self.contentTintColor = self.enabled ? self.foregroundColor : self.disabledColor;
+    }
+    self.needsDisplay = YES;
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    if (self.enabled && self.hovered && self.hoverColor) {
+        [self.hoverColor setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 1, 1)
+                                          xRadius:6
+                                          yRadius:6] fill];
+    }
+    [super drawRect:dirtyRect];
+}
+
+@end
+
+@interface MDVSegmentButton : MDVFlatButton
+@property (nonatomic, assign) BOOL selectedStyle;
+@property (nonatomic, strong) NSColor *selectedColor;
+@property (nonatomic, strong) NSColor *selectedTextColor;
+@end
+
+@implementation MDVSegmentButton
+
+- (void)setSelectedStyle:(BOOL)selectedStyle {
+    if (_selectedStyle == selectedStyle) {
+        return;
+    }
+    _selectedStyle = selectedStyle;
+    [self applyColors];
+}
+
+- (void)applyColors {
+    NSColor *color = self.enabled
+        ? (self.selectedStyle ? self.selectedTextColor : self.foregroundColor)
+        : self.disabledColor;
+    NSFont *font = [NSFont systemFontOfSize:11
+                                     weight:self.selectedStyle ? NSFontWeightSemibold
+                                                               : NSFontWeightRegular];
+    NSDictionary *attributes = @{
+        NSForegroundColorAttributeName : color ?: NSColor.labelColor,
+        NSFontAttributeName : font,
+    };
+    self.attributedTitle = [[NSAttributedString alloc] initWithString:self.title ?: @""
+                                                           attributes:attributes];
+    self.needsDisplay = YES;
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    NSColor *fill = nil;
+    if (self.selectedStyle) {
+        fill = self.selectedColor;
+    } else if (self.enabled && self.hovered) {
+        fill = self.hoverColor;
+    }
+    if (fill) {
+        [fill setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 1, 1)
+                                          xRadius:5
+                                          yRadius:5] fill];
+    }
+    [super drawRect:dirtyRect];
+}
+
 @end
 
 /* ------------------------------------------------------------------------- *
@@ -147,6 +324,7 @@ static NSString *MDVString(const char *value) {
 @property (nonatomic, assign) BOOL dirty;
 @property (nonatomic, copy) NSString *displayTitle;
 @property (nonatomic, strong) NSView *tabItem;
+@property (nonatomic, strong) NSLayoutConstraint *widthConstraint;
 @property (nonatomic, strong) NSButton *tabButton;
 @property (nonatomic, strong) NSButton *closeButton;
 @property (nonatomic, strong) dispatch_source_t watcher;
@@ -431,10 +609,11 @@ static NSString *MDVString(const char *value) {
 @property (nonatomic, strong) MDVBackgroundView *tabBar;
 @property (nonatomic, strong) NSStackView *tabStack;
 @property (nonatomic, strong) NSView *content;
-@property (nonatomic, strong) NSButton *openButton;
-@property (nonatomic, strong) NSButton *saveButton;
-@property (nonatomic, strong) NSButton *themeButton;
-@property (nonatomic, strong) NSSegmentedControl *modeControl;
+@property (nonatomic, strong) MDVFlatButton *openButton;
+@property (nonatomic, strong) MDVFlatButton *saveButton;
+@property (nonatomic, strong) MDVFlatButton *themeButton;
+@property (nonatomic, strong) NSView *modeGroup;
+@property (nonatomic, strong) NSMutableArray<MDVSegmentButton *> *modeButtons;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, MDVTab *> *tabs;
 @property (nonatomic, strong) NSMutableArray<NSNumber *> *tabOrder;
 @property (nonatomic, assign) uint64_t activeTab;
@@ -466,13 +645,20 @@ static NSString *MDVString(const char *value) {
 
     NSRect frame = NSMakeRect(0, 0, 1180, 800);
     NSWindowStyleMask mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                             NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+                             NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable |
+                             NSWindowStyleMaskFullSizeContentView;
     self.window = [[NSWindow alloc] initWithContentRect:frame
                                               styleMask:mask
                                                 backing:NSBackingStoreBuffered
                                                   defer:NO];
     self.window.title = @"Markdown Viewer";
+    self.window.titleVisibility = NSWindowTitleHidden;
+    self.window.titlebarAppearsTransparent = YES;
+    if (@available(macOS 11.0, *)) {
+        self.window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
+    }
     self.window.minSize = NSMakeSize(620, 460);
+    self.window.movableByWindowBackground = YES;
     self.window.delegate = self;
     self.window.releasedWhenClosed = NO;
     self.window.backgroundColor = MDVBackground(self.dark);
@@ -496,7 +682,7 @@ static NSString *MDVString(const char *value) {
     self.tabStack = [[NSStackView alloc] initWithFrame:NSZeroRect];
     self.tabStack.translatesAutoresizingMaskIntoConstraints = NO;
     self.tabStack.orientation = NSUserInterfaceLayoutOrientationHorizontal;
-    self.tabStack.distribution = NSStackViewDistributionFillEqually;
+    self.tabStack.distribution = NSStackViewDistributionGravityAreas;
     self.tabStack.spacing = 4;
     [self.tabBar addSubview:self.tabStack];
 
@@ -504,27 +690,58 @@ static NSString *MDVString(const char *value) {
     self.content.translatesAutoresizingMaskIntoConstraints = NO;
     [self.root addSubview:self.content];
 
-    self.openButton = [self makeTextButton:@"Open" tooltip:@"Open file (⌘O)" action:@selector(openClicked:)];
-    self.saveButton = [self makeTextButton:@"Save" tooltip:@"Save (⌘S)" action:@selector(saveClicked:)];
+    self.openButton = [self makeIconButton:@"folder"
+                                   tooltip:@"Open file (⌘O)"
+                                    action:@selector(openClicked:)];
+    self.saveButton = [self makeIconButton:@"square.and.arrow.down"
+                                   tooltip:@"Save (⌘S)"
+                                    action:@selector(saveClicked:)];
     self.saveButton.enabled = NO;
     [self.header addSubview:self.openButton];
     [self.header addSubview:self.saveButton];
 
-    self.modeControl = [NSSegmentedControl segmentedControlWithLabels:@[ @"Edit", @"Split", @"Preview" ]
-                                                        trackingMode:NSSegmentSwitchTrackingSelectOne
-                                                              target:self
-                                                              action:@selector(modeChanged:)];
-    self.modeControl.translatesAutoresizingMaskIntoConstraints = NO;
-    self.modeControl.controlSize = NSControlSizeSmall;
-    self.modeControl.selectedSegment = 1;
-    [self.header addSubview:self.modeControl];
+    self.modeGroup = [[NSView alloc] initWithFrame:NSZeroRect];
+    self.modeGroup.translatesAutoresizingMaskIntoConstraints = NO;
+    self.modeGroup.wantsLayer = YES;
+    self.modeGroup.layer.cornerRadius = 7;
+    [self.header addSubview:self.modeGroup];
 
-    self.themeButton = [NSButton buttonWithImage:[self themeSymbol:self.dark]
-                                          target:self
-                                          action:@selector(themeClicked:)];
-    self.themeButton.bordered = NO;
-    self.themeButton.translatesAutoresizingMaskIntoConstraints = NO;
-    self.themeButton.toolTip = self.dark ? @"Switch to light theme (⇧⌘D)" : @"Switch to dark theme (⇧⌘D)";
+    NSStackView *modeStack = [[NSStackView alloc] initWithFrame:NSZeroRect];
+    modeStack.translatesAutoresizingMaskIntoConstraints = NO;
+    modeStack.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    modeStack.spacing = 0;
+    [self.modeGroup addSubview:modeStack];
+
+    self.modeButtons = [NSMutableArray array];
+    NSArray<NSString *> *modeLabels = @[ @"Edit", @"Split", @"Preview" ];
+    for (NSUInteger index = 0; index < modeLabels.count; index++) {
+        MDVSegmentButton *button = [[MDVSegmentButton alloc] initWithFrame:NSZeroRect];
+        button.translatesAutoresizingMaskIntoConstraints = NO;
+        button.title = modeLabels[index];
+        button.tag = (NSInteger)index;
+        button.target = self;
+        button.action = @selector(modeButtonClicked:);
+        button.toolTip = modeLabels[index];
+        [NSLayoutConstraint activateConstraints:@[
+            [button.widthAnchor constraintEqualToConstant:52],
+            [button.heightAnchor constraintEqualToConstant:20],
+        ]];
+        [modeStack addArrangedSubview:button];
+        [self.modeButtons addObject:button];
+    }
+
+    [NSLayoutConstraint activateConstraints:@[
+        [self.modeGroup.widthAnchor constraintEqualToConstant:160],
+        [self.modeGroup.heightAnchor constraintEqualToConstant:24],
+        [modeStack.leadingAnchor constraintEqualToAnchor:self.modeGroup.leadingAnchor constant:2],
+        [modeStack.trailingAnchor constraintEqualToAnchor:self.modeGroup.trailingAnchor constant:-2],
+        [modeStack.topAnchor constraintEqualToAnchor:self.modeGroup.topAnchor constant:2],
+        [modeStack.bottomAnchor constraintEqualToAnchor:self.modeGroup.bottomAnchor constant:-2],
+    ]];
+
+    self.themeButton = [self makeIconButton:@"moon"
+                                    tooltip:@"Toggle light / dark theme (⇧⌘D)"
+                                     action:@selector(themeClicked:)];
     [self.header addSubview:self.themeButton];
 
     self.contentTopToTabs = [self.content.topAnchor constraintEqualToAnchor:self.tabBar.bottomAnchor];
@@ -546,42 +763,58 @@ static NSString *MDVString(const char *value) {
         [self.content.trailingAnchor constraintEqualToAnchor:self.root.trailingAnchor],
         [self.content.bottomAnchor constraintEqualToAnchor:self.root.bottomAnchor],
 
-        [self.openButton.leadingAnchor constraintEqualToAnchor:self.header.leadingAnchor constant:14],
+        [self.openButton.leadingAnchor constraintEqualToAnchor:self.header.leadingAnchor
+                                                      constant:MDV_TRAFFIC_INSET],
         [self.openButton.centerYAnchor constraintEqualToAnchor:self.header.centerYAnchor],
-        [self.saveButton.leadingAnchor constraintEqualToAnchor:self.openButton.trailingAnchor constant:6],
+        [self.saveButton.leadingAnchor constraintEqualToAnchor:self.openButton.trailingAnchor constant:2],
         [self.saveButton.centerYAnchor constraintEqualToAnchor:self.header.centerYAnchor],
-        [self.modeControl.centerXAnchor constraintEqualToAnchor:self.header.centerXAnchor],
-        [self.modeControl.centerYAnchor constraintEqualToAnchor:self.header.centerYAnchor],
-        [self.themeButton.trailingAnchor constraintEqualToAnchor:self.header.trailingAnchor constant:-16],
+        [self.modeGroup.centerXAnchor constraintEqualToAnchor:self.header.centerXAnchor],
+        [self.modeGroup.centerYAnchor constraintEqualToAnchor:self.header.centerYAnchor],
+        [self.themeButton.trailingAnchor constraintEqualToAnchor:self.header.trailingAnchor constant:-12],
         [self.themeButton.centerYAnchor constraintEqualToAnchor:self.header.centerYAnchor],
-        [self.themeButton.widthAnchor constraintGreaterThanOrEqualToConstant:24],
-        [self.themeButton.heightAnchor constraintGreaterThanOrEqualToConstant:24],
 
-        [self.tabStack.leadingAnchor constraintEqualToAnchor:self.tabBar.leadingAnchor constant:10],
-        [self.tabStack.trailingAnchor constraintEqualToAnchor:self.tabBar.trailingAnchor constant:-10],
-        [self.tabStack.topAnchor constraintEqualToAnchor:self.tabBar.topAnchor constant:4],
-        [self.tabStack.bottomAnchor constraintEqualToAnchor:self.tabBar.bottomAnchor constant:-4],
+        [self.tabStack.leadingAnchor constraintEqualToAnchor:self.tabBar.leadingAnchor constant:8],
+        [self.tabStack.trailingAnchor constraintEqualToAnchor:self.tabBar.trailingAnchor constant:-8],
+        [self.tabStack.topAnchor constraintEqualToAnchor:self.tabBar.topAnchor constant:3],
+        [self.tabStack.bottomAnchor constraintEqualToAnchor:self.tabBar.bottomAnchor constant:-3],
     ]];
 
     [self applyTheme:(self.dark ? @"dark" : @"light")];
     return self;
 }
 
-- (NSButton *)makeTextButton:(NSString *)title tooltip:(NSString *)tooltip action:(SEL)action {
-    NSButton *button = [NSButton buttonWithTitle:title target:self action:action];
+- (NSImage *)symbolImage:(NSString *)name pointSize:(CGFloat)size {
+    NSImage *image = nil;
+    if (@available(macOS 11.0, *)) {
+        image = [NSImage imageWithSystemSymbolName:name accessibilityDescription:name];
+        NSImageSymbolConfiguration *configuration =
+            [NSImageSymbolConfiguration configurationWithPointSize:size weight:NSFontWeightMedium];
+        image = [image imageWithSymbolConfiguration:configuration];
+    }
+    return image;
+}
+
+- (MDVFlatButton *)makeIconButton:(NSString *)symbol
+                          tooltip:(NSString *)tooltip
+                           action:(SEL)action {
+    MDVFlatButton *button = [[MDVFlatButton alloc] initWithFrame:NSZeroRect];
     button.translatesAutoresizingMaskIntoConstraints = NO;
-    button.bezelStyle = NSBezelStyleRounded;
-    button.controlSize = NSControlSizeSmall;
+    button.image = [self symbolImage:symbol pointSize:15];
     button.toolTip = tooltip;
+    button.target = self;
+    button.action = action;
+    NSRange shortcut = [tooltip rangeOfString:@" ("];
+    button.accessibilityLabel =
+        shortcut.location == NSNotFound ? tooltip : [tooltip substringToIndex:shortcut.location];
+    [NSLayoutConstraint activateConstraints:@[
+        [button.widthAnchor constraintEqualToConstant:26],
+        [button.heightAnchor constraintEqualToConstant:26],
+    ]];
     return button;
 }
 
 - (NSImage *)themeSymbol:(BOOL)dark {
-    NSString *name = dark ? @"sun.max" : @"moon";
-    NSImage *image = nil;
-    if (@available(macOS 11.0, *)) {
-        image = [NSImage imageWithSystemSymbolName:name accessibilityDescription:@"Theme"];
-    }
+    NSImage *image = [self symbolImage:(dark ? @"sun.max" : @"moon") pointSize:15];
     if (!image) {
         image = [NSImage imageNamed:NSImageNameActionTemplate];
     }
@@ -600,11 +833,11 @@ static NSString *MDVString(const char *value) {
     mdv_rust_command(self.winId, 0, MDV_CMD_TOGGLE_THEME);
 }
 
-- (void)modeChanged:(NSSegmentedControl *)sender {
+- (void)modeButtonClicked:(MDVSegmentButton *)sender {
     int command = MDV_CMD_MODE_SPLIT;
-    if (sender.selectedSegment == 0) {
+    if (sender.tag == 0) {
         command = MDV_CMD_MODE_EDIT;
-    } else if (sender.selectedSegment == 2) {
+    } else if (sender.tag == 2) {
         command = MDV_CMD_MODE_PREVIEW;
     }
     mdv_rust_command(self.winId, 0, command);
@@ -635,6 +868,8 @@ static NSString *MDVString(const char *value) {
     item.wantsLayer = YES;
     item.layer.cornerRadius = 6;
     tab.tabItem = item;
+    tab.widthConstraint = [item.widthAnchor constraintEqualToConstant:MDVTabWidth(@"Welcome")];
+    tab.widthConstraint.active = YES;
 
     NSButton *title = [NSButton buttonWithTitle:@"" target:self action:@selector(tabClicked:)];
     title.bordered = NO;
@@ -647,6 +882,7 @@ static NSString *MDVString(const char *value) {
     NSButton *close = [NSButton buttonWithTitle:@"✕" target:self action:@selector(tabCloseClicked:)];
     close.bordered = NO;
     close.tag = (NSInteger)tabId;
+    close.accessibilityLabel = @"Close tab";
     close.translatesAutoresizingMaskIntoConstraints = NO;
     tab.closeButton = close;
 
@@ -662,6 +898,7 @@ static NSString *MDVString(const char *value) {
     ]];
 
     [self.tabStack addArrangedSubview:item];
+    [self updateTabWidths];
     [self applyTabStyles];
     [self updateTabBarVisibility];
 }
@@ -676,6 +913,7 @@ static NSString *MDVString(const char *value) {
     [tab.tabItem removeFromSuperview];
     [self.tabs removeObjectForKey:@(tabId)];
     [self.tabOrder removeObject:@(tabId)];
+    [self updateTabWidths];
     [self applyTabStyles];
     [self updateTabBarVisibility];
 }
@@ -698,6 +936,42 @@ static NSString *MDVString(const char *value) {
     } else {
         self.contentTopToTabs.active = NO;
         self.contentTopToHeader.active = YES;
+    }
+}
+
+- (void)updateTabWidths {
+    NSInteger count = (NSInteger)self.tabOrder.count;
+    if (count == 0) {
+        return;
+    }
+    CGFloat available = self.tabBar.bounds.size.width;
+    if (available < 2) {
+        available = self.window.contentView.bounds.size.width;
+    }
+    available -= 16;
+    if (available < 2) {
+        return;
+    }
+
+    CGFloat spacing = 4;
+    CGFloat natural = 0;
+    for (NSNumber *key in self.tabOrder) {
+        MDVTab *tab = self.tabs[key];
+        natural += MDVTabWidth(tab.displayTitle) + (tab.dirty ? 10.0 : 0.0) + spacing;
+    }
+    natural -= spacing;
+
+    BOOL compact = natural <= available;
+    self.tabStack.distribution =
+        compact ? NSStackViewDistributionGravityAreas : NSStackViewDistributionFillEqually;
+    CGFloat equalWidth = floor((available - spacing * (CGFloat)(count - 1)) / (CGFloat)count);
+    for (NSNumber *key in self.tabOrder) {
+        MDVTab *tab = self.tabs[key];
+        if (!tab.widthConstraint) {
+            continue;
+        }
+        CGFloat naturalWidth = MDVTabWidth(tab.displayTitle) + (tab.dirty ? 10.0 : 0.0);
+        tab.widthConstraint.constant = compact ? naturalWidth : MAX(equalWidth, 42.0);
     }
 }
 
@@ -745,8 +1019,27 @@ static NSString *MDVString(const char *value) {
     self.window.backgroundColor = MDVBackground(self.dark);
     self.header.fillColor = MDVBackground(self.dark);
     self.tabBar.fillColor = MDVBackground(self.dark);
+
+    NSColor *foreground = MDVForeground(self.dark);
+    NSColor *muted = MDVMuted(self.dark);
+    NSColor *hover = MDVHover(self.dark);
+    NSColor *disabled = MDVDisabled(foreground);
+    self.modeGroup.layer.backgroundColor = MDVGroup(self.dark).CGColor;
+    for (MDVSegmentButton *button in self.modeButtons) {
+        button.foregroundColor = muted;
+        button.selectedTextColor = foreground;
+        button.hoverColor = hover;
+        button.selectedColor = MDVSelected(self.dark);
+        button.disabledColor = disabled;
+        [button applyColors];
+    }
+    for (MDVFlatButton *button in @[ self.openButton, self.saveButton, self.themeButton ]) {
+        button.foregroundColor = foreground;
+        button.hoverColor = hover;
+        button.disabledColor = disabled;
+        [button applyColors];
+    }
     self.themeButton.image = [self themeSymbol:self.dark];
-    self.themeButton.contentTintColor = MDVForeground(self.dark);
     self.themeButton.toolTip = self.dark ? @"Switch to light theme (⇧⌘D)" : @"Switch to dark theme (⇧⌘D)";
     for (NSNumber *key in self.tabs) {
         MDVTab *tab = self.tabs[key];
@@ -764,21 +1057,29 @@ static NSString *MDVString(const char *value) {
     } else if ([mode isEqualToString:@"preview"]) {
         index = 2;
     }
-    if (self.modeControl.selectedSegment != index) {
-        self.modeControl.selectedSegment = index;
+    for (NSUInteger position = 0; position < self.modeButtons.count; position++) {
+        self.modeButtons[position].selectedStyle = (NSInteger)position == index;
     }
-    self.modeControl.enabled = self.hasDoc;
+    for (MDVSegmentButton *button in self.modeButtons) {
+        button.enabled = self.hasDoc;
+    }
 }
 
 - (void)setDocState:(BOOL)hasDoc hasPath:(BOOL)hasPath dirty:(BOOL)dirty {
     self.hasDoc = hasDoc;
     self.hasPath = hasPath;
     self.saveButton.enabled = hasDoc;
-    self.modeControl.enabled = hasDoc;
+    for (MDVSegmentButton *button in self.modeButtons) {
+        button.enabled = hasDoc;
+    }
     self.window.documentEdited = dirty;
 }
 
 /* -- NSWindowDelegate ------------------------------------------------------ */
+
+- (void)windowDidResize:(NSNotification *)notification {
+    [self updateTabWidths];
+}
 
 - (BOOL)windowShouldClose:(NSWindow *)sender {
     if (self.forceClose) {
@@ -808,6 +1109,8 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
 @interface MDVAppDelegate : NSObject <NSApplicationDelegate, NSMenuItemValidation>
 @property (nonatomic, strong) NSMutableArray<NSURL *> *pendingURLs;
 @property (nonatomic, assign) BOOL launched;
+@property (nonatomic, assign) NSInteger lastSystemDark;
+@property (nonatomic, strong) dispatch_source_t appearanceTimer;
 @end
 
 @implementation MDVAppDelegate
@@ -912,6 +1215,10 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
                   key:@"D"
                   tag:MDV_CMD_TOGGLE_THEME
             modifiers:NSEventModifierFlagCommand | NSEventModifierFlagShift];
+    [self addRustItem:viewMenu
+                title:@"Use System Appearance"
+                  key:@""
+                  tag:MDV_CMD_SYSTEM_THEME];
     [self addRustItem:viewMenu title:@"Zoom In" key:@"+" tag:MDV_CMD_ZOOM_IN];
     [self addRustItem:viewMenu title:@"Zoom Out" key:@"-" tag:MDV_CMD_ZOOM_OUT];
     [self addRustItem:viewMenu title:@"Actual Size" key:@"0" tag:MDV_CMD_ZOOM_RESET];
@@ -989,6 +1296,36 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
     }
     [self.pendingURLs removeAllObjects];
 
+    // Follow the OS appearance live. Both KVO on NSApp.effectiveAppearance and
+    // the distributed theme notification are used: the notification covers
+    // older systems, KVO covers programmatic appearance changes in tests.
+    self.lastSystemDark = mdv_system_is_dark();
+    [NSApp addObserver:self
+            forKeyPath:@"effectiveAppearance"
+               options:NSKeyValueObservingOptionNew
+               context:NULL];
+    [[NSDistributedNotificationCenter defaultCenter]
+        addObserver:self
+           selector:@selector(systemAppearanceNotification:)
+               name:@"AppleInterfaceThemeChangedNotification"
+             object:nil];
+
+    // Belt-and-suspenders: KVO and the distributed notification cover every
+    // macOS version we support, but a cheap poll guarantees that a missed
+    // notification can never leave the app on the old theme.
+    dispatch_source_t appearanceTimer =
+        dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(appearanceTimer,
+                              dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1000 * NSEC_PER_MSEC)),
+                              (uint64_t)(1000 * NSEC_PER_MSEC),
+                              (uint64_t)(100 * NSEC_PER_MSEC));
+    __weak MDVAppDelegate *weakSelf = self;
+    dispatch_source_set_event_handler(appearanceTimer, ^{
+        [weakSelf systemAppearanceMayHaveChanged];
+    });
+    dispatch_resume(appearanceTimer);
+    self.appearanceTimer = appearanceTimer;
+
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
                                           handler:^NSEvent *(NSEvent *event) {
                                               NSEventModifierFlags relevant =
@@ -1002,6 +1339,44 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
                                               }
                                               return event;
                                           }];
+}
+
+- (void)systemAppearanceMayHaveChanged {
+    NSInteger dark = mdv_system_is_dark();
+    if (dark == self.lastSystemDark) {
+        return;
+    }
+    self.lastSystemDark = dark;
+    if (gDebug) {
+        fprintf(stderr, "mdview: system appearance -> %s\n", dark ? "dark" : "light");
+    }
+    mdv_rust_system_theme_changed((int)dark);
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary<NSKeyValueChangeKey, id> *)change
+                       context:(void *)context {
+    if ([keyPath isEqualToString:@"effectiveAppearance"]) {
+        [self systemAppearanceMayHaveChanged];
+        return;
+    }
+    [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+}
+
+- (void)systemAppearanceNotification:(NSNotification *)notification {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self systemAppearanceMayHaveChanged];
+    });
+}
+
+- (void)applicationWillTerminate:(NSNotification *)notification {
+    [NSApp removeObserver:self forKeyPath:@"effectiveAppearance"];
+    [[NSDistributedNotificationCenter defaultCenter] removeObserver:self];
+    if (self.appearanceTimer) {
+        dispatch_source_cancel(self.appearanceTimer);
+        self.appearanceTimer = nil;
+    }
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {
@@ -1041,6 +1416,17 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
  * Shell entry points
  * ------------------------------------------------------------------------- */
 
+void mdv_set_app_icon(const char *path) {
+    NSString *file = MDVString(path);
+    if (file.length == 0) {
+        return;
+    }
+    NSImage *image = [[NSImage alloc] initWithContentsOfFile:file];
+    if (image) {
+        [NSApp setApplicationIconImage:image];
+    }
+}
+
 void mdv_run_app(int debug) {
     gDebug = debug != 0;
     @autoreleasepool {
@@ -1070,9 +1456,23 @@ void mdv_window_create(uint64_t win) {
                                    NSStringFromRect(window.header.frame).UTF8String,
                                    NSStringFromRect(window.tabBar.frame).UTF8String,
                                    NSStringFromRect(window.content.frame).UTF8String,
-                                   NSStringFromRect(window.modeControl.frame).UTF8String,
+                                   NSStringFromRect(window.modeGroup.frame).UTF8String,
                                    NSStringFromRect(window.themeButton.frame).UTF8String,
                                    (unsigned long)window.tabs.count);
+                           fprintf(stderr, "mdview: buttons open=%s save=%s theme=%s\n",
+                                   NSStringFromRect(window.openButton.frame).UTF8String,
+                                   NSStringFromRect(window.saveButton.frame).UTF8String,
+                                   NSStringFromRect(window.themeButton.frame).UTF8String);
+                           const char *snapshot = getenv("MDVIEW_SNAPSHOT");
+                           if (snapshot && *snapshot) {
+                               NSString *base = MDVString(snapshot);
+                               MDVWriteSnapshot(window.header,
+                                                [base stringByAppendingString:@"-header.png"]);
+                               MDVWriteSnapshot(window.tabBar,
+                                                [base stringByAppendingString:@"-tabs.png"]);
+                               MDVWriteSnapshot(window.window.contentView.superview,
+                                                [base stringByAppendingString:@"-window.png"]);
+                           }
                        });
     }
 }
@@ -1142,6 +1542,7 @@ void mdv_tab_update(uint64_t win, uint64_t tab, const char *title, int dirty, co
     view.dirty = dirty != 0;
     view.tabButton.toolTip = MDVString(tooltip);
     view.tabItem.toolTip = MDVString(tooltip);
+    [window updateTabWidths];
     [window applyTabStyles];
 }
 

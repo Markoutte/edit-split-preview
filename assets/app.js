@@ -24,6 +24,7 @@ const ASSET_BASE = new URL(
 
 const STORE = {
   theme: 'mdview.theme',
+  themeMode: 'mdview.themeMode',
   mode: 'mdview.mode',
   split: 'mdview.split',
   zoom: 'mdview.zoom',
@@ -73,6 +74,30 @@ function stored(key, fallback) {
 
 function store(key, value) {
   try { localStorage.setItem(key, String(value)); } catch (e) {}
+}
+
+const THEME_MODES = ['system', 'light', 'dark'];
+
+function currentThemeMode() {
+  const mode = stored(STORE.themeMode, 'system');
+  return THEME_MODES.includes(mode) ? mode : 'system';
+}
+
+// Older profiles stored only the applied theme. Start them in system mode so
+// OS appearance changes are honoured again; the old key is no longer used.
+function adoptThemeMode() {
+  const mode = stored(STORE.themeMode, null);
+  if (THEME_MODES.includes(mode)) return mode;
+  try { localStorage.removeItem(STORE.theme); } catch (e) {}
+  store(STORE.themeMode, 'system');
+  return 'system';
+}
+
+function setThemeMode(mode) {
+  const next = THEME_MODES.includes(mode) ? mode : 'system';
+  store(STORE.themeMode, next);
+  try { localStorage.removeItem(STORE.theme); } catch (e) {}
+  applyTheme(next === 'system' ? state.systemTheme : next, { persist: false });
 }
 
 /* ------------------------------------------------------------------ *
@@ -2359,7 +2384,6 @@ function applyTheme(theme, opts) {
   if (theme !== 'light' && theme !== 'dark') theme = 'light';
   state.theme = theme;
   document.documentElement.dataset.theme = theme;
-  if (options.persist !== false) store(STORE.theme, theme);
 
   if (hljsThemeLink) {
     hljsThemeLink.setAttribute(
@@ -2374,7 +2398,7 @@ function applyTheme(theme, opts) {
 }
 
 function toggleTheme() {
-  applyTheme(state.theme === 'dark' ? 'light' : 'dark');
+  setThemeMode(state.theme === 'dark' ? 'light' : 'dark');
 }
 
 function sendUiState() {
@@ -3947,13 +3971,13 @@ window.mdtool = {
       state.zoom = Math.min(3, Math.max(0.6, zoom));
     }
 
-    const savedTheme = stored(STORE.theme, null);
-    if (savedTheme === 'light' || savedTheme === 'dark') {
-      // A remembered choice wins over the system appearance and notifies the
-      // native shell so its window chrome follows the same theme.
-      applyTheme(savedTheme, { persist: false });
-    } else {
+    const themeMode = adoptThemeMode();
+    if (themeMode === 'system') {
       applyTheme(state.systemTheme, { persist: false, notify: false });
+    } else {
+      // An explicit theme from a previous session: update the native chrome so
+      // the window follows it.
+      applyTheme(themeMode, { persist: false });
     }
 
     renderRecents(data.recents || []);
@@ -4090,6 +4114,20 @@ window.mdtool = {
 
   toggleTheme() {
     toggleTheme();
+  },
+
+  // Called by the native shell when the OS switches between light and dark.
+  // An explicit choice stored in localStorage wins; otherwise follow the OS.
+  systemThemeChanged(payload) {
+    const data = payload || {};
+    state.systemTheme = data.systemTheme === 'dark' ? 'dark' : 'light';
+    if (currentThemeMode() === 'system') {
+      applyTheme(state.systemTheme, { persist: false });
+    }
+  },
+
+  useSystemTheme() {
+    setThemeMode('system');
   },
 
   undo() {

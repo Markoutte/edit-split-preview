@@ -130,6 +130,11 @@ impl App {
         };
         self.theme = self.system_theme.clone();
 
+        let icon = self.assets.join("icon-1024.png");
+        if icon.is_file() {
+            backend::set_app_icon(&icon.to_string_lossy());
+        }
+
         backend::create_window(self.win);
         backend::window_apply_theme(self.win, &self.theme);
         backend::window_sync_mode(self.win, &self.mode);
@@ -1370,6 +1375,27 @@ impl App {
         }
     }
 
+    /// The OS light/dark appearance changed. Tabs that are following the
+    /// system apply it; tabs with an explicit theme ignore the message.
+    pub fn on_system_theme_changed(&mut self, dark: i32) {
+        let system_theme = if dark != 0 { "dark" } else { "light" };
+        if self.system_theme == system_theme {
+            return;
+        }
+        self.system_theme = system_theme.to_string();
+        if self.debug {
+            eprintln!("mdview: system theme changed to {system_theme}");
+        }
+        let ids: Vec<u64> = self.tabs.iter().map(|tab| tab.id).collect();
+        for id in ids {
+            self.js_call(
+                id,
+                "systemThemeChanged",
+                Some(json!({ "systemTheme": system_theme })),
+            );
+        }
+    }
+
     fn update_ui_state(
         &mut self,
         source: u64,
@@ -1531,6 +1557,7 @@ impl App {
             backend::CMD_MODE_SPLIT => self.apply_view_mode("split", None),
             backend::CMD_MODE_PREVIEW => self.apply_view_mode("preview", None),
             backend::CMD_TOGGLE_THEME => self.js_call_active("toggleTheme", None),
+            backend::CMD_SYSTEM_THEME => self.js_call_active("useSystemTheme", None),
             backend::CMD_ZOOM_IN => self.apply_zoom(self.zoom + 0.1, None),
             backend::CMD_ZOOM_OUT => self.apply_zoom(self.zoom - 0.1, None),
             backend::CMD_ZOOM_RESET => self.apply_zoom(1.0, None),

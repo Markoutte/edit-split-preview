@@ -71,14 +71,20 @@ required.
 ![Markdown and CSV documents open in tabs](docs/tabs.png)
 
 **Native shell**
-- Flat, title-less header integrated with the document surface on Linux. On
-  macOS there is a compact native header (Open, Save, centered view switch and
-  theme toggle) above the tab strip, alongside the standard macOS menu bar.
+- Flat, title-less header integrated with the document surface on both
+  platforms. On macOS the native traffic lights float over a compact 32 pt
+  header with icon-only Open and Save buttons, a centered view switch and a
+  theme toggle; the tab strip sits directly below it. Linux keeps its centered
+  view switch and window chips.
 - Native menus, About panel and file choosers on both platforms. The macOS
   bundle registers Markdown, CSV and TSV documents with Finder.
-- Follows the system light/dark theme on first run; explicit choice is
-  remembered.
+- Follows the system light/dark theme by default; on macOS, appearance changes
+  while the app is running are applied immediately. Choosing a theme explicitly
+  is remembered and overrides the system; **View → Use System Appearance** on
+  macOS returns to following it.
 - Keyboard-first, but everything important has a button or a menu item.
+
+![The flat, title-less macOS shell](docs/macos.png)
 
 ## Requirements
 
@@ -219,7 +225,8 @@ automatically. Fullscreen is <kbd>F11</kbd> on Linux and <kbd>F11</kbd> or
 <kbd>Esc</kbd> closes the shortcut help and the media viewer. Inside the image /
 diagram viewer, use the mouse wheel or <kbd>+</kbd> / <kbd>−</kbd> to zoom, drag
 to pan, <kbd>0</kbd> to fit, <kbd>1</kbd> for actual size and <kbd>Esc</kbd> to
-close. The theme and view mode are remembered between launches.
+close. An explicit theme choice and the view mode are remembered between
+launches.
 
 ## Markdown notes
 
@@ -304,14 +311,16 @@ assets/
   styles.css       themes and typography
   app.js           editor, Markdown preview, CSV parser/viewer and settings
   export.css       export-only layout overrides
-  icon.svg         application artwork
-  icon.icns        macOS bundle icon (rendered from icon.svg)
-  icon-1024.png    macOS icon source at 1024×1024
+  icon.svg         Linux application artwork
+  icon.icns        macOS bundle icon (Dock/Finder)
+  icon-1024.png    macOS icon at 1024×1024
   vendor/          marked, DOMPurify, Mermaid, KaTeX, CodeMirror, highlight.js
 examples/
   demo.md          Markdown feature tour
   people.csv       CSV table demo
   sales.csv        multi-column chart demo
+tools/
+  make-macos-icon.py  regenerates the macOS Dock icon (Pillow + numpy)
 ```
 
 The two shells are independent but share the same web UI and the same
@@ -344,9 +353,11 @@ third-party library and uses the same document, save and undo pipeline.
 - Tabs share one window; there is no tab detaching or tab reordering yet. The
   macOS tab strip is custom and does not use native window tabbing.
 - On macOS the commands live in the standard menu bar instead of an in-window
-  hamburger menu, the window keeps its native title bar, and recent documents
-  are stored in `~/Library/Application Support/Markdown Viewer/recents.json`
-  rather than in the desktop's recent-files list.
+  hamburger menu, the window is title-less and the document name appears in the
+  tab strip once more than one document is open (the window title is still set
+  for Mission Control and the Dock), and recent documents are stored in
+  `~/Library/Application Support/Markdown Viewer/recents.json` rather than in
+  the desktop's recent-files list.
 - macOS applies App Transport Security to the web view. The installed bundle
   declares the exceptions needed for `http` images; when running straight from
   a checkout, remote images should use `https`.

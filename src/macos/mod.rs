@@ -167,3 +167,10 @@ pub extern "C" fn mdv_rust_timer(req: u64) {
         let _ = with_app(|app| app.on_timer(req));
     });
 }
+
+#[no_mangle]
+pub extern "C" fn mdv_rust_system_theme_changed(dark: i32) {
+    shell_entry((), || {
+        let _ = with_app(|app| app.on_system_theme_changed(dark));
+    });
+}
