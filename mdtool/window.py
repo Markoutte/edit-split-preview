@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from string import Template
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -40,6 +41,91 @@ ASSETS = ROOT / "assets"
 INDEX_URI = (ASSETS / "index.html").as_uri()
 
 MARKDOWN_EXTENSIONS = (".md", ".markdown", ".mdown", ".mkd", ".mdx", ".txt")
+
+# Chrome is drawn with the same flat colours as the document surface. No
+# gradients, borders or shadows: the header should read as part of the editor.
+CHROME_CSS = Template("""
+window.flat-window {
+    background-color: $bg;
+}
+headerbar.flat-header {
+    background-color: $bg;
+    background-image: none;
+    border-width: 0;
+    box-shadow: none;
+    color: $fg;
+    min-height: 46px;
+    padding: 0 6px;
+}
+headerbar.flat-header button {
+    background-color: transparent;
+    background-image: none;
+    border-color: transparent;
+    border-width: 0;
+    box-shadow: none;
+    color: $fg;
+}
+headerbar.flat-header button:hover {
+    background-color: $hover;
+    color: $fg;
+}
+headerbar.flat-header button:active {
+    background-color: $active;
+    color: $fg;
+}
+headerbar.flat-header button:checked {
+    background-color: $checked;
+    color: $fg;
+}
+headerbar.flat-header button.view-mode {
+    border-radius: 6px;
+    margin: 1px 0;
+    padding: 0 12px;
+    min-height: 26px;
+}
+headerbar.flat-header button.view-mode:checked {
+    background-color: $checked;
+}
+headerbar.flat-header button:disabled {
+    color: $disabled;
+}
+headerbar.flat-header box.window-controls {
+    margin-left: 4px;
+}
+headerbar.flat-header button.window-chip {
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0;
+    border-radius: 6px;
+}
+headerbar.flat-header button.close-chip:hover {
+    background-color: #d83b3b;
+    color: #ffffff;
+}
+headerbar.flat-header button.close-chip:active {
+    background-color: #b92f2f;
+    color: #ffffff;
+}
+""")
+
+CHROME_PALETTES = {
+    "dark": {
+        "bg": "#0e1116",
+        "fg": "#e6edf3",
+        "hover": "rgba(255, 255, 255, 0.075)",
+        "active": "rgba(255, 255, 255, 0.12)",
+        "checked": "rgba(255, 255, 255, 0.10)",
+        "disabled": "rgba(230, 237, 243, 0.32)",
+    },
+    "light": {
+        "bg": "#ffffff",
+        "fg": "#1b1f24",
+        "hover": "rgba(0, 0, 0, 0.055)",
+        "active": "rgba(0, 0, 0, 0.09)",
+        "checked": "rgba(0, 0, 0, 0.075)",
+        "disabled": "rgba(27, 31, 36, 0.32)",
+    },
+}
 
 
 def is_markdownish(path: str) -> bool:
@@ -80,6 +166,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self._actions: dict[str, Gio.SimpleAction] = {}
         self.mode_buttons: dict[str, Gtk.ToggleButton] = {}
         self._syncing_modes = False
+        self._chrome_css = None
 
         self._build_actions()
         self._build_header()
@@ -118,9 +205,45 @@ class MainWindow(Gtk.ApplicationWindow):
         button.set_relief(Gtk.ReliefStyle.NONE)
         return button
 
+    def _window_chip(self, icon_name, tooltip, callback, extra_class=None):
+        button = Gtk.Button.new_from_icon_name(icon_name, Gtk.IconSize.BUTTON)
+        button.set_tooltip_text(tooltip)
+        button.set_focus_on_click(False)
+        button.set_relief(Gtk.ReliefStyle.NONE)
+        button.get_style_context().add_class("window-chip")
+        if extra_class:
+            button.get_style_context().add_class(extra_class)
+        button.get_accessible().set_name(tooltip)
+        button.connect("clicked", lambda *_: callback())
+        return button
+
+    def _toggle_maximize(self) -> None:
+        if self.is_maximized():
+            self.unmaximize()
+        else:
+            self.maximize()
+
+    def _on_window_state_event(self, _window, event) -> bool:
+        if event.changed_mask & Gdk.WindowState.MAXIMIZED:
+            maximized = bool(event.new_window_state & Gdk.WindowState.MAXIMIZED)
+            icon = "window-restore-symbolic" if maximized else "window-maximize-symbolic"
+            label = "Restore" if maximized else "Maximize"
+            try:
+                self._max_button.set_image(
+                    Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
+                )
+                self._max_button.set_tooltip_text(label)
+                self._max_button.get_accessible().set_name(label)
+            except Exception:
+                pass
+        return False
+
     def _build_header(self) -> None:
         header = Gtk.HeaderBar()
-        header.set_show_close_button(True)
+        # Window controls are custom flat buttons so the titlebar is visually
+        # continuous with the editor (and stays readable in both themes).
+        header.set_show_close_button(False)
+        header.get_style_context().add_class("flat-header")
         self.header = header
 
         self.open_button = self._header_button("document-open-symbolic", "Open file (Ctrl+O)")
@@ -134,7 +257,24 @@ class MainWindow(Gtk.ApplicationWindow):
         self.save_button.set_sensitive(False)
         header.pack_start(self.save_button)
 
-        # Right side, packed right-to-left: menu, theme, view mode.
+        # Right side, packed right-to-left: window controls, menu, theme.
+        controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        controls.get_style_context().add_class("window-controls")
+        self._min_button = self._window_chip(
+            "window-minimize-symbolic", "Minimize", self.iconify
+        )
+        controls.pack_start(self._min_button, False, False, 0)
+        self._max_button = self._window_chip(
+            "window-maximize-symbolic", "Maximize", self._toggle_maximize
+        )
+        controls.pack_start(self._max_button, False, False, 0)
+        self._close_button = self._window_chip(
+            "window-close-symbolic", "Close", self.close, extra_class="close-chip"
+        )
+        controls.pack_start(self._close_button, False, False, 0)
+        header.pack_end(controls)
+        self.connect("window-state-event", self._on_window_state_event)
+
         menu_button = Gtk.MenuButton()
         menu_button.set_image(
             Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON)
@@ -165,6 +305,7 @@ class MainWindow(Gtk.ApplicationWindow):
             ("preview", "Preview", "Preview only (Ctrl+3)"),
         ):
             button = Gtk.ToggleButton(label=label)
+            button.get_style_context().add_class("view-mode")
             button.set_tooltip_text(tooltip)
             button.set_focus_on_click(False)
             button.connect("clicked", self._on_mode_clicked, mode)
@@ -176,7 +317,10 @@ class MainWindow(Gtk.ApplicationWindow):
         for button in self.mode_buttons.values():
             button.set_sensitive(False)
 
+        self.get_style_context().add_class("flat-window")
         self.set_titlebar(header)
+        self._setup_chrome_css()
+        self._apply_chrome_theme(self._system_theme)
         self._update_title()
         self._update_chrome_state()
         self._sync_theme_button(self._system_theme)
@@ -394,6 +538,26 @@ class MainWindow(Gtk.ApplicationWindow):
             pass
         return "light"
 
+    def _setup_chrome_css(self) -> None:
+        screen = Gdk.Screen.get_default()
+        if screen is None:
+            return
+        provider = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_screen(
+            screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+        self._chrome_css = provider
+
+    def _apply_chrome_theme(self, theme: str) -> None:
+        if self._chrome_css is None:
+            return
+        palette = CHROME_PALETTES["dark" if theme == "dark" else "light"]
+        try:
+            css = CHROME_CSS.substitute(palette)
+            self._chrome_css.load_from_data(css.encode("utf-8"))
+        except Exception as error:
+            print(f"mdview: could not apply chrome style: {error}", file=sys.stderr)
+
     def _apply_theme_to_window(self, theme: str) -> None:
         dark = theme == "dark"
         settings = Gtk.Settings.get_default()
@@ -407,6 +571,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.webview.set_background_color(self._theme_rgba(theme))
         except Exception:
             pass
+        self._apply_chrome_theme(theme)
 
     @staticmethod
     def _theme_rgba(theme: str) -> Gdk.RGBA:

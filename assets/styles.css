@@ -124,8 +124,7 @@ code {
   align-items: center;
   justify-content: center;
   padding: 40px 24px;
-  background:
-    radial-gradient(900px 380px at 50% -120px, var(--selection), transparent 70%);
+  background-color: var(--bg);
 }
 
 .welcome-inner {

@@ -42,8 +42,8 @@ network access required.
   KaTeX fonts are embedded; remote images stay remote.
 
 **Native shell**
-- Title-less minimal header bar with the view switch centered, plus native
-  menu, About dialog and file chooser.
+- Flat, title-less header integrated with the document surface; the view
+  switch is centered, plus native menu, About dialog and file chooser.
 - Follows the system light/dark theme on first run; explicit choice is
   remembered.
 - Keyboard-first, but everything important has a button.
