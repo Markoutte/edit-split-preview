@@ -18,6 +18,11 @@ use crate::{APP_NAME, VERSION};
 /// There is a single window on macOS; every document is a tab inside it.
 const WIN: u64 = 1;
 
+/// Native chrome heights, mirrored in shell.m and used to inset the web UI so
+/// its content starts below the overlaying title bar.
+const HEADER_HEIGHT: f64 = 32.0;
+const TAB_BAR_HEIGHT: f64 = 32.0;
+
 #[derive(Clone)]
 enum PendingDoc {
     Path(PathBuf),
@@ -306,8 +311,23 @@ impl App {
         }
     }
 
-    fn update_tab_bar(&self) {
-        backend::tab_set_bar_visible(self.win, self.tabs.len() > 1);
+    fn top_inset(&self) -> f64 {
+        HEADER_HEIGHT
+            + if self.tabs.len() > 1 {
+                TAB_BAR_HEIGHT
+            } else {
+                0.0
+            }
+    }
+
+    fn update_tab_bar(&mut self) {
+        let visible = self.tabs.len() > 1;
+        backend::tab_set_bar_visible(self.win, visible);
+        let inset = self.top_inset();
+        let ids: Vec<u64> = self.tabs.iter().map(|tab| tab.id).collect();
+        for id in ids {
+            self.js_call(id, "setTopInset", Some(json!({ "inset": inset })));
+        }
     }
 
     fn update_tab_label(&mut self, id: u64) {
@@ -1619,6 +1639,7 @@ impl App {
             "recents": recents::entries(),
             "version": VERSION,
             "platform": "macos",
+            "topInset": self.top_inset(),
         });
         self.js_call(id, "init", Some(payload));
     }

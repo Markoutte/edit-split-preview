@@ -121,19 +121,47 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
 
 @interface MDVBackgroundView : NSView
 @property (nonatomic, strong) NSColor *fillColor;
+// When set, the fill fades from fillColor at the top to fully transparent at
+// the bottom, so scrolling content shows through the title bar.
+@property (nonatomic, assign) BOOL fadesOut;
 @end
 
 @implementation MDVBackgroundView
-- (BOOL)mouseDownCanMoveWindow {
+// The chrome is an overlay above the web view, and movableByWindowBackground
+// does not reliably pick it up. Start the standard window drag ourselves.
+- (BOOL)acceptsFirstMouse:(NSEvent *)event {
     return YES;
+}
+- (void)mouseDown:(NSEvent *)event {
+    NSWindow *window = self.window;
+    if (!window) {
+        return;
+    }
+    if (event.clickCount == 2) {
+        [window performZoom:nil];
+        return;
+    }
+    [window performWindowDragWithEvent:event];
 }
 - (void)setFillColor:(NSColor *)fillColor {
     _fillColor = fillColor;
     self.needsDisplay = YES;
 }
 - (void)drawRect:(NSRect)dirtyRect {
-    [self.fillColor setFill];
-    NSRectFill(self.bounds);
+    if (!self.fillColor) {
+        return;
+    }
+    if (self.fadesOut) {
+        NSColor *clear = [self.fillColor colorWithAlphaComponent:0.0];
+        NSGradient *gradient = [[NSGradient alloc] initWithStartingColor:self.fillColor
+                                                            endingColor:clear];
+        [gradient drawFromPoint:NSMakePoint(NSMinX(self.bounds), NSMaxY(self.bounds))
+                        toPoint:NSMakePoint(NSMinX(self.bounds), NSMinY(self.bounds))
+                        options:0];
+    } else {
+        [self.fillColor setFill];
+        NSRectFill(self.bounds);
+    }
 }
 @end
 
@@ -277,6 +305,13 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
 @end
 
 @implementation MDVWebView
+// The web view fills the window under the title bar. AppKit reports the
+// titlebar height as a safe-area inset, and WKWebView would otherwise push its
+// whole page down by that amount, defeating the scroll-under effect.
+- (NSEdgeInsets)safeAreaInsets {
+    return NSEdgeInsetsZero;
+}
+
 - (instancetype)initWithFrame:(NSRect)frame configuration:(WKWebViewConfiguration *)configuration {
     self = [super initWithFrame:frame configuration:configuration];
     if (self) {
@@ -621,8 +656,6 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
 @property (nonatomic, assign) BOOL dark;
 @property (nonatomic, assign) BOOL hasDoc;
 @property (nonatomic, assign) BOOL hasPath;
-@property (nonatomic, strong) NSLayoutConstraint *contentTopToTabs;
-@property (nonatomic, strong) NSLayoutConstraint *contentTopToHeader;
 - (instancetype)initWithId:(uint64_t)win;
 - (void)addTabWithId:(uint64_t)tab indexURI:(NSString *)uri;
 - (void)removeTabWithId:(uint64_t)tab;
@@ -658,7 +691,6 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
         self.window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
     }
     self.window.minSize = NSMakeSize(620, 460);
-    self.window.movableByWindowBackground = YES;
     self.window.delegate = self;
     self.window.releasedWhenClosed = NO;
     self.window.backgroundColor = MDVBackground(self.dark);
@@ -671,13 +703,12 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
     self.header = [[MDVBackgroundView alloc] initWithFrame:NSZeroRect];
     self.header.translatesAutoresizingMaskIntoConstraints = NO;
     self.header.fillColor = MDVBackground(self.dark);
-    [self.root addSubview:self.header];
+    self.header.fadesOut = YES;
 
     self.tabBar = [[MDVBackgroundView alloc] initWithFrame:NSZeroRect];
     self.tabBar.translatesAutoresizingMaskIntoConstraints = NO;
     self.tabBar.fillColor = MDVBackground(self.dark);
     self.tabBar.hidden = YES;
-    [self.root addSubview:self.tabBar];
 
     self.tabStack = [[NSStackView alloc] initWithFrame:NSZeroRect];
     self.tabStack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -689,6 +720,11 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
     self.content = [[NSView alloc] initWithFrame:NSZeroRect];
     self.content.translatesAutoresizingMaskIntoConstraints = NO;
     [self.root addSubview:self.content];
+
+    // Chrome is an overlay: the web view fills the window and its content
+    // scrolls underneath the fading title bar.
+    [self.root addSubview:self.tabBar];
+    [self.root addSubview:self.header];
 
     self.openButton = [self makeIconButton:@"folder"
                                    tooltip:@"Open file (⌘O)"
@@ -744,10 +780,6 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
                                      action:@selector(themeClicked:)];
     [self.header addSubview:self.themeButton];
 
-    self.contentTopToTabs = [self.content.topAnchor constraintEqualToAnchor:self.tabBar.bottomAnchor];
-    self.contentTopToHeader = [self.content.topAnchor constraintEqualToAnchor:self.header.bottomAnchor];
-    self.contentTopToTabs.active = NO;
-
     [NSLayoutConstraint activateConstraints:@[
         [self.header.topAnchor constraintEqualToAnchor:self.root.topAnchor],
         [self.header.leadingAnchor constraintEqualToAnchor:self.root.leadingAnchor],
@@ -759,6 +791,7 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
         [self.tabBar.trailingAnchor constraintEqualToAnchor:self.root.trailingAnchor],
         [self.tabBar.heightAnchor constraintEqualToConstant:MDV_TAB_BAR_HEIGHT],
 
+        [self.content.topAnchor constraintEqualToAnchor:self.root.topAnchor],
         [self.content.leadingAnchor constraintEqualToAnchor:self.root.leadingAnchor],
         [self.content.trailingAnchor constraintEqualToAnchor:self.root.trailingAnchor],
         [self.content.bottomAnchor constraintEqualToAnchor:self.root.bottomAnchor],
@@ -928,15 +961,7 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
 }
 
 - (void)updateTabBarVisibility {
-    BOOL visible = self.tabs.count > 1;
-    self.tabBar.hidden = !visible;
-    if (visible) {
-        self.contentTopToHeader.active = NO;
-        self.contentTopToTabs.active = YES;
-    } else {
-        self.contentTopToTabs.active = NO;
-        self.contentTopToHeader.active = YES;
-    }
+    self.tabBar.hidden = self.tabs.count <= 1;
 }
 
 - (void)updateTabWidths {

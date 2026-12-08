@@ -100,6 +100,18 @@ function setThemeMode(mode) {
   applyTheme(next === 'system' ? state.systemTheme : next, { persist: false });
 }
 
+// The macOS shell draws its chrome as a translucent overlay. Reserve its
+// height inside the scroll content so the first line starts below it, while
+// later lines can scroll underneath it.
+function applyTopInset(value) {
+  const inset = Number(value);
+  const clamped = Number.isFinite(inset) ? Math.max(0, Math.min(240, inset)) : 0;
+  document.documentElement.style.setProperty('--mdv-top-inset', clamped + 'px');
+  if (editor) {
+    window.requestAnimationFrame(() => editor.refresh());
+  }
+}
+
 /* ------------------------------------------------------------------ *
  * Platform labels
  * ------------------------------------------------------------------ */
@@ -3954,6 +3966,7 @@ window.mdtool = {
     document.documentElement.dataset.platform =
       data.platform === 'macos' ? 'mac' : 'linux';
     localizePlatformLabels();
+    applyTopInset(data.topInset);
     state.systemTheme = data.systemTheme === 'dark' ? 'dark' : 'light';
     state.cwdHref = data.cwdHref || '';
     if (!state.baseHref) dom.base.href = state.cwdHref;
@@ -4106,6 +4119,10 @@ window.mdtool = {
     if (Number.isFinite(level)) {
       state.zoom = Math.min(3, Math.max(0.6, level));
     }
+  },
+
+  setTopInset(payload) {
+    applyTopInset(payload && payload.inset);
   },
 
   setViewMode(payload) {

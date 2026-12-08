@@ -63,6 +63,9 @@ html[data-theme="dark"] {
 /* ---------- Base ---------- */
 * { box-sizing: border-box; }
 
+/* Height of the native macOS chrome overlay; the web content scrolls under it. */
+:root { --mdv-top-inset: 0px; }
+
 html, body {
   height: 100%;
   margin: 0;
@@ -125,7 +128,7 @@ code {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 40px 24px;
+  padding: calc(40px + var(--mdv-top-inset)) 24px 40px;
   background-color: var(--bg);
 }
 
@@ -288,6 +291,7 @@ body.mode-preview #editor-pane { display: none; }
   overflow-x: hidden;
   overscroll-behavior: contain;
   outline: none;
+  padding-top: var(--mdv-top-inset);
 }
 
 #divider {
@@ -363,6 +367,7 @@ body.mode-preview #status-pos { display: none; }
 /* ---------- Banner ---------- */
 .banner {
   display: flex;
+  margin-top: var(--mdv-top-inset);
   align-items: center;
   gap: 9px;
   padding: 7px 14px;
@@ -414,7 +419,7 @@ body.mode-edit .CodeMirror-lines {
   font-size: 14px;
   line-height: 1.72;
 }
-.CodeMirror-lines { padding: 26px 0 160px; }
+.CodeMirror-lines { padding: calc(26px + var(--mdv-top-inset)) 0 160px; }
 .CodeMirror pre.CodeMirror-line,
 .CodeMirror pre.CodeMirror-line-like { padding: 0 26px; }
 .CodeMirror-scroll { padding-bottom: 0; }
@@ -776,7 +781,7 @@ body.document-csv #preview > *:first-child { margin-top: 0 !important; }
 .markdown-body .csv-table td:last-child { border-right: 0; }
 .markdown-body .csv-table thead th {
   position: sticky;
-  top: 0;
+  top: var(--mdv-top-inset);
   z-index: 2;
   padding: 0;
   background: var(--bg-subtle);
@@ -1126,7 +1131,7 @@ body.document-csv #preview > *:first-child { margin-top: 0 !important; }
   bottom: 44px;
   z-index: 60;
   width: 310px;
-  max-height: calc(100vh - 84px);
+  max-height: calc(100vh - 84px - var(--mdv-top-inset));
   overflow: auto;
   padding: 14px 16px 12px;
   background: var(--bg);
@@ -1273,7 +1278,7 @@ body.document-csv #preview > *:first-child { margin-top: 0 !important; }
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
+  padding: calc(24px + var(--mdv-top-inset)) 24px 24px;
 }
 .overlay[hidden] { display: none; }
 .overlay-close {
@@ -1299,7 +1304,7 @@ body.document-csv #preview > *:first-child { margin-top: 0 !important; }
   flex-direction: column;
   align-items: stretch;
   justify-content: flex-start;
-  padding: 14px 18px 8px;
+  padding: calc(14px + var(--mdv-top-inset)) 18px 8px;
   gap: 8px;
   cursor: default;
   user-select: none;

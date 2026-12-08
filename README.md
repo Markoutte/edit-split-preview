@@ -74,8 +74,9 @@ required.
 - Flat, title-less header integrated with the document surface on both
   platforms. On macOS the native traffic lights float over a compact 32 pt
   header with icon-only Open and Save buttons, a centered view switch and a
-  theme toggle; the tab strip sits directly below it. Linux keeps its centered
-  view switch and window chips.
+  theme toggle; the tab strip sits directly below it. The macOS header fades
+  from the surface colour to clear, so content scrolls underneath it. Linux
+  keeps its centered view switch and window chips.
 - Native menus, About panel and file choosers on both platforms. The macOS
   bundle registers Markdown, CSV and TSV documents with Finder.
 - Follows the system light/dark theme by default; on macOS, appearance changes
@@ -330,6 +331,11 @@ protocol) and `src/macos/shell.m` (AppKit and WKWebView). Both expose the same
 `window.mdtool` JavaScript API and receive the same bridge messages, so
 `assets/app.js` is platform-neutral — it only reads a `platform` hint from
 `init()` to show <kbd>⌘</kbd> instead of <kbd>Ctrl</kbd>.
+
+On macOS the web view fills the whole window and the native header and tab bar
+are translucent overlays above it. `init()` and `setTopInset` tell the web UI
+how much chrome to reserve at the top of each scroll pane, so the document starts
+below the controls but scrolls behind the fading title bar.
 
 Rust owns files, paths, native dialogs and the window. JavaScript owns the
 editor text and rendering. They communicate through WebKit's script message
