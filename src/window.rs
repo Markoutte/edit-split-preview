@@ -1,0 +1,1900 @@
+//! Native window: GTK 3 shell + WebKit2 webview + file/dialog bridge.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+use gtk::prelude::*;
+use gtk::{gdk, gdk_pixbuf, gio, glib};
+use javascriptcore::ValueExt;
+use serde_json::{json, Value};
+use webkit2gtk::SettingsExt as WebKitSettingsExt;
+use webkit2gtk::*;
+use webkit2gtk::{
+    CacheModel, ContextMenuAction, LoadEvent, NavigationPolicyDecision, PolicyDecisionType, WebView,
+};
+
+use crate::exporter::build_export;
+use crate::files;
+use crate::theme;
+use crate::{APP_NAME, VERSION};
+
+pub type SharedWindow = Rc<RefCell<Window>>;
+type SaveThen = Option<Box<dyn FnOnce(bool)>>;
+type ActionCallback = fn(&SharedWindow);
+
+pub struct Window {
+    pub window: gtk::ApplicationWindow,
+    webview: WebView,
+    save_button: gtk::Button,
+    theme_button: gtk::Button,
+    max_button: gtk::Button,
+    menu_button: gtk::MenuButton,
+    mode_buttons: HashMap<&'static str, gtk::ToggleButton>,
+    actions: HashMap<&'static str, gio::SimpleAction>,
+    css_provider: gtk::CssProvider,
+
+    assets: PathBuf,
+    index_uri: String,
+    debug: bool,
+    system_theme: String,
+    current_theme: String,
+
+    path: Option<PathBuf>,
+    saved_text: String,
+    eol: String,
+    dirty: bool,
+    has_doc: bool,
+    web_ready: bool,
+    pending_path: Option<PathBuf>,
+    saving: bool,
+    dialog: Option<gtk::NativeDialog>,
+    prompting: bool,
+    closing: bool,
+    force_close: bool,
+    monitor: Option<gio::FileMonitor>,
+    monitor_source: Option<glib::SourceId>,
+    missing_notified: bool,
+    external_seen: Option<String>,
+    initialized: bool,
+    pending_drop: Option<PathBuf>,
+    syncing_modes: bool,
+}
+
+impl Window {
+    pub fn new(app: &gtk::Application, assets: &Path, debug: bool) -> SharedWindow {
+        let system_theme = detect_system_theme();
+        let window = gtk::ApplicationWindow::new(app);
+        window.set_default_size(1180, 800);
+        window.set_size_request(620, 460);
+        window.set_title(APP_NAME);
+        window.style_context().add_class("flat-window");
+
+        let webview = WebView::new();
+        webview.set_hexpand(true);
+        webview.set_vexpand(true);
+        if let Some(context) = webview.context() {
+            context.set_cache_model(CacheModel::DocumentViewer);
+        }
+        if let Some(settings) = WebViewExt::settings(&webview) {
+            settings.set_allow_file_access_from_file_urls(true);
+            settings.set_enable_html5_local_storage(true);
+            settings.set_enable_smooth_scrolling(true);
+            settings.set_enable_developer_extras(debug);
+            settings.set_enable_write_console_messages_to_stdout(debug);
+            settings.set_javascript_can_access_clipboard(true);
+        }
+        if let Ok(rgba) = gdk::RGBA::parse(background_color(&system_theme)) {
+            webview.set_background_color(&rgba);
+        }
+
+        let header = gtk::HeaderBar::new();
+        header.set_show_close_button(false);
+        header.style_context().add_class("flat-header");
+
+        let open_button = header_button("document-open-symbolic", "Open file (Ctrl+O)");
+        header.pack_start(&open_button);
+        let save_button = header_button("document-save-symbolic", "Save (Ctrl+S)");
+        save_button.set_sensitive(false);
+        header.pack_start(&save_button);
+
+        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        controls.style_context().add_class("window-controls");
+        let min_button = window_chip("window-minimize-symbolic", "Minimize", None);
+        let max_button = window_chip("window-maximize-symbolic", "Maximize", None);
+        let close_button = window_chip("window-close-symbolic", "Close", Some("close-chip"));
+        controls.pack_start(&min_button, false, false, 0);
+        controls.pack_start(&max_button, false, false, 0);
+        controls.pack_start(&close_button, false, false, 0);
+        header.pack_end(&controls);
+
+        let menu_image =
+            gtk::Image::from_icon_name(Some("open-menu-symbolic"), gtk::IconSize::Button);
+        let menu_button = gtk::MenuButton::builder()
+            .image(&menu_image)
+            .tooltip_text("Menu")
+            .focus_on_click(false)
+            .relief(gtk::ReliefStyle::None)
+            .build();
+        header.pack_end(&menu_button);
+
+        let theme_button = header_button(
+            "weather-clear-night-symbolic",
+            "Toggle light / dark theme (Ctrl+Shift+D)",
+        );
+        header.pack_end(&theme_button);
+
+        let mode_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        mode_box.style_context().add_class("view-mode-group");
+        mode_box.set_valign(gtk::Align::Center);
+        mode_box.set_margin_top(6);
+        mode_box.set_margin_bottom(6);
+
+        let mut mode_buttons = HashMap::new();
+        for (mode, label, tooltip, extra) in [
+            (
+                "edit",
+                "Edit",
+                "Editor only (Ctrl+1)",
+                Some("view-mode-first"),
+            ),
+            ("split", "Split", "Split view (Ctrl+2)", None),
+            (
+                "preview",
+                "Preview",
+                "Preview only (Ctrl+3)",
+                Some("view-mode-last"),
+            ),
+        ] {
+            let button = gtk::ToggleButton::with_label(label);
+            button.style_context().add_class("view-mode");
+            if let Some(extra) = extra {
+                button.style_context().add_class(extra);
+            }
+            button.set_tooltip_text(Some(tooltip));
+            button.set_focus_on_click(false);
+            mode_box.pack_start(&button, false, false, 0);
+            mode_buttons.insert(mode, button);
+        }
+        header.set_custom_title(Some(&mode_box));
+        window.set_titlebar(Some(&header));
+
+        let css_provider = gtk::CssProvider::new();
+        if let Some(screen) = gdk::Screen::default() {
+            gtk::StyleContext::add_provider_for_screen(
+                &screen,
+                &css_provider,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        }
+
+        let index_uri = files::file_uri(&assets.join("index.html"));
+
+        let shared = Rc::new(RefCell::new(Window {
+            window: window.clone(),
+            webview: webview.clone(),
+            save_button: save_button.clone(),
+            theme_button: theme_button.clone(),
+            max_button: max_button.clone(),
+            menu_button: menu_button.clone(),
+            mode_buttons,
+            actions: HashMap::new(),
+            css_provider,
+            assets: assets.to_path_buf(),
+            index_uri,
+            debug,
+            system_theme: system_theme.clone(),
+            current_theme: system_theme,
+            path: None,
+            saved_text: String::new(),
+            eol: "\n".to_string(),
+            dirty: false,
+            has_doc: false,
+            web_ready: false,
+            pending_path: None,
+            saving: false,
+            dialog: None,
+            prompting: false,
+            closing: false,
+            force_close: false,
+            monitor: None,
+            monitor_source: None,
+            missing_notified: false,
+            external_seen: None,
+            initialized: false,
+            pending_drop: None,
+            syncing_modes: false,
+        }));
+
+        {
+            let weak = Rc::downgrade(&shared);
+            open_button.connect_clicked(move |_| {
+                if let Some(win) = weak.upgrade() {
+                    Window::ask_open(&win);
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(&shared);
+            save_button.connect_clicked(move |_| {
+                if let Some(win) = weak.upgrade() {
+                    Window::request_save(&win, false, None);
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(&shared);
+            theme_button.connect_clicked(move |_| {
+                if let Some(win) = weak.upgrade() {
+                    Window::js_call(&win, "toggleTheme", None);
+                }
+            });
+        }
+        {
+            let window = window.clone();
+            min_button.connect_clicked(move |_| window.iconify());
+        }
+        {
+            let weak = Rc::downgrade(&shared);
+            max_button.connect_clicked(move |_| {
+                if let Some(win) = weak.upgrade() {
+                    Window::toggle_maximize(&win);
+                }
+            });
+        }
+        {
+            let window = window.clone();
+            close_button.connect_clicked(move |_| window.close());
+        }
+        {
+            let weak = Rc::downgrade(&shared);
+            window.connect_window_state_event(move |_, event| {
+                if event.changed_mask().contains(gdk::WindowState::MAXIMIZED) {
+                    if let Some(win) = weak.upgrade() {
+                        Window::update_max_button(&win, event.new_window_state());
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let weak = Rc::downgrade(&shared);
+            for (mode, button) in shared.borrow().mode_buttons.clone() {
+                let weak = weak.clone();
+                button.connect_clicked(move |button| {
+                    let Some(win) = weak.upgrade() else {
+                        return;
+                    };
+                    if win.borrow().syncing_modes {
+                        return;
+                    }
+                    if !button.is_active() {
+                        win.borrow_mut().syncing_modes = true;
+                        button.set_active(true);
+                        win.borrow_mut().syncing_modes = false;
+                    }
+                    if !win.borrow().has_doc {
+                        return;
+                    }
+                    Window::sync_mode_buttons(&win, mode);
+                    Window::js_call(&win, "setViewMode", Some(json!({"mode": mode})));
+                });
+            }
+        }
+        {
+            let weak = Rc::downgrade(&shared);
+            window.connect_delete_event(move |_, _| {
+                let Some(win) = weak.upgrade() else {
+                    return glib::Propagation::Proceed;
+                };
+                Window::on_delete(&win)
+            });
+        }
+        {
+            let weak = Rc::downgrade(&shared);
+            window.connect_destroy(move |_| {
+                if let Some(win) = weak.upgrade() {
+                    Window::unwatch(&win);
+                    win.borrow_mut().web_ready = false;
+                }
+            });
+        }
+
+        Window::create_actions(&shared);
+        Window::build_menu(&shared);
+        window.add(&webview);
+        Window::connect_webview(&shared);
+        Window::apply_chrome_theme(&shared);
+        Window::sync_mode_buttons(&shared, "split");
+        Window::update_title(&shared);
+        Window::update_chrome_state(&shared);
+        Window::sync_theme_button(&shared, &shared.borrow().current_theme.clone());
+
+        window.show_all();
+        webview.grab_focus();
+
+        shared
+    }
+
+    // ------------------------------------------------------------------
+    // Actions, header and menu
+    // ------------------------------------------------------------------
+    fn create_actions(win: &SharedWindow) {
+        let specs: [(&'static str, ActionCallback); 10] = [
+            ("new", Window::action_new),
+            ("open", Window::action_open),
+            ("save", Window::action_save),
+            ("save-as", Window::action_save_as),
+            ("reload", Window::action_reload),
+            ("export", Window::action_export),
+            ("fullscreen", Window::action_fullscreen),
+            ("shortcuts", Window::action_shortcuts),
+            ("about", Window::action_about),
+            ("close", Window::action_close),
+        ];
+        for (name, callback) in specs {
+            let action = gio::SimpleAction::new(name, None);
+            let weak = Rc::downgrade(win);
+            action.connect_activate(move |_, _| {
+                if let Some(win) = weak.upgrade() {
+                    callback(&win);
+                }
+            });
+            win.borrow().window.add_action(&action);
+            win.borrow_mut().actions.insert(name, action);
+        }
+    }
+
+    fn build_menu(win: &SharedWindow) {
+        let popover = gtk::Popover::new(None::<&gtk::Widget>);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.set_border_width(6);
+        popover.add(&content);
+
+        let add_item = |label: &str, action: &str| {
+            let item = gtk::ModelButton::new();
+            item.set_text(Some(label));
+            item.set_action_name(Some(&format!("win.{action}")));
+            let popover = popover.clone();
+            let weak = Rc::downgrade(win);
+            item.connect_clicked(move |_| {
+                popover.popdown();
+                if let Some(win) = weak.upgrade() {
+                    Window::focus_web(&win);
+                }
+            });
+            content.pack_start(&item, false, false, 0);
+        };
+        let add_separator = || {
+            let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+            separator.set_margin_top(5);
+            separator.set_margin_bottom(5);
+            content.pack_start(&separator, false, false, 0);
+        };
+
+        add_item("New Document", "new");
+        add_item("Open…", "open");
+        add_item("Save", "save");
+        add_item("Save As…", "save-as");
+        add_separator();
+        add_item("Reload from Disk", "reload");
+        add_item("Export as HTML…", "export");
+        add_separator();
+        add_item("Fullscreen", "fullscreen");
+        add_item("Keyboard Shortcuts", "shortcuts");
+        add_separator();
+        add_item("About Markdown Viewer", "about");
+        content.show_all();
+
+        win.borrow().menu_button.set_popover(Some(&popover));
+    }
+
+    fn action_new(win: &SharedWindow) {
+        Window::new_document(win);
+    }
+    fn action_open(win: &SharedWindow) {
+        Window::ask_open(win);
+    }
+    fn action_save(win: &SharedWindow) {
+        Window::request_save(win, false, None);
+    }
+    fn action_save_as(win: &SharedWindow) {
+        Window::request_save(win, true, None);
+    }
+    fn action_reload(win: &SharedWindow) {
+        Window::reload_from_disk(win, true);
+    }
+    fn action_export(win: &SharedWindow) {
+        if win.borrow().has_doc {
+            Window::js_call(win, "sendExport", None);
+        }
+    }
+    fn action_fullscreen(win: &SharedWindow) {
+        let window = win.borrow().window.clone();
+        let fullscreen = window
+            .window()
+            .map(|gdk_window| gdk_window.state().contains(gdk::WindowState::FULLSCREEN))
+            .unwrap_or(false);
+        if fullscreen {
+            window.unfullscreen();
+        } else {
+            window.fullscreen();
+        }
+    }
+    fn action_shortcuts(win: &SharedWindow) {
+        Window::js_call(win, "showShortcuts", None);
+    }
+    fn action_about(win: &SharedWindow) {
+        let (window, assets) = {
+            let state = win.borrow();
+            (state.window.clone(), state.assets.clone())
+        };
+        let dialog = gtk::AboutDialog::new();
+        dialog.set_transient_for(Some(&window));
+        dialog.set_modal(true);
+        dialog.set_program_name(APP_NAME);
+        dialog.set_version(Some(VERSION));
+        dialog.set_comments(Some(
+            "A fast, native Markdown and CSV reader and editor with live \
+             Mermaid diagrams, LaTeX math, CSV tables and a split preview.",
+        ));
+        dialog.set_license_type(gtk::License::MitX11);
+        dialog.set_authors(&["Markdown Viewer contributors"]);
+        match gdk_pixbuf::Pixbuf::from_file_at_scale(assets.join("icon.svg"), 96, 96, true) {
+            Ok(logo) => dialog.set_logo(Some(&logo)),
+            Err(_) => dialog.set_logo_icon_name(Some("accessories-text-editor")),
+        }
+        dialog.set_destroy_with_parent(true);
+        dialog.run();
+        dialog.close();
+        Window::focus_web(win);
+    }
+    fn action_close(win: &SharedWindow) {
+        win.borrow().window.close();
+    }
+
+    fn toggle_maximize(win: &SharedWindow) {
+        let window = win.borrow().window.clone();
+        if window.is_maximized() {
+            window.unmaximize();
+        } else {
+            window.maximize();
+        }
+    }
+
+    fn update_max_button(win: &SharedWindow, state: gdk::WindowState) {
+        let maximized = state.contains(gdk::WindowState::MAXIMIZED);
+        let (icon, label) = if maximized {
+            ("window-restore-symbolic", "Restore")
+        } else {
+            ("window-maximize-symbolic", "Maximize")
+        };
+        let button = win.borrow().max_button.clone();
+        let image = gtk::Image::from_icon_name(Some(icon), gtk::IconSize::Button);
+        button.set_image(Some(&image));
+        button.set_tooltip_text(Some(label));
+    }
+
+    // ------------------------------------------------------------------
+    // Chrome and themes
+    // ------------------------------------------------------------------
+    fn update_title(win: &SharedWindow) {
+        let (has_doc, path, dirty) = {
+            let state = win.borrow();
+            (state.has_doc, state.path.clone(), state.dirty)
+        };
+        if has_doc {
+            let name = path
+                .as_deref()
+                .and_then(Path::file_name)
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Untitled".to_string());
+            let mark = if dirty { "• " } else { "" };
+            win.borrow()
+                .window
+                .set_title(&format!("{mark}{name} — {APP_NAME}"));
+        } else {
+            win.borrow().window.set_title(APP_NAME);
+        }
+    }
+
+    fn update_chrome_state(win: &SharedWindow) {
+        let state = win.borrow();
+        let enabled = state.has_doc;
+        for name in ["save", "save-as", "export"] {
+            if let Some(action) = state.actions.get(name) {
+                action.set_enabled(enabled);
+            }
+        }
+        if let Some(action) = state.actions.get("reload") {
+            action.set_enabled(enabled && state.path.is_some());
+        }
+        state.save_button.set_sensitive(enabled);
+        for button in state.mode_buttons.values() {
+            button.set_sensitive(enabled);
+        }
+    }
+
+    fn sync_mode_buttons(win: &SharedWindow, mode: &str) {
+        let mode = match mode {
+            "edit" | "split" | "preview" => mode,
+            _ => "split",
+        };
+        let buttons = {
+            let mut state = win.borrow_mut();
+            state.syncing_modes = true;
+            state.mode_buttons.clone()
+        };
+        for (name, button) in buttons {
+            button.set_active(name == mode);
+        }
+        win.borrow_mut().syncing_modes = false;
+    }
+
+    fn sync_theme_button(win: &SharedWindow, theme: &str) {
+        let (icon, tooltip) = if theme == "dark" {
+            (
+                "weather-clear-symbolic",
+                "Switch to light theme (Ctrl+Shift+D)",
+            )
+        } else {
+            (
+                "weather-clear-night-symbolic",
+                "Switch to dark theme (Ctrl+Shift+D)",
+            )
+        };
+        let button = win.borrow().theme_button.clone();
+        let image = gtk::Image::from_icon_name(Some(icon), gtk::IconSize::Button);
+        button.set_image(Some(&image));
+        button.set_tooltip_text(Some(tooltip));
+    }
+
+    fn apply_chrome_theme(win: &SharedWindow) {
+        let (provider, theme) = {
+            let state = win.borrow();
+            (state.css_provider.clone(), state.current_theme.clone())
+        };
+        if let Err(error) = provider.load_from_data(theme::chrome_css(&theme).as_bytes()) {
+            eprintln!("mdview: could not apply chrome style: {error}");
+        }
+    }
+
+    fn apply_theme_to_window(win: &SharedWindow, theme: &str) {
+        let dark = theme == "dark";
+        if let Some(settings) = gtk::Settings::default() {
+            settings.set_gtk_application_prefer_dark_theme(dark);
+        }
+        if let Ok(rgba) = gdk::RGBA::parse(background_color(theme)) {
+            win.borrow().webview.set_background_color(&rgba);
+        }
+        win.borrow_mut().current_theme = if dark { "dark" } else { "light" }.to_string();
+        Window::apply_chrome_theme(win);
+    }
+
+    fn focus_web(win: &SharedWindow) {
+        let webview = win.borrow().webview.clone();
+        webview.grab_focus();
+    }
+
+    fn update_ui_state(
+        win: &SharedWindow,
+        mode: Option<&str>,
+        theme: Option<&str>,
+        has_doc: Option<bool>,
+    ) {
+        if let Some(mode) = mode {
+            Window::sync_mode_buttons(win, mode);
+        }
+        if let Some(theme) = theme {
+            if theme == "light" || theme == "dark" {
+                Window::sync_theme_button(win, theme);
+                Window::apply_theme_to_window(win, theme);
+            }
+        }
+        if let Some(has_doc) = has_doc {
+            if win.borrow().has_doc != has_doc {
+                win.borrow_mut().has_doc = has_doc;
+                Window::update_chrome_state(win);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // WebView signals
+    // ------------------------------------------------------------------
+    fn connect_webview(win: &SharedWindow) {
+        let (webview, index_uri) = {
+            let state = win.borrow();
+            (state.webview.clone(), state.index_uri.clone())
+        };
+
+        if let Some(manager) = webview.user_content_manager() {
+            manager.register_script_message_handler("bridge");
+            let weak = Rc::downgrade(win);
+            manager.connect_script_message_received(Some("bridge"), move |_, result| {
+                if let Some(win) = weak.upgrade() {
+                    Window::on_bridge_message(&win, result);
+                }
+            });
+        }
+
+        {
+            let weak = Rc::downgrade(win);
+            let index_uri = index_uri.clone();
+            webview.connect_load_changed(move |view, event| {
+                if event != LoadEvent::Finished {
+                    return;
+                }
+                let Some(win) = weak.upgrade() else {
+                    return;
+                };
+                let uri = view
+                    .uri()
+                    .map(|value| value.to_string())
+                    .unwrap_or_default();
+                if uri != index_uri {
+                    return;
+                }
+                {
+                    let mut state = win.borrow_mut();
+                    state.initialized = true;
+                    state.web_ready = true;
+                }
+                Window::focus_web(&win);
+                Window::send_init(&win);
+                let pending = win.borrow_mut().pending_path.take();
+                if let Some(path) = pending {
+                    Window::open_path(&win, path, false);
+                }
+            });
+        }
+
+        {
+            let weak = Rc::downgrade(win);
+            webview.connect_load_failed(move |_, _, failing_uri, error| {
+                if failing_uri.starts_with("file://") {
+                    if let Some(win) = weak.upgrade() {
+                        Window::show_error(
+                            &win,
+                            "The interface could not be loaded",
+                            &format!("{failing_uri}\n\n{}", error.message()),
+                        );
+                    }
+                }
+                true
+            });
+        }
+
+        {
+            let weak = Rc::downgrade(win);
+            let index_uri = index_uri.clone();
+            webview.connect_decide_policy(move |_, decision, decision_type| {
+                if decision_type != PolicyDecisionType::NavigationAction {
+                    return false;
+                }
+                let Some(win) = weak.upgrade() else {
+                    return false;
+                };
+                let Some(navigation) = decision.clone().downcast::<NavigationPolicyDecision>().ok()
+                else {
+                    return false;
+                };
+                let uri = navigation
+                    .navigation_action()
+                    .and_then(|action| action.request())
+                    .and_then(|request| request.uri())
+                    .map(|uri| uri.to_string())
+                    .unwrap_or_default();
+                let base = uri.split('#').next().unwrap_or("").to_string();
+
+                if uri == index_uri {
+                    if win.borrow().initialized {
+                        decision.ignore();
+                        return true;
+                    }
+                    return false;
+                }
+                if uri.starts_with(&format!("{index_uri}#")) {
+                    return false;
+                }
+
+                decision.ignore();
+                if base.starts_with("file://") {
+                    if let Some(path) = files::uri_to_path(&base) {
+                        if files::is_supported(&path) {
+                            Window::open_path(&win, path, true);
+                        } else {
+                            Window::open_external(&win, &uri);
+                        }
+                    }
+                } else if is_external_scheme(&base) {
+                    Window::open_external(&win, &uri);
+                }
+                true
+            });
+        }
+
+        {
+            let weak = Rc::downgrade(win);
+            webview.connect_create(move |_, action| {
+                let win = weak.upgrade()?;
+                let uri = action
+                    .request()
+                    .and_then(|request| request.uri())
+                    .map(|uri| uri.to_string())
+                    .unwrap_or_default();
+                if uri.starts_with("file://") {
+                    if let Some(path) = files::uri_to_path(&uri) {
+                        if files::is_supported(&path) {
+                            Window::open_path(&win, path, true);
+                        } else {
+                            Window::open_external(&win, &uri);
+                        }
+                    }
+                } else if is_external_scheme(&uri) {
+                    Window::open_external(&win, &uri);
+                }
+                None
+            });
+        }
+
+        webview.connect_context_menu(|_, menu, _, _| {
+            for item in menu.items() {
+                let blocked = matches!(
+                    item.stock_action(),
+                    ContextMenuAction::Reload
+                        | ContextMenuAction::Stop
+                        | ContextMenuAction::GoBack
+                        | ContextMenuAction::GoForward
+                        | ContextMenuAction::OpenLinkInNewWindow
+                        | ContextMenuAction::OpenFrameInNewWindow
+                        | ContextMenuAction::OpenImageInNewWindow
+                );
+                if blocked {
+                    menu.remove(&item);
+                }
+            }
+            false
+        });
+
+        webview.drag_dest_add_uri_targets();
+        {
+            let weak = Rc::downgrade(win);
+            webview.connect_drag_data_received(move |widget, context, _, _, data, _, time| {
+                let mut paths = Vec::new();
+                for uri in data.uris() {
+                    if let Some(path) = files::uri_to_path(&uri) {
+                        if path.is_file() && files::is_supported(&path) {
+                            paths.push(path);
+                        }
+                    }
+                }
+                if paths.is_empty() {
+                    return;
+                }
+                context.drag_finish(true, false, time);
+                let Some(win) = weak.upgrade() else {
+                    return;
+                };
+                win.borrow_mut().pending_drop = paths.into_iter().next();
+                let weak = Rc::downgrade(&win);
+                glib::idle_add_local_once(move || {
+                    if let Some(win) = weak.upgrade() {
+                        let path = win.borrow_mut().pending_drop.take();
+                        if let Some(path) = path {
+                            Window::open_path(&win, path, true);
+                        }
+                    }
+                });
+                glib::signal::signal_stop_emission_by_name(widget, "drag-data-received");
+            });
+        }
+
+        webview.load_uri(&index_uri);
+    }
+
+    fn send_init(win: &SharedWindow) {
+        let (system_theme, recents) = {
+            let state = win.borrow();
+            (state.system_theme.clone(), Window::recent_files())
+        };
+        Window::js_call(
+            win,
+            "init",
+            Some(json!({
+                "systemTheme": system_theme,
+                "cwdHref": files::cwd_uri(),
+                "recents": recents,
+                "version": VERSION,
+            })),
+        );
+    }
+
+    fn recent_files() -> Vec<Value> {
+        let Some(manager) = gtk::RecentManager::default() else {
+            return Vec::new();
+        };
+        let mut items = manager.items();
+        items.sort_by_key(|item| std::cmp::Reverse(item.modified()));
+
+        let mut entries = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for item in items {
+            let Some(uri) = item.uri() else {
+                continue;
+            };
+            let Some(path) = files::uri_to_path(&uri) else {
+                continue;
+            };
+            if !seen.insert(path.clone()) || !path.is_file() || !files::is_supported(&path) {
+                continue;
+            }
+            entries.push(json!({
+                "path": path.to_string_lossy(),
+                "name": path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+                "dir": path.parent().map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default(),
+            }));
+            if entries.len() >= 8 {
+                break;
+            }
+        }
+        entries
+    }
+
+    fn add_recent(path: &Path) {
+        if let Some(manager) = gtk::RecentManager::default() {
+            manager.add_item(&files::file_uri(path));
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Document lifecycle
+    // ------------------------------------------------------------------
+    fn document_payload(win: &SharedWindow, text: &str, preserve: bool) -> Value {
+        let state = win.borrow();
+        let path = state.path.clone();
+        let (name, base) = match &path {
+            Some(path) => (
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Untitled".to_string()),
+                files::dir_uri(path),
+            ),
+            None => ("Untitled".to_string(), files::cwd_uri()),
+        };
+        json!({
+            "path": path.as_ref().map(|path| path.to_string_lossy().into_owned()),
+            "name": name,
+            "baseHref": base,
+            "content": text,
+            "preserve": preserve,
+            "kind": files::document_kind(path.as_deref()),
+        })
+    }
+
+    fn send_document(win: &SharedWindow, text: &str, preserve: bool) {
+        let payload = Window::document_payload(win, text, preserve);
+        Window::js_call(win, "loadDocument", Some(payload));
+    }
+
+    pub fn open_path(win: &SharedWindow, path: PathBuf, confirm: bool) {
+        let path = files::normalize_path(&path.to_string_lossy());
+        if !path.is_file() {
+            Window::toast(win, &format!("File not found: {}", path.display()), "error");
+            return;
+        }
+        let (ready, busy) = {
+            let state = win.borrow();
+            (state.web_ready, Window::busy_state(&state))
+        };
+        if !ready {
+            win.borrow_mut().pending_path = Some(path);
+            return;
+        }
+        if busy {
+            return;
+        }
+        if confirm && win.borrow().dirty {
+            let weak = Rc::downgrade(win);
+            Window::confirm_replace(
+                win,
+                "opening another file",
+                Box::new(move || {
+                    if let Some(win) = weak.upgrade() {
+                        Window::load_path(&win, &path);
+                    }
+                }),
+            );
+            return;
+        }
+        Window::load_path(win, &path);
+    }
+
+    fn read_normalized(path: &Path) -> std::io::Result<(String, String, bool)> {
+        let (raw, replaced) = files::read_text(path)?;
+        let (text, eol) = files::normalize_newlines(&raw);
+        Ok((text, eol, replaced))
+    }
+
+    fn load_path(win: &SharedWindow, path: &Path) {
+        let (text, eol, replaced) = match Window::read_normalized(path) {
+            Ok(value) => value,
+            Err(error) => {
+                Window::toast(win, &format!("Could not open file: {}", error), "error");
+                return;
+            }
+        };
+
+        {
+            let mut state = win.borrow_mut();
+            state.path = Some(path.to_path_buf());
+            state.eol = eol;
+            state.saved_text = text.clone();
+            state.dirty = false;
+            state.has_doc = true;
+            state.pending_path = None;
+            state.missing_notified = false;
+            state.external_seen = None;
+        }
+        Window::update_title(win);
+        Window::update_chrome_state(win);
+        Window::watch(win, Some(path));
+        Window::send_document(win, &text, false);
+        Window::add_recent(path);
+        if replaced {
+            Window::toast(
+                win,
+                "This file is not valid UTF-8; replacement characters were used",
+                "error",
+            );
+        }
+    }
+
+    fn new_document(win: &SharedWindow) {
+        let (ready, busy) = {
+            let state = win.borrow();
+            (state.web_ready, Window::busy_state(&state))
+        };
+        if !ready || busy {
+            return;
+        }
+
+        let weak = Rc::downgrade(win);
+        let proceed = Box::new(move || {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            {
+                let mut state = win.borrow_mut();
+                state.path = None;
+                state.saved_text.clear();
+                state.eol = "\n".to_string();
+                state.dirty = false;
+                state.has_doc = true;
+                state.missing_notified = false;
+                state.external_seen = None;
+            }
+            Window::unwatch(&win);
+            Window::update_title(&win);
+            Window::update_chrome_state(&win);
+            Window::send_document(&win, "", false);
+        });
+
+        if win.borrow().dirty {
+            Window::confirm_replace(win, "starting a new document", proceed);
+        } else {
+            proceed();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Saving
+    // ------------------------------------------------------------------
+    fn request_save(win: &SharedWindow, save_as: bool, then: SaveThen) {
+        let (ready, has_doc, saving, dialog) = {
+            let state = win.borrow();
+            (
+                state.web_ready,
+                state.has_doc,
+                state.saving,
+                state.dialog.is_some(),
+            )
+        };
+        if !ready || !has_doc {
+            if let Some(then) = then {
+                then(false);
+            }
+            return;
+        }
+        if saving || dialog {
+            return;
+        }
+        win.borrow_mut().saving = true;
+
+        let weak = Rc::downgrade(win);
+        Window::eval_js(win, "window.mdtool.getContent(true)", move |raw| {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            let Some(raw) = raw else {
+                Window::finish_save(&win, false, then);
+                Window::toast(&win, "Could not read the editor content", "error");
+                return;
+            };
+            let parsed = serde_json::from_str::<Value>(&raw).ok().and_then(|value| {
+                let text = value.get("text")?.as_str()?.to_string();
+                let rev = value.get("rev").and_then(Value::as_i64).unwrap_or(0);
+                Some((text, rev))
+            });
+            let Some((text, rev)) = parsed else {
+                Window::finish_save(&win, false, then);
+                Window::toast(&win, "Could not read the editor content", "error");
+                return;
+            };
+
+            let path = win.borrow().path.clone();
+            if save_as || path.is_none() {
+                Window::ask_save_path(&win, text, rev, then);
+            } else if let Some(path) = path {
+                Window::write_and_finish(&win, &path, &text, rev, then);
+            }
+        });
+    }
+
+    fn ask_save_path(win: &SharedWindow, text: String, rev: i64, then: SaveThen) {
+        let (window, current) = {
+            let state = win.borrow();
+            (state.window.clone(), state.path.clone())
+        };
+        let chooser = gtk::FileChooserNative::new(
+            Some("Save Markdown File"),
+            Some(&window),
+            gtk::FileChooserAction::Save,
+            Some("Save"),
+            Some("Cancel"),
+        );
+        chooser.set_modal(true);
+        chooser.set_do_overwrite_confirmation(true);
+        install_filters(&chooser);
+        match &current {
+            Some(path) => {
+                if let Some(parent) = path.parent() {
+                    chooser.set_current_folder(parent);
+                }
+                if let Some(name) = path.file_name() {
+                    chooser.set_current_name(&name.to_string_lossy());
+                }
+            }
+            None => {
+                if let Ok(cwd) = std::env::current_dir() {
+                    chooser.set_current_folder(cwd);
+                }
+                chooser.set_current_name("Untitled.md");
+            }
+        }
+        win.borrow_mut().dialog = Some(chooser.clone().upcast());
+
+        let then = std::cell::RefCell::new(then);
+        let weak = Rc::downgrade(win);
+        chooser.connect_response(move |dialog, response| {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            win.borrow_mut().dialog = None;
+            let path = if response == gtk::ResponseType::Accept {
+                dialog.filename()
+            } else {
+                None
+            };
+            dialog.destroy();
+            Window::focus_web(&win);
+            let Some(mut path) = path else {
+                Window::finish_save(&win, false, then.take());
+                return;
+            };
+            if path.extension().is_none() {
+                let extension = win
+                    .borrow()
+                    .path
+                    .as_ref()
+                    .and_then(|current| current.extension().map(|ext| ext.to_os_string()))
+                    .unwrap_or_else(|| OsString::from("md"));
+                path.set_extension(extension);
+            }
+            Window::write_and_finish(&win, &path, &text, rev, then.take());
+        });
+        chooser.show();
+    }
+
+    fn write_and_finish(win: &SharedWindow, path: &Path, text: &str, rev: i64, then: SaveThen) {
+        let eol = win.borrow().eol.clone();
+        let disk_text = if eol == "\n" {
+            text.to_string()
+        } else {
+            text.replace('\n', &eol)
+        };
+        if let Err(error) = files::write_text(path, &disk_text) {
+            Window::finish_save(win, false, then);
+            Window::show_error(win, "Could not save the file", &error.to_string());
+            return;
+        }
+
+        {
+            let mut state = win.borrow_mut();
+            state.path = Some(path.to_path_buf());
+            state.saved_text = text.to_string();
+            state.dirty = false;
+            state.has_doc = true;
+            state.missing_notified = false;
+            state.external_seen = None;
+        }
+        Window::update_title(win);
+        Window::update_chrome_state(win);
+        Window::watch(win, Some(path));
+        Window::add_recent(path);
+
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Window::js_call(
+            win,
+            "markSaved",
+            Some(json!({
+                "rev": rev,
+                "path": path.to_string_lossy(),
+                "name": name,
+                "baseHref": files::dir_uri(path),
+                "kind": files::document_kind(Some(path)),
+            })),
+        );
+        Window::toast(win, &format!("Saved {name}"), "success");
+        Window::finish_save(win, true, then);
+    }
+
+    fn finish_save(win: &SharedWindow, ok: bool, then: SaveThen) {
+        win.borrow_mut().saving = false;
+        if let Some(then) = then {
+            then(ok);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Reload and external changes
+    // ------------------------------------------------------------------
+    fn reload_from_disk(win: &SharedWindow, confirm: bool) {
+        let Some(path) = win.borrow().path.clone() else {
+            return;
+        };
+        let (busy, ready) = {
+            let state = win.borrow();
+            (Window::busy_state(&state), state.web_ready)
+        };
+        if busy || !ready {
+            return;
+        }
+
+        let weak = Rc::downgrade(win);
+        let do_reload = Box::new(move || {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            let (text, eol, replaced) = match Window::read_normalized(&path) {
+                Ok(value) => value,
+                Err(error) => {
+                    Window::toast(&win, &format!("Could not reload file: {}", error), "error");
+                    return;
+                }
+            };
+            {
+                let mut state = win.borrow_mut();
+                state.eol = eol;
+                state.saved_text = text.clone();
+                state.dirty = false;
+                state.has_doc = true;
+                state.missing_notified = false;
+                state.external_seen = None;
+            }
+            Window::update_title(&win);
+            Window::update_chrome_state(&win);
+            Window::send_document(&win, &text, true);
+            Window::watch(&win, Some(&path));
+            Window::toast(&win, "Reloaded from disk", "");
+            if replaced {
+                Window::toast(
+                    &win,
+                    "The file is not valid UTF-8; replacement characters were used",
+                    "error",
+                );
+            }
+        });
+
+        if confirm && win.borrow().dirty {
+            Window::confirm_replace(win, "reloading from disk", do_reload);
+        } else {
+            do_reload();
+        }
+    }
+
+    fn watch(win: &SharedWindow, path: Option<&Path>) {
+        Window::unwatch(win);
+        let Some(path) = path else {
+            return;
+        };
+        let file = gio::File::for_path(path);
+        let Ok(monitor) = file.monitor_file(
+            gio::FileMonitorFlags::WATCH_MOVES,
+            None::<&gio::Cancellable>,
+        ) else {
+            return;
+        };
+        let weak = Rc::downgrade(win);
+        monitor.connect_changed(move |_, _, _, _| {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            if let Some(source) = win.borrow_mut().monitor_source.take() {
+                source.remove();
+            }
+            let weak = Rc::downgrade(&win);
+            let source = glib::timeout_add_local(Duration::from_millis(350), move || {
+                if let Some(win) = weak.upgrade() {
+                    win.borrow_mut().monitor_source = None;
+                    Window::check_disk(&win);
+                }
+                glib::ControlFlow::Break
+            });
+            win.borrow_mut().monitor_source = Some(source);
+        });
+        win.borrow_mut().monitor = Some(monitor);
+    }
+
+    fn unwatch(win: &SharedWindow) {
+        let (source, monitor) = {
+            let mut state = win.borrow_mut();
+            (state.monitor_source.take(), state.monitor.take())
+        };
+        if let Some(source) = source {
+            source.remove();
+        }
+        if let Some(monitor) = monitor {
+            monitor.cancel();
+        }
+    }
+
+    fn check_disk(win: &SharedWindow) {
+        let (path, busy) = {
+            let state = win.borrow();
+            (state.path.clone(), state.saving || !state.has_doc)
+        };
+        let Some(path) = path else {
+            return;
+        };
+        if busy {
+            return;
+        }
+
+        if !path.exists() {
+            let notify = {
+                let mut state = win.borrow_mut();
+                if state.missing_notified {
+                    false
+                } else {
+                    state.missing_notified = true;
+                    true
+                }
+            };
+            if notify {
+                Window::toast(win, "The file was removed from disk", "error");
+            }
+            return;
+        }
+        win.borrow_mut().missing_notified = false;
+
+        let (text, eol) = match Window::read_normalized(&path) {
+            Ok((text, eol, _)) => (text, eol),
+            Err(_) => return,
+        };
+        let (dirty, saved) = {
+            let state = win.borrow();
+            (state.dirty, state.saved_text.clone())
+        };
+        win.borrow_mut().eol = eol;
+
+        if text == saved {
+            win.borrow_mut().external_seen = None;
+            return;
+        }
+
+        if dirty {
+            let changed = win.borrow().external_seen.as_deref() != Some(text.as_str());
+            if changed {
+                win.borrow_mut().external_seen = Some(text);
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                Window::js_call(win, "externalChange", Some(json!({"name": name})));
+            }
+            Window::watch(win, Some(&path));
+        } else {
+            {
+                let mut state = win.borrow_mut();
+                state.external_seen = None;
+                state.saved_text = text.clone();
+            }
+            Window::send_document(win, &text, true);
+            Window::toast(win, "Reloaded changes from disk", "");
+            Window::watch(win, Some(&path));
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Dialogs and closing
+    // ------------------------------------------------------------------
+    fn busy_state(state: &Window) -> bool {
+        state.saving || state.dialog.is_some() || state.prompting || state.closing
+    }
+
+    fn ask_open(win: &SharedWindow) {
+        let (ready, busy, window, current) = {
+            let state = win.borrow();
+            (
+                state.web_ready,
+                Window::busy_state(&state),
+                state.window.clone(),
+                state.path.clone(),
+            )
+        };
+        if !ready || busy {
+            return;
+        }
+        let chooser = gtk::FileChooserNative::new(
+            Some("Open File"),
+            Some(&window),
+            gtk::FileChooserAction::Open,
+            Some("Open"),
+            Some("Cancel"),
+        );
+        chooser.set_modal(true);
+        install_filters(&chooser);
+        if let Some(path) = &current {
+            if let Some(parent) = path.parent() {
+                chooser.set_current_folder(parent);
+            }
+        }
+        win.borrow_mut().dialog = Some(chooser.clone().upcast());
+
+        let weak = Rc::downgrade(win);
+        chooser.connect_response(move |dialog, response| {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            win.borrow_mut().dialog = None;
+            let path = if response == gtk::ResponseType::Accept {
+                dialog.filename()
+            } else {
+                None
+            };
+            dialog.destroy();
+            Window::focus_web(&win);
+            if let Some(path) = path {
+                Window::open_path(&win, path, true);
+            }
+        });
+        chooser.show();
+    }
+
+    fn confirm_replace(win: &SharedWindow, description: &str, on_proceed: Box<dyn FnOnce()>) {
+        if win.borrow().prompting {
+            return;
+        }
+        let (window, name) = {
+            let state = win.borrow();
+            (
+                state.window.clone(),
+                state
+                    .path
+                    .as_ref()
+                    .and_then(|path| path.file_name())
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Untitled".to_string()),
+            )
+        };
+        win.borrow_mut().prompting = true;
+
+        let dialog = gtk::MessageDialog::new(
+            Some(&window),
+            gtk::DialogFlags::empty(),
+            gtk::MessageType::Question,
+            gtk::ButtonsType::None,
+            &format!("Save changes to “{name}”?"),
+        );
+        dialog.set_modal(true);
+        dialog.set_secondary_text(Some(&format!(
+            "Your changes will be lost if you don’t save them before {description}."
+        )));
+        dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+        dialog.add_button("Discard Changes", gtk::ResponseType::Reject);
+        dialog.add_button("Save", gtk::ResponseType::Accept);
+        dialog.set_default_response(gtk::ResponseType::Accept);
+
+        let on_proceed = std::cell::RefCell::new(Some(on_proceed));
+        let weak = Rc::downgrade(win);
+        dialog.connect_response(move |dialog, response| {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            win.borrow_mut().prompting = false;
+            dialog.close();
+            Window::focus_web(&win);
+            if response == gtk::ResponseType::Reject {
+                if let Some(proceed) = on_proceed.take() {
+                    proceed();
+                }
+            } else if response == gtk::ResponseType::Accept {
+                let proceed = on_proceed.take();
+                Window::request_save(
+                    &win,
+                    false,
+                    Some(Box::new(move |ok| {
+                        if ok {
+                            if let Some(proceed) = proceed {
+                                proceed();
+                            }
+                        }
+                    })),
+                );
+            }
+        });
+        dialog.show();
+    }
+
+    fn on_delete(win: &SharedWindow) -> glib::Propagation {
+        let (force, closing, busy, dirty) = {
+            let state = win.borrow();
+            (
+                state.force_close,
+                state.closing,
+                Window::busy_state(&state),
+                state.dirty,
+            )
+        };
+        if force {
+            return glib::Propagation::Proceed;
+        }
+        if closing || busy {
+            return glib::Propagation::Stop;
+        }
+        if !dirty {
+            return glib::Propagation::Proceed;
+        }
+
+        let (window, name) = {
+            let state = win.borrow();
+            (
+                state.window.clone(),
+                state
+                    .path
+                    .as_ref()
+                    .and_then(|path| path.file_name())
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Untitled".to_string()),
+            )
+        };
+        win.borrow_mut().closing = true;
+
+        let dialog = gtk::MessageDialog::new(
+            Some(&window),
+            gtk::DialogFlags::empty(),
+            gtk::MessageType::Question,
+            gtk::ButtonsType::None,
+            &format!("Save changes to “{name}” before closing?"),
+        );
+        dialog.set_modal(true);
+        dialog.set_secondary_text(Some("Your changes will be lost if you don’t save them."));
+        dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+        dialog.add_button("Discard Changes", gtk::ResponseType::Reject);
+        dialog.add_button("Save", gtk::ResponseType::Accept);
+        dialog.set_default_response(gtk::ResponseType::Accept);
+
+        let weak = Rc::downgrade(win);
+        dialog.connect_response(move |dialog, response| {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            dialog.close();
+            Window::focus_web(&win);
+            if response == gtk::ResponseType::Reject {
+                win.borrow_mut().force_close = true;
+                win.borrow().window.close();
+            } else if response == gtk::ResponseType::Accept {
+                let weak = Rc::downgrade(&win);
+                Window::request_save(
+                    &win,
+                    false,
+                    Some(Box::new(move |ok| {
+                        if let Some(win) = weak.upgrade() {
+                            if ok {
+                                win.borrow_mut().force_close = true;
+                                win.borrow().window.close();
+                            } else {
+                                win.borrow_mut().closing = false;
+                                Window::focus_web(&win);
+                            }
+                        }
+                    })),
+                );
+            } else {
+                win.borrow_mut().closing = false;
+            }
+        });
+        dialog.show();
+        glib::Propagation::Stop
+    }
+
+    fn show_error(win: &SharedWindow, title: &str, detail: &str) {
+        let window = win.borrow().window.clone();
+        let dialog = gtk::MessageDialog::new(
+            Some(&window),
+            gtk::DialogFlags::empty(),
+            gtk::MessageType::Error,
+            gtk::ButtonsType::Close,
+            title,
+        );
+        dialog.set_modal(true);
+        dialog.set_secondary_text(Some(detail));
+        dialog.run();
+        dialog.close();
+        Window::focus_web(win);
+    }
+
+    // ------------------------------------------------------------------
+    // Export
+    // ------------------------------------------------------------------
+    fn handle_export_data(win: &SharedWindow, payload: &Value) {
+        let (has_doc, busy, assets) = {
+            let state = win.borrow();
+            (
+                state.has_doc,
+                Window::busy_state(&state),
+                state.assets.clone(),
+            )
+        };
+        if !has_doc || busy {
+            return;
+        }
+
+        let html = payload.get("html").and_then(Value::as_str).unwrap_or("");
+        let title = payload
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("Untitled");
+        let has_math = payload
+            .get("hasMath")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let has_code = payload
+            .get("hasCode")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let theme = payload
+            .get("theme")
+            .and_then(Value::as_str)
+            .unwrap_or("light");
+        let source_path = payload
+            .get("sourcePath")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let document = build_export(html, title, has_math, has_code, theme, source_path, &assets);
+
+        let (window, current) = {
+            let state = win.borrow();
+            (state.window.clone(), state.path.clone())
+        };
+        let chooser = gtk::FileChooserNative::new(
+            Some("Export as HTML"),
+            Some(&window),
+            gtk::FileChooserAction::Save,
+            Some("Export"),
+            Some("Cancel"),
+        );
+        chooser.set_modal(true);
+        chooser.set_do_overwrite_confirmation(true);
+        let html_filter = gtk::FileFilter::new();
+        html_filter.set_name(Some("HTML files"));
+        html_filter.add_pattern("*.html");
+        html_filter.add_pattern("*.htm");
+        chooser.add_filter(html_filter);
+        let all_filter = gtk::FileFilter::new();
+        all_filter.set_name(Some("All files"));
+        all_filter.add_pattern("*");
+        chooser.add_filter(all_filter);
+
+        match &current {
+            Some(path) => {
+                if let Some(parent) = path.parent() {
+                    chooser.set_current_folder(parent);
+                }
+                let stem = path
+                    .file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Untitled".to_string());
+                chooser.set_current_name(&format!("{stem}.html"));
+            }
+            None => {
+                if let Ok(cwd) = std::env::current_dir() {
+                    chooser.set_current_folder(cwd);
+                }
+                chooser.set_current_name("Untitled.html");
+            }
+        }
+        win.borrow_mut().dialog = Some(chooser.clone().upcast());
+
+        let weak = Rc::downgrade(win);
+        chooser.connect_response(move |dialog, response| {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            win.borrow_mut().dialog = None;
+            let path = if response == gtk::ResponseType::Accept {
+                dialog.filename()
+            } else {
+                None
+            };
+            dialog.destroy();
+            Window::focus_web(&win);
+            let Some(mut path) = path else {
+                return;
+            };
+            if path.extension().is_none() {
+                path.set_extension("html");
+            }
+            if let Err(error) = files::write_text(&path, &document) {
+                Window::show_error(&win, "Could not export the file", &error.to_string());
+                return;
+            }
+            Window::toast(
+                &win,
+                &format!(
+                    "Exported {}",
+                    path.file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                ),
+                "success",
+            );
+        });
+        chooser.show();
+    }
+
+    // ------------------------------------------------------------------
+    // Links and platform integration
+    // ------------------------------------------------------------------
+    fn open_external(win: &SharedWindow, uri: &str) {
+        if !is_external_scheme(uri) && !uri.starts_with("file:") {
+            return;
+        }
+        if let Err(error) =
+            gio::AppInfo::launch_default_for_uri(uri, None::<&gio::AppLaunchContext>)
+        {
+            Window::toast(win, &format!("Could not open link: {error}"), "error");
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Bridge
+    // ------------------------------------------------------------------
+    fn on_bridge_message(win: &SharedWindow, result: &webkit2gtk::JavascriptResult) {
+        let Some(value) = result.js_value() else {
+            return;
+        };
+        let Some(raw) = value.to_json(0) else {
+            return;
+        };
+        let Ok(payload) = serde_json::from_str::<Value>(&raw) else {
+            return;
+        };
+        let Some(kind) = payload.get("type").and_then(Value::as_str) else {
+            return;
+        };
+
+        match kind {
+            "changed" => {
+                let dirty = payload
+                    .get("dirty")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let changed = {
+                    let mut state = win.borrow_mut();
+                    if state.dirty != dirty {
+                        state.dirty = dirty;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    Window::update_title(win);
+                }
+            }
+            "ui-state" => {
+                let mode = payload.get("mode").and_then(Value::as_str);
+                let theme = payload.get("theme").and_then(Value::as_str);
+                let has_doc = payload.get("hasDoc").and_then(Value::as_bool);
+                Window::update_ui_state(win, mode, theme, has_doc);
+            }
+            "save-request" => Window::request_save(win, false, None),
+            "save-as-request" => Window::request_save(win, true, None),
+            "open-request" => Window::ask_open(win),
+            "new-request" => Window::new_document(win),
+            "reload-request" => Window::reload_from_disk(win, true),
+            "close-request" | "quit-request" => win.borrow().window.close(),
+            "open-path" => {
+                let value = payload
+                    .get("uri")
+                    .or_else(|| payload.get("path"))
+                    .and_then(Value::as_str);
+                if let Some(path) = value.and_then(files::uri_to_path) {
+                    Window::open_path(win, path, true);
+                }
+            }
+            "open-external" => {
+                if let Some(uri) = payload.get("uri").and_then(Value::as_str) {
+                    Window::open_external(win, uri);
+                }
+            }
+            "zoom" => {
+                if let Some(level) = payload.get("level").and_then(Value::as_f64) {
+                    let webview = win.borrow().webview.clone();
+                    webview.set_zoom_level(level.clamp(0.5, 3.0));
+                }
+            }
+            "export-data" => Window::handle_export_data(win, &payload),
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // JS helpers
+    // ------------------------------------------------------------------
+    fn js_call(win: &SharedWindow, function: &str, payload: Option<Value>) {
+        let script = match payload {
+            None => format!("window.mdtool.{function}();"),
+            Some(payload) => format!(
+                "window.mdtool.{function}({});",
+                serde_json::to_string(&payload).unwrap_or_else(|_| "null".to_string())
+            ),
+        };
+        Window::eval_js(win, &script, |_| {});
+    }
+
+    fn eval_js<F>(win: &SharedWindow, script: &str, callback: F)
+    where
+        F: FnOnce(Option<String>) + 'static,
+    {
+        let (webview, ready, debug) = {
+            let state = win.borrow();
+            (state.webview.clone(), state.web_ready, state.debug)
+        };
+        if !ready {
+            callback(None);
+            return;
+        }
+        let script = script.to_string();
+        webview.evaluate_javascript(
+            &script,
+            None,
+            None,
+            None::<&gio::Cancellable>,
+            move |result| match result {
+                Ok(value) if value.is_undefined() => callback(None),
+                Ok(value) => callback(Some(value.to_str().to_string())),
+                Err(error) => {
+                    if debug {
+                        eprintln!("mdview: JS evaluation failed: {error}");
+                    }
+                    callback(None);
+                }
+            },
+        );
+    }
+
+    pub fn toast(win: &SharedWindow, text: &str, kind: &str) {
+        if win.borrow().web_ready {
+            Window::js_call(win, "toast", Some(json!({"text": text, "kind": kind})));
+        } else {
+            eprintln!("mdview: {text}");
+        }
+    }
+}
+
+fn is_external_scheme(uri: &str) -> bool {
+    let scheme = uri.split(':').next().unwrap_or("").to_lowercase();
+    scheme == "http" || scheme == "https" || scheme == "mailto"
+}
+
+fn background_color(theme: &str) -> &'static str {
+    if theme == "dark" {
+        "#0e1116"
+    } else {
+        "#ffffff"
+    }
+}
+
+fn detect_system_theme() -> String {
+    let Some(settings) = gtk::Settings::default() else {
+        return "light".to_string();
+    };
+    if settings.is_gtk_application_prefer_dark_theme() {
+        return "dark".to_string();
+    }
+    if settings
+        .gtk_theme_name()
+        .map(|name| name.to_lowercase().contains("dark"))
+        .unwrap_or(false)
+    {
+        return "dark".to_string();
+    }
+    "light".to_string()
+}
+
+fn header_button(icon: &str, tooltip: &str) -> gtk::Button {
+    let button = gtk::Button::new();
+    let image = gtk::Image::from_icon_name(Some(icon), gtk::IconSize::Button);
+    button.set_image(Some(&image));
+    button.set_tooltip_text(Some(tooltip));
+    button.set_focus_on_click(false);
+    button.set_relief(gtk::ReliefStyle::None);
+    button
+}
+
+fn window_chip(icon: &str, tooltip: &str, extra_class: Option<&str>) -> gtk::Button {
+    let button = header_button(icon, tooltip);
+    button.style_context().add_class("window-chip");
+    if let Some(extra) = extra_class {
+        button.style_context().add_class(extra);
+    }
+    button
+}
+
+fn install_filters(chooser: &impl IsA<gtk::FileChooser>) {
+    let supported = gtk::FileFilter::new();
+    supported.set_name(Some("Markdown and CSV files"));
+    for pattern in [
+        "*.md",
+        "*.markdown",
+        "*.mdown",
+        "*.mkd",
+        "*.mdx",
+        "*.txt",
+        "*.csv",
+        "*.tsv",
+        "*.tab",
+    ] {
+        supported.add_pattern(pattern);
+    }
+    chooser.add_filter(supported);
+
+    let markdown = gtk::FileFilter::new();
+    markdown.set_name(Some("Markdown files"));
+    for pattern in ["*.md", "*.markdown", "*.mdown", "*.mkd", "*.mdx", "*.txt"] {
+        markdown.add_pattern(pattern);
+    }
+    chooser.add_filter(markdown);
+
+    let csv_filter = gtk::FileFilter::new();
+    csv_filter.set_name(Some("CSV and TSV files"));
+    for pattern in ["*.csv", "*.tsv", "*.tab"] {
+        csv_filter.add_pattern(pattern);
+    }
+    chooser.add_filter(csv_filter);
+
+    let everything = gtk::FileFilter::new();
+    everything.set_name(Some("All files"));
+    everything.add_pattern("*");
+    chooser.add_filter(everything);
+}

@@ -1,9 +1,9 @@
 # Markdown Viewer
 
-A small, fast, **native** Markdown and CSV reader and editor for Linux. The
-window is GTK 3; the document surface is WebKit2GTK. Rendering is powered by
-bundled Mermaid, KaTeX, marked and CodeMirror — no Electron, no Node runtime,
-no network access required.
+A small, fast, **native** Markdown and CSV reader and editor for Linux, written
+in **Rust**. The window is GTK 3; the document surface is WebKit2GTK. Rendering
+is powered by bundled Mermaid, KaTeX, marked and CodeMirror — no Electron, no
+Node runtime, no network access required.
 
 ![Markdown Viewer in split view](docs/screenshot.png)
 
@@ -68,22 +68,23 @@ no network access required.
 ## Requirements
 
 - Linux with **GTK 3** and **WebKit2GTK 4.1**
-- Python 3.10+ with PyGObject
+- Rust and Cargo (install with [rustup](https://rustup.rs))
 
 On Debian/Ubuntu:
 
 ```bash
-sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1
+sudo apt install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev
 ```
 
-There are no pip/npm dependencies. All web libraries and fonts are vendored in
+There are no npm/pip dependencies. All web libraries and fonts are vendored in
 `assets/vendor/`.
 
-Tested with Python 3.14, GTK 3.24 and WebKitGTK 2.52 on Ubuntu 26.04.
+Tested with Rust 1.100, GTK 3.24 and WebKitGTK 2.52 on Ubuntu 26.04.
 
 ## Run
 
-From the checkout:
+From the checkout (the launcher builds a release binary on first use and then
+reuses it; set `MDVIEW_REBUILD=1` after changing the Rust sources):
 
 ```bash
 ./mdview                      # welcome screen
@@ -91,6 +92,12 @@ From the checkout:
 ./mdview examples/people.csv  # CSV table preview
 ./mdview examples/sales.csv   # multi-column chart demo
 ./mdview --version
+```
+
+You can also build and run it directly with Cargo:
+
+```bash
+cargo run --release -- examples/demo.md
 ```
 
 `examples/demo.md` tours the Markdown rendering features;
@@ -112,10 +119,10 @@ then press **Chart** for a combined multi-series chart.
 mdview ~/notes.md
 ```
 
-The installer copies a self-contained application to
-`~/.local/share/markdown-viewer`, adds `~/.local/bin/mdview`, a desktop entry
-and an icon. It does not need root. Use `PREFIX=/some/prefix ./install.sh` to
-install elsewhere.
+The installer builds a release binary, installs it to `~/.local/bin/mdview`,
+copies the web assets to `~/.local/share/markdown-viewer/assets`, and adds a
+desktop entry and icon. It does not need root. Use
+`PREFIX=/some/prefix ./install.sh` to install elsewhere.
 
 To make Markdown Viewer the default handler for Markdown and CSV files:
 
@@ -201,11 +208,12 @@ close. The theme and view mode are remembered between launches.
 ## How it works
 
 ```
-mdtool/
-  application.py   Gtk.Application, CLI, single-instance, --version
-  window.py        native window, header bar, file I/O, dialogs, bridge
-  files.py         decoding, atomic writes, line endings, URI helpers
-  exporter.py      self-contained HTML export (fonts and local images)
+src/
+  main.rs          Gtk.Application, CLI, single-instance, asset discovery
+  window.rs        native window, header bar, file I/O, dialogs, bridge
+  files.rs         decoding, atomic writes, line endings, URI helpers
+  exporter.rs      self-contained HTML export (fonts and local images)
+  theme.rs         flat header-bar colours for light and dark themes
 assets/
   index.html       UI shell
   styles.css       themes and typography
@@ -219,7 +227,7 @@ examples/
   sales.csv        multi-column chart demo
 ```
 
-Python owns files, paths, native dialogs and the window. JavaScript owns the
+Rust owns files, paths, native dialogs and the window. JavaScript owns the
 editor text and rendering. They communicate through WebKit's script message
 handler (`window.webkit.messageHandlers.bridge`) and a small
 `window.mdtool` API for receiving documents and commands. No local HTTP server

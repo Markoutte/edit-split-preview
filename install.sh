@@ -9,36 +9,34 @@ appsdir="$prefix/share/applications"
 icondir="$prefix/share/icons/hicolor/scalable/apps"
 datadir="$prefix/share/markdown-viewer"
 
-if ! python3 - <<'PY' >/dev/null 2>&1
-import gi
-gi.require_version("Gtk", "3.0")
-gi.require_version("WebKit2", "4.1")
-from gi.repository import Gtk, WebKit2
-PY
-then
-  echo "Dependencies are missing." >&2
-  echo "Install PyGObject, GTK 3 and WebKit2GTK 4.1 first." >&2
-  echo "On Ubuntu: sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1" >&2
+if ! command -v cargo >/dev/null 2>&1; then
+  echo "cargo was not found. Install Rust from https://rustup.rs first." >&2
   exit 1
 fi
 
-mkdir -p "$bindir" "$appsdir" "$icondir"
+if ! command -v pkg-config >/dev/null 2>&1; then
+  echo "pkg-config was not found." >&2
+  echo "On Ubuntu: sudo apt install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev" >&2
+  exit 1
+fi
 
-# Install a self-contained copy so the checkout can be moved afterwards.
+if ! pkg-config --exists gtk+-3.0 webkit2gtk-4.1; then
+  echo "Development headers for GTK 3 and WebKit2GTK 4.1 are missing." >&2
+  echo "On Ubuntu: sudo apt install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev" >&2
+  exit 1
+fi
+
+echo "Building Markdown Viewer…"
+(cd "$here" && cargo build --release)
+
+mkdir -p "$bindir" "$appsdir" "$icondir" "$datadir"
+install -m 755 "$here/target/release/mdview" "$bindir/mdview"
+
+# Install the web assets next to the binary's data directory. Replace the
+# data directory so files from older (Python) installations do not linger.
 rm -rf "$datadir"
 mkdir -p "$datadir"
-cp -a "$here/mdtool" "$datadir/"
-cp -a "$here/assets" "$datadir/"
-find "$datadir" -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
-find "$datadir" -name "*.pyc" -delete 2>/dev/null || true
-
-cat > "$bindir/mdview" <<WRAPPER
-#!/usr/bin/env bash
-set -euo pipefail
-export PYTHONPATH="$datadir\${PYTHONPATH:+:\$PYTHONPATH}"
-exec python3 -m mdtool "\$@"
-WRAPPER
-chmod +x "$bindir/mdview"
+cp -a "$here/assets" "$datadir/assets"
 
 cp "$here/assets/icon.svg" "$icondir/io.mdtool.MarkdownViewer.svg"
 
@@ -69,6 +67,7 @@ fi
 
 echo "Installed Markdown Viewer"
 echo "  launcher: $bindir/mdview"
+echo "  assets:   $datadir/assets"
 echo "  desktop:  $appsdir/mdview.desktop"
 echo
 echo "Make sure $bindir is on your PATH, then run: mdview [file.md]"

@@ -1,0 +1,112 @@
+//! Flat chrome colours for the GTK header bar.
+
+const TEMPLATE: &str = r#"
+window.flat-window {
+    background-color: @BG@;
+}
+headerbar.flat-header {
+    background-color: @BG@;
+    background-image: none;
+    border-width: 0;
+    box-shadow: none;
+    color: @FG@;
+    min-height: 46px;
+    padding: 0 6px;
+}
+headerbar.flat-header button {
+    background-color: transparent;
+    background-image: none;
+    border-color: transparent;
+    border-width: 0;
+    box-shadow: none;
+    color: @FG@;
+}
+headerbar.flat-header button:hover {
+    background-color: @HOVER@;
+    color: @FG@;
+}
+headerbar.flat-header button:active {
+    background-color: @ACTIVE@;
+    color: @FG@;
+}
+headerbar.flat-header button:checked {
+    background-color: @CHECKED@;
+    color: @FG@;
+}
+headerbar.flat-header box.view-mode-group {
+    background-color: @GROUP_BG@;
+    border-width: 0;
+    border-radius: 8px;
+    padding: 2px;
+}
+headerbar.flat-header button.view-mode {
+    border-radius: 0;
+    margin: 0;
+    padding: 0 12px;
+    min-height: 24px;
+}
+headerbar.flat-header button.view-mode-first {
+    border-top-left-radius: 6px;
+    border-bottom-left-radius: 6px;
+}
+headerbar.flat-header button.view-mode-last {
+    border-top-right-radius: 6px;
+    border-bottom-right-radius: 6px;
+}
+headerbar.flat-header button.view-mode:checked {
+    background-color: @CHECKED@;
+}
+headerbar.flat-header button:disabled {
+    color: @DISABLED@;
+}
+headerbar.flat-header box.window-controls {
+    margin-left: 4px;
+}
+headerbar.flat-header button.window-chip {
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0;
+    border-radius: 6px;
+}
+headerbar.flat-header button.close-chip:hover {
+    background-color: #d83b3b;
+    color: #ffffff;
+}
+headerbar.flat-header button.close-chip:active {
+    background-color: #b92f2f;
+    color: #ffffff;
+}
+"#;
+
+pub fn chrome_css(theme: &str) -> String {
+    let (bg, fg, hover, active, checked, disabled, group_bg) = if theme == "dark" {
+        (
+            "#0e1116",
+            "#e6edf3",
+            "rgba(255, 255, 255, 0.075)",
+            "rgba(255, 255, 255, 0.12)",
+            "rgba(255, 255, 255, 0.14)",
+            "rgba(230, 237, 243, 0.32)",
+            "rgba(255, 255, 255, 0.055)",
+        )
+    } else {
+        (
+            "#ffffff",
+            "#1b1f24",
+            "rgba(0, 0, 0, 0.055)",
+            "rgba(0, 0, 0, 0.09)",
+            "rgba(0, 0, 0, 0.10)",
+            "rgba(27, 31, 36, 0.32)",
+            "rgba(0, 0, 0, 0.035)",
+        )
+    };
+
+    TEMPLATE
+        .replace("@BG@", bg)
+        .replace("@FG@", fg)
+        .replace("@HOVER@", hover)
+        .replace("@ACTIVE@", active)
+        .replace("@CHECKED@", checked)
+        .replace("@DISABLED@", disabled)
+        .replace("@GROUP_BG@", group_bg)
+}

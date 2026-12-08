@@ -28,3 +28,19 @@ texts are collected in `assets/vendor/licenses/`.
   embeds the woff2 files as data URIs; the upstream license terms still apply.
 - The application icon (`assets/icon.svg`) and all application code are original
   work, licensed MIT with the rest of this project.
+
+## Rust dependencies
+
+The native shell is built with the Rust crates below. They are fetched by Cargo
+during the build rather than vendored in this repository; their license texts
+are available from their upstream projects.
+
+| Crate | Version | License |
+| --- | --- | --- |
+| [gtk-rs](https://gtk-rs.org/) | 0.18 | MIT |
+| [webkit2gtk-rs](https://github.com/tauri-apps/webkit2gtk-rs) | 2.0 | MIT |
+| [serde_json](https://github.com/serde-rs/json) | 1 | MIT OR Apache-2.0 |
+| [regex](https://github.com/rust-lang/regex) | 1 | MIT OR Apache-2.0 |
+| [base64](https://github.com/marshallpierce/rust-base64) | 0.22 | MIT OR Apache-2.0 |
+| [mime_guess](https://github.com/abonander/mime_guess) | 2 | MIT |
+| [tempfile](https://github.com/Stebalien/tempfile) | 3 | MIT OR Apache-2.0 |

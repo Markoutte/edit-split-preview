@@ -1,0 +1,27 @@
+[package]
+name = "markdown-viewer"
+version = "2.0.0"
+edition = "2021"
+license = "MIT"
+description = "A fast native Markdown and CSV reader and editor"
+
+[[bin]]
+name = "mdview"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+gio = "0.18"
+glib = "0.18"
+gtk = "0.18"
+gdk = "0.18"
+gdk-pixbuf = "0.18"
+javascriptcore-rs = { version = "1.1", features = ["v2_38"] }
+mime_guess = "2"
+regex = "1"
+serde_json = "1"
+tempfile = "3"
+webkit2gtk = { version = "2.0", features = ["v2_40"] }
+
+[profile.release]
+opt-level = 2
