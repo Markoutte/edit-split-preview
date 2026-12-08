@@ -121,9 +121,6 @@ class MainWindow(Gtk.ApplicationWindow):
     def _build_header(self) -> None:
         header = Gtk.HeaderBar()
         header.set_show_close_button(True)
-        header.set_has_subtitle(True)
-        header.set_title(APP_NAME)
-        header.set_subtitle("No file open")
         self.header = header
 
         self.open_button = self._header_button("document-open-symbolic", "Open file (Ctrl+O)")
@@ -159,6 +156,9 @@ class MainWindow(Gtk.ApplicationWindow):
 
         mode_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         mode_box.get_style_context().add_class("linked")
+        mode_box.set_valign(Gtk.Align.CENTER)
+        mode_box.set_margin_top(6)
+        mode_box.set_margin_bottom(6)
         for mode, label, tooltip in (
             ("edit", "Edit", "Editor only (Ctrl+1)"),
             ("split", "Split", "Split view (Ctrl+2)"),
@@ -170,7 +170,8 @@ class MainWindow(Gtk.ApplicationWindow):
             button.connect("clicked", self._on_mode_clicked, mode)
             mode_box.pack_start(button, False, False, 0)
             self.mode_buttons[mode] = button
-        header.pack_end(mode_box)
+        # The mode switch is the header bar's title: no filename/path chrome.
+        header.set_custom_title(mode_box)
         self._sync_mode_buttons("split")
         for button in self.mode_buttons.values():
             button.set_sensitive(False)
@@ -318,19 +319,14 @@ class MainWindow(Gtk.ApplicationWindow):
     # Header / title / chrome
     # ------------------------------------------------------------------
     def _update_title(self) -> None:
+        # The header bar is intentionally title-less (the view switch is its
+        # custom title); the window title still names the document for the WM.
         if self._has_doc:
             name = os.path.basename(self.path) if self.path else "Untitled"
-            subtitle = os.path.dirname(self.path) if self.path else "Not saved yet"
             mark = "• " if self.dirty else ""
             self.set_title(f"{mark}{name} — {APP_NAME}")
-            self.header.set_title(mark + name)
-            self.header.set_subtitle(subtitle)
-            self.header.set_tooltip_text(self.path or name)
         else:
             self.set_title(APP_NAME)
-            self.header.set_title(APP_NAME)
-            self.header.set_subtitle("No file open")
-            self.header.set_tooltip_text(None)
 
     def _focus_web(self) -> None:
         try:

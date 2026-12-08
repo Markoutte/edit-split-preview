@@ -113,7 +113,8 @@ console.log(notes.map((note) => note.title).join(", "));
 
 ## A local image
 
-Relative paths work, too:
+Relative paths work, too. Click the image — or any Mermaid diagram — to open
+it in the zoomable, pannable viewer:
 
 ![Markdown Viewer mark](sample-image.svg)
 

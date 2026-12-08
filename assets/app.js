@@ -986,29 +986,279 @@ function handlePreviewClick(event) {
     return;
   }
 
+  const diagram = event.target.closest('#preview .mermaid');
+  if (diagram) {
+    const svg = diagram.querySelector('svg');
+    if (svg) {
+      event.preventDefault();
+      openViewer(svg);
+    }
+    return;
+  }
+
   const img = event.target.closest('#preview img');
   if (img) {
     event.preventDefault();
-    dom.lightboxImg.src = img.currentSrc || img.src;
-    dom.lightboxImg.alt = img.alt || '';
-    dom.lightbox.hidden = false;
+    openViewer(img);
   }
 }
 
+/* ------------------------------------------------------------------ *
+ * Image / diagram viewer
+ * ------------------------------------------------------------------ */
+const viewer = {
+  scale: 1,
+  x: 0,
+  y: 0,
+  baseW: 1,
+  baseH: 1,
+  isSvg: false,
+  dragging: false,
+  pointerId: null,
+  startPointerX: 0,
+  startPointerY: 0,
+  startX: 0,
+  startY: 0,
+  moved: false,
+  returnFocus: null,
+};
+
+function applyViewer() {
+  dom.viewerContent.style.transform =
+    'translate(' + viewer.x + 'px, ' + viewer.y + 'px) scale(' + viewer.scale + ')';
+  dom.viewerZoomLabel.textContent = Math.round(viewer.scale * 100) + '%';
+}
+
+function fitViewer() {
+  if (dom.lightbox.hidden) return;
+  const stage = dom.viewerStage;
+  const padding = 28;
+  const availW = Math.max(40, stage.clientWidth - padding * 2);
+  const availH = Math.max(40, stage.clientHeight - padding * 2);
+  const fit = Math.min(availW / viewer.baseW, availH / viewer.baseH);
+  const cap = viewer.isSvg ? 3 : 2;
+  let scale = Math.min(fit, cap);
+  if (!isFinite(scale) || scale <= 0) scale = 1;
+  viewer.scale = Math.max(0.05, Math.min(8, scale));
+  viewer.x = (stage.clientWidth - viewer.baseW * viewer.scale) / 2;
+  viewer.y = (stage.clientHeight - viewer.baseH * viewer.scale) / 2;
+  applyViewer();
+}
+
+function zoomViewer(factor, px, py) {
+  const stage = dom.viewerStage;
+  const cx = px == null ? stage.clientWidth / 2 : px;
+  const cy = py == null ? stage.clientHeight / 2 : py;
+  const next = Math.max(0.05, Math.min(8, viewer.scale * factor));
+  const lx = (cx - viewer.x) / viewer.scale;
+  const ly = (cy - viewer.y) / viewer.scale;
+  viewer.scale = next;
+  viewer.x = cx - lx * next;
+  viewer.y = cy - ly * next;
+  applyViewer();
+}
+
+function setViewerScale(scale) {
+  const stage = dom.viewerStage;
+  const cx = stage.clientWidth / 2;
+  const cy = stage.clientHeight / 2;
+  const lx = (cx - viewer.x) / viewer.scale;
+  const ly = (cy - viewer.y) / viewer.scale;
+  viewer.scale = Math.max(0.05, Math.min(8, scale));
+  viewer.x = cx - lx * viewer.scale;
+  viewer.y = cy - ly * viewer.scale;
+  applyViewer();
+}
+
+function panViewerBy(dx, dy) {
+  viewer.x += dx;
+  viewer.y += dy;
+  applyViewer();
+}
+
+function openViewer(media) {
+  if (!media || !dom.lightbox) return;
+  const isSvg = media.tagName.toLowerCase() === 'svg';
+  let baseW = 0;
+  let baseH = 0;
+  let content;
+
+  if (isSvg) {
+    const box = media.viewBox && media.viewBox.baseVal;
+    const rect = media.getBoundingClientRect();
+    baseW = (box && box.width) || rect.width || 800;
+    baseH = (box && box.height) || rect.height || 600;
+    const clone = media.cloneNode(true);
+    clone.removeAttribute('style');
+    clone.removeAttribute('width');
+    clone.removeAttribute('height');
+    clone.style.width = '100%';
+    clone.style.height = '100%';
+    clone.style.maxWidth = 'none';
+    clone.style.display = 'block';
+    content = clone;
+  } else {
+    baseW = media.naturalWidth || media.clientWidth || 800;
+    baseH = media.naturalHeight || media.clientHeight || 600;
+    const image = document.createElement('img');
+    image.src = media.currentSrc || media.src;
+    image.alt = media.alt || '';
+    image.draggable = false;
+    image.decoding = 'async';
+    content = image;
+  }
+
+  if (!baseW || !baseH || !isFinite(baseW) || !isFinite(baseH)) {
+    baseW = 800;
+    baseH = 600;
+  }
+
+  viewer.baseW = baseW;
+  viewer.baseH = baseH;
+  viewer.isSvg = isSvg;
+  viewer.scale = 1;
+  viewer.x = 0;
+  viewer.y = 0;
+  viewer.returnFocus = document.activeElement;
+  viewer.moved = false;
+  endViewerDrag(null);
+
+  dom.viewerContent.style.width = baseW + 'px';
+  dom.viewerContent.style.height = baseH + 'px';
+  dom.viewerContent.replaceChildren(content);
+  dom.lightbox.hidden = false;
+  fitViewer();
+  dom.viewerStage.focus({ preventScroll: true });
+}
+
+function beginViewerDrag(event) {
+  if (event.pointerType === 'mouse' && event.button !== 0) return;
+  viewer.dragging = true;
+  viewer.pointerId = event.pointerId;
+  viewer.startPointerX = event.clientX;
+  viewer.startPointerY = event.clientY;
+  viewer.startX = viewer.x;
+  viewer.startY = viewer.y;
+  viewer.moved = false;
+  try { dom.viewerContent.setPointerCapture(event.pointerId); } catch (e) {}
+  dom.viewerContent.classList.add('dragging');
+  event.preventDefault();
+}
+
+function moveViewerDrag(event) {
+  if (!viewer.dragging || event.pointerId !== viewer.pointerId) return;
+  const dx = event.clientX - viewer.startPointerX;
+  const dy = event.clientY - viewer.startPointerY;
+  if (Math.abs(dx) > 3 || Math.abs(dy) > 3) viewer.moved = true;
+  viewer.x = viewer.startX + dx;
+  viewer.y = viewer.startY + dy;
+  applyViewer();
+}
+
+function endViewerDrag(event) {
+  if (!viewer.dragging) {
+    dom.viewerContent.classList.remove('dragging');
+    return;
+  }
+  const pointerId = viewer.pointerId;
+  viewer.dragging = false;
+  viewer.pointerId = null;
+  dom.viewerContent.classList.remove('dragging');
+  if (event && event.pointerId === pointerId) {
+    try { dom.viewerContent.releasePointerCapture(pointerId); } catch (e) {}
+  }
+}
+
+function setupViewer() {
+  dom.viewerZoomIn.addEventListener('click', () => zoomViewer(1.25));
+  dom.viewerZoomOut.addEventListener('click', () => zoomViewer(0.8));
+  dom.viewerZoomLabel.addEventListener('click', () => setViewerScale(1));
+  dom.viewerFit.addEventListener('click', fitViewer);
+  dom.viewerClose.addEventListener('click', closeOverlays);
+
+  dom.viewerContent.addEventListener('pointerdown', beginViewerDrag);
+  dom.viewerContent.addEventListener('pointermove', moveViewerDrag);
+  dom.viewerContent.addEventListener('pointerup', endViewerDrag);
+  dom.viewerContent.addEventListener('pointercancel', endViewerDrag);
+  dom.viewerContent.addEventListener('lostpointercapture', endViewerDrag);
+  dom.viewerContent.addEventListener('dblclick', (event) => {
+    event.preventDefault();
+    fitViewer();
+  });
+
+  dom.viewerStage.addEventListener('click', (event) => {
+    if (event.target !== dom.viewerStage) return;
+    if (viewer.moved) {
+      viewer.moved = false;
+      return;
+    }
+    closeOverlays();
+  });
+
+  dom.viewerStage.addEventListener('wheel', (event) => {
+    if (dom.lightbox.hidden) return;
+    event.preventDefault();
+    const rect = dom.viewerStage.getBoundingClientRect();
+    const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
+    const factor = Math.max(0.5, Math.min(2, Math.exp(-delta * 0.0022)));
+    zoomViewer(factor, event.clientX - rect.left, event.clientY - rect.top);
+  }, { passive: false });
+}
+
+function handleViewerKey(event) {
+  const key = event.key;
+  if (key === 'Escape') { event.preventDefault(); closeOverlays(); return; }
+  if (key === '+' || key === '=' || key === 'Add') {
+    event.preventDefault();
+    zoomViewer(1.25);
+    return;
+  }
+  if (key === '-' || key === '_' || key === 'Subtract') {
+    event.preventDefault();
+    zoomViewer(0.8);
+    return;
+  }
+  if (key === '0') { event.preventDefault(); fitViewer(); return; }
+  if (key === '1') { event.preventDefault(); setViewerScale(1); return; }
+  if (key === 'ArrowLeft') { event.preventDefault(); panViewerBy(60, 0); return; }
+  if (key === 'ArrowRight') { event.preventDefault(); panViewerBy(-60, 0); return; }
+  if (key === 'ArrowUp') { event.preventDefault(); panViewerBy(0, 60); return; }
+  if (key === 'ArrowDown') { event.preventDefault(); panViewerBy(0, -60); return; }
+}
+
 function openShortcuts() {
+  if (!dom.lightbox.hidden) closeOverlays();
   dom.shortcuts.hidden = false;
 }
 
 function closeOverlays() {
-  dom.lightbox.hidden = true;
+  const hadViewer = !dom.lightbox.hidden;
   dom.shortcuts.hidden = true;
-  dom.lightboxImg.removeAttribute('src');
+  dom.lightbox.hidden = true;
+
+  if (hadViewer) {
+    endViewerDrag(null);
+    dom.viewerContent.replaceChildren();
+    dom.viewerContent.style.transform = '';
+    dom.viewerContent.style.width = '';
+    dom.viewerContent.style.height = '';
+    viewer.scale = 1;
+    viewer.x = 0;
+    viewer.y = 0;
+    viewer.moved = false;
+    dom.viewerZoomLabel.textContent = '100%';
+    const target = viewer.returnFocus;
+    viewer.returnFocus = null;
+    if (target && target.isConnected && typeof target.focus === 'function') {
+      target.focus({ preventScroll: true });
+    } else {
+      dom.previewPane.focus({ preventScroll: true });
+    }
+  }
 }
 
 function setupOverlays() {
   dom.preview.addEventListener('click', handlePreviewClick);
-
-  dom.lightbox.addEventListener('click', closeOverlays);
   dom.shortcuts.addEventListener('click', (event) => {
     if (event.target === dom.shortcuts) closeOverlays();
   });
@@ -1018,6 +1268,7 @@ function setupOverlays() {
       closeOverlays();
     });
   });
+  setupViewer();
 }
 
 /* ------------------------------------------------------------------ *
@@ -1073,6 +1324,7 @@ window.mdtool = {
 
   loadDocument(doc) {
     const data = doc || {};
+    if (!dom.lightbox.hidden) closeOverlays();
     const preserve = data.preserve === true;
     const oldCursor = editor ? editor.getCursor() : null;
     const oldScroll = editor ? editor.getScrollInfo().top : 0;
@@ -1250,6 +1502,10 @@ function isTypingTarget(target) {
 function setupKeyboard() {
   document.addEventListener('keydown', (event) => {
     if (event.defaultPrevented) return;
+    if (!dom.lightbox.hidden) {
+      handleViewerKey(event);
+      return;
+    }
     const mod = event.ctrlKey || event.metaKey;
     const key = event.key;
 
@@ -1278,7 +1534,7 @@ function setupKeyboard() {
     }
 
     if (key === 'Escape') {
-      if (!dom.lightbox.hidden || !dom.shortcuts.hidden) {
+      if (!dom.shortcuts.hidden) {
         event.preventDefault();
         closeOverlays();
       }
@@ -1316,7 +1572,13 @@ function cacheDom() {
   dom.statusRead = document.getElementById('status-read');
   dom.toastHost = document.getElementById('toast-host');
   dom.lightbox = document.getElementById('lightbox');
-  dom.lightboxImg = document.getElementById('lightbox-img');
+  dom.viewerStage = document.getElementById('viewer-stage');
+  dom.viewerContent = document.getElementById('viewer-content');
+  dom.viewerZoomIn = document.getElementById('viewer-zoom-in');
+  dom.viewerZoomOut = document.getElementById('viewer-zoom-out');
+  dom.viewerZoomLabel = document.getElementById('viewer-zoom-label');
+  dom.viewerFit = document.getElementById('viewer-fit');
+  dom.viewerClose = document.getElementById('viewer-close');
   dom.shortcuts = document.getElementById('shortcuts');
 }
 
@@ -1351,13 +1613,27 @@ function boot() {
   window.addEventListener('resize', () => {
     if (editor) editor.refresh();
     setSplit(state.split, false);
+    if (!dom.lightbox.hidden) fitViewer();
   });
 
   sendUiState();
   sendZoomState();
 
   // Expose a couple of handles for smoke tests.
-  window.__mdview = { state, editor, dom, renderPreview, applyTheme, applyMode };
+  window.__mdview = {
+    state,
+    viewer,
+    editor,
+    dom,
+    renderPreview,
+    applyTheme,
+    applyMode,
+    openViewer,
+    closeOverlays,
+    fitViewer,
+    zoomViewer,
+    setViewerScale,
+  };
 }
 
 if (document.readyState === 'loading') {

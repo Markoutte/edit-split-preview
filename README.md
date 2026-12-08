@@ -17,7 +17,8 @@ network access required.
   delimiters. Code spans and code fences are never treated as math.
 - GFM tables, task lists, strikethrough, autolinks, syntax-highlighted
   code blocks and local images.
-- Click an image to view it in a lightbox.
+- Click any image or Mermaid diagram for a focused viewer with wheel/button
+  zoom, drag-to-pan, fit-to-screen and actual-size controls.
 - Front matter is hidden from the preview but preserved in the editor.
 - Light and dark reading themes, 60–300 % zoom.
 
@@ -41,7 +42,8 @@ network access required.
   KaTeX fonts are embedded; remote images stay remote.
 
 **Native shell**
-- Native header bar, menu, About dialog and file chooser.
+- Title-less minimal header bar with the view switch centered, plus native
+  menu, About dialog and file chooser.
 - Follows the system light/dark theme on first run; explicit choice is
   remembered.
 - Keyboard-first, but everything important has a button.
@@ -121,8 +123,10 @@ Remove it with `./uninstall.sh`.
 | Undo / redo | <kbd>Ctrl</kbd> <kbd>Z</kbd> / <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd> |
 | Shortcut help | <kbd>?</kbd> |
 
-<kbd>Esc</kbd> closes the shortcut help and the image lightbox. The theme and
-view mode are remembered between launches.
+<kbd>Esc</kbd> closes the shortcut help and the media viewer. Inside the image /
+diagram viewer, use the mouse wheel or <kbd>+</kbd> / <kbd>−</kbd> to zoom, drag
+to pan, <kbd>0</kbd> to fit, <kbd>1</kbd> for actual size and <kbd>Esc</kbd> to
+close. The theme and view mode are remembered between launches.
 
 ## Markdown notes
 
