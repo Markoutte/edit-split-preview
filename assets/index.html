@@ -77,6 +77,13 @@
       <span id="status-stats">0 words</span>
       <span class="status-sep" aria-hidden="true">·</span>
       <span id="status-read">Markdown</span>
+      <button id="csv-filter-btn" class="status-btn" type="button" hidden
+              title="Show column filters" aria-expanded="false">
+        <svg class="status-filter-icon" viewBox="0 0 12 12" aria-hidden="true">
+          <path d="M1.2 2h9.6L7.2 6.2v3.4L4.8 10.8V6.2L1.2 2Z"/>
+        </svg>
+        <span id="csv-filter-label">Filters</span>
+      </button>
       <button id="csv-chart-btn" class="status-btn" type="button" hidden
               title="Chart selected columns">
         <svg class="status-chart-icon" viewBox="0 0 12 12" aria-hidden="true">
@@ -130,6 +137,7 @@
     <label class="csv-check"><input type="checkbox" id="csv-wrap"> Wrap long cells</label>
     <p id="csv-detected" class="csv-note"></p>
     <p class="csv-tip">Ctrl-click column headers to compare columns in one chart.</p>
+    <p class="csv-tip">Filter numbers and dates with &gt;, &gt;=, &lt;, &lt;=, != or =. Text is fuzzy; use /regex/ or re:pattern. Select a column or cell and start typing to open filters.</p>
     <div class="csv-panel-foot">
       <button id="csv-reset" class="csv-reset" type="button">Reset defaults</button>
     </div>

@@ -22,7 +22,8 @@ Node runtime, no network access required.
 - Click any image or Mermaid diagram for a focused viewer with wheel/button
   zoom, drag-to-pan, fit-to-screen and actual-size controls.
 - CSV/TSV table preview with sticky headers, row numbers, numeric alignment,
-  ragged-row warnings and horizontal scrolling.
+  ragged-row warnings, horizontal scrolling and optional per-column filtering
+  with numeric/date comparisons plus fuzzy and regex text search.
 - Click a CSV column header to sort and select it. Ctrl-click (⌘-click) adds
   or removes columns for comparison. A **Chart** button appears in the status
   bar when the selected columns can be charted.
@@ -202,6 +203,20 @@ close. The theme and view mode are remembered between launches.
   restores the initial configuration.
 - Click a column header to sort it (ascending → descending → unsorted). Row
   numbers keep the original data-row numbers so sorted rows stay traceable.
+- Column filters are hidden by default. Use the **Filters** button in the
+  status bar to show or hide them, or select a column/cell and start typing to
+  open the filter for that column. Plain text is matched case-insensitively and
+  fuzzily; wrap a pattern in `/slashes/`, prefix it with `re:`, or use an
+  anchored pattern such as `^Ada` or `99$` for a regular expression (regex is
+  case-insensitive by default). On numeric and date columns, prefix the value
+  with `>`, `>=`, `<`, `<=`, `!=` or `=` to compare instead of searching (for
+  example `>= 100` or `< 2026-01-05`). Filters on different columns combine with
+  AND, and **Clear filters** removes them all (press <kbd>Esc</kbd> in a box to
+  clear just that column). The footer and a summary bar show how many rows
+  match, and charts plot only the filtered rows.
+- Date filters understand ISO dates (with optional time and timezone), month-name
+  dates such as `Jan 5, 2026` or `5 Jan 2026`, and `DD/MM/YYYY` /
+  `MM/DD/YYYY` forms; ambiguous numeric dates follow the system locale.
 - Selected columns are highlighted. Ctrl-click (or ⌘-click) additional headers
   to combine columns into one chart; the **Chart** button in the status bar
   appears when the selection can be charted.

@@ -42,6 +42,24 @@ const CSV_DEFAULTS = Object.freeze({
 const CSV_MAX_ROWS = 2000;
 const CSV_MAX_COLS = 200;
 const CSV_NUMERIC_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
+const CSV_ISO_DATE_RE = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T ](\d{1,2})(?::(\d{1,2})(?::(\d{1,2})(?:\.(\d{1,3}))?)?)?\s*(Z|[+-]\d{2}:?\d{2})?)?$/i;
+const CSV_ALT_DATE_RE = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})(?:[T ](\d{1,2})(?::(\d{1,2})(?::(\d{1,2})(?:\.(\d{1,3}))?)?)?\s*(Z|[+-]\d{2}:?\d{2})?)?$/i;
+const CSV_NAMED_DATE_MDY_RE = /^([A-Za-z]{3,9})[\s.,-]+(\d{1,2})(?:st|nd|rd|th)?[\s.,-]+(\d{4})(?:[T ](\d{1,2})(?::(\d{1,2})(?::(\d{1,2})(?:\.(\d{1,3}))?)?)?\s*(Z|[+-]\d{2}:?\d{2})?)?$/i;
+const CSV_NAMED_DATE_DMY_RE = /^(\d{1,2})(?:st|nd|rd|th)?[\s.,-]+([A-Za-z]{3,9})[\s.,-]+(\d{4})(?:[T ](\d{1,2})(?::(\d{1,2})(?::(\d{1,2})(?:\.(\d{1,3}))?)?)?\s*(Z|[+-]\d{2}:?\d{2})?)?$/i;
+const CSV_MONTH_NAMES = {
+  jan: 1, january: 1,
+  feb: 2, february: 2,
+  mar: 3, march: 3,
+  apr: 4, april: 4,
+  may: 5,
+  jun: 6, june: 6,
+  jul: 7, july: 7,
+  aug: 8, august: 8,
+  sep: 9, sept: 9, september: 9,
+  oct: 10, october: 10,
+  nov: 11, november: 11,
+  dec: 12, december: 12,
+};
 
 function stored(key, fallback) {
   try {
@@ -81,6 +99,10 @@ const state = {
   csvSettings: null,
   csvStats: null,
   csvSort: null,
+  csvFilters: {},
+  csvFiltersVisible: false,
+  csvActiveColumn: null,
+  pendingCsvFilterFocus: null,
   csvColumns: [],
   chartX: 'row',
   mermaidTheme: null,
@@ -688,6 +710,518 @@ function sortCsvRows(data, sort) {
   return rows;
 }
 
+function csvCellText(row, column) {
+  const value = row[column];
+  return value === undefined || value === null ? '' : String(value);
+}
+
+function parseCsvNumber(value) {
+  const text = String(value == null ? '' : value).trim();
+  if (!CSV_NUMERIC_RE.test(text)) return null;
+  const number = Number(text);
+  return Number.isFinite(number) ? number : null;
+}
+
+let csvDateMonthFirst = null;
+function csvPrefersMonthFirst() {
+  if (csvDateMonthFirst !== null) return csvDateMonthFirst;
+  try {
+    const parts = new Intl.DateTimeFormat(undefined, {
+      month: 'numeric',
+      day: 'numeric',
+    }).formatToParts(new Date(Date.UTC(2000, 0, 2)));
+    const order = parts
+      .filter((part) => part.type === 'month' || part.type === 'day')
+      .map((part) => part.type);
+    csvDateMonthFirst = order[0] === 'month';
+  } catch (e) {
+    csvDateMonthFirst = false;
+  }
+  return csvDateMonthFirst;
+}
+
+function csvDaysInMonth(year, month) {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+function csvDateTimestamp(year, month, day, hour, minute, second, millis, zone) {
+  if (
+    !Number.isInteger(year) ||
+    year < 1000 ||
+    year > 9999 ||
+    !Number.isInteger(month) ||
+    month < 1 ||
+    month > 12 ||
+    !Number.isInteger(day) ||
+    day < 1 ||
+    day > csvDaysInMonth(year, month) ||
+    hour < 0 ||
+    hour > 23 ||
+    minute < 0 ||
+    minute > 59 ||
+    second < 0 ||
+    second > 59 ||
+    millis < 0 ||
+    millis > 999
+  ) {
+    return null;
+  }
+  let timestamp = Date.UTC(year, month - 1, day, hour, minute, second, millis);
+  if (zone && zone !== 'Z') {
+    const sign = zone.charAt(0) === '-' ? -1 : 1;
+    const digits = zone.slice(1).replace(':', '');
+    const offsetHours = Number(digits.slice(0, 2));
+    const offsetMinutes = Number(digits.slice(2, 4));
+    if (
+      !Number.isFinite(offsetHours) ||
+      !Number.isFinite(offsetMinutes) ||
+      offsetHours > 23 ||
+      offsetMinutes > 59
+    ) {
+      return null;
+    }
+    timestamp -= sign * (offsetHours * 60 + offsetMinutes) * 60000;
+  }
+  return timestamp;
+}
+
+// Parses ISO dates and the common day/month/year and month/day/year forms.
+// `order` is either "dmy" or "mdy" and only matters for ambiguous dates.
+function parseCsvDate(value, order) {
+  const text = String(value == null ? '' : value).trim();
+  if (!text) return null;
+  let year;
+  let month;
+  let day;
+  let match = CSV_ISO_DATE_RE.exec(text);
+  if (match) {
+    year = Number(match[1]);
+    month = Number(match[2]);
+    day = Number(match[3]);
+  } else {
+    match = CSV_NAMED_DATE_MDY_RE.exec(text);
+    if (match) {
+      month = CSV_MONTH_NAMES[match[1].toLowerCase()];
+      day = Number(match[2]);
+      year = Number(match[3]);
+    } else {
+      match = CSV_NAMED_DATE_DMY_RE.exec(text);
+      if (match) {
+        day = Number(match[1]);
+        month = CSV_MONTH_NAMES[match[2].toLowerCase()];
+        year = Number(match[3]);
+      } else {
+        match = CSV_ALT_DATE_RE.exec(text);
+        if (!match) return null;
+        const first = Number(match[1]);
+        const second = Number(match[2]);
+        year = Number(match[3]);
+        if (first > 12) {
+          day = first;
+          month = second;
+        } else if (second > 12) {
+          month = first;
+          day = second;
+        } else if (order === 'dmy') {
+          day = first;
+          month = second;
+        } else {
+          month = first;
+          day = second;
+        }
+      }
+    }
+  }
+  if (!month || !day || !year) return null;
+  const hour = match[4] == null ? 0 : Number(match[4]);
+  const minute = match[5] == null ? 0 : Number(match[5]);
+  const second = match[6] == null ? 0 : Number(match[6]);
+  const millis = match[7] == null ? 0 : Number(String(match[7]).padEnd(3, '0'));
+  const zone = match[8] || null;
+  return csvDateTimestamp(year, month, day, hour, minute, second, millis, zone);
+}
+
+function detectCsvDateOrder(values) {
+  let dayFirst = 0;
+  let monthFirst = 0;
+  values.forEach((item) => {
+    const match = CSV_ALT_DATE_RE.exec(item.text);
+    if (!match) return;
+    const first = Number(match[1]);
+    const second = Number(match[2]);
+    if (first > 12 && second <= 12) dayFirst++;
+    else if (second > 12 && first <= 12) monthFirst++;
+  });
+  if (dayFirst !== monthFirst) return dayFirst > monthFirst ? 'dmy' : 'mdy';
+  return csvPrefersMonthFirst() ? 'mdy' : 'dmy';
+}
+
+function csvColumnFilterInfo(data, column) {
+  const values = csvColumnValues(data, column);
+  if (!values.length) {
+    return { kind: 'string', dateOrder: csvPrefersMonthFirst() ? 'mdy' : 'dmy' };
+  }
+  let numeric = 0;
+  values.forEach((item) => {
+    if (CSV_NUMERIC_RE.test(item.text)) numeric++;
+  });
+  if (numeric / values.length >= 0.8) {
+    return { kind: 'numeric', dateOrder: csvPrefersMonthFirst() ? 'mdy' : 'dmy' };
+  }
+  const dateOrder = detectCsvDateOrder(values);
+  let date = 0;
+  values.forEach((item) => {
+    if (!CSV_NUMERIC_RE.test(item.text) && parseCsvDate(item.text, dateOrder) !== null) {
+      date++;
+    }
+  });
+  if (date / values.length >= 0.8) return { kind: 'date', dateOrder };
+  return { kind: 'string', dateOrder };
+}
+
+function looksLikeCsvRegex(text) {
+  if (!text || text.length < 2) return false;
+  return (
+    text.charAt(0) === '^' ||
+    text.charAt(text.length - 1) === '$' ||
+    /\\[dDwWsSbB]/.test(text) ||
+    /\.\*|\.\+/.test(text) ||
+    /\(\?:|\(\?=|\(\?!|\(\?<[=!]/.test(text)
+  );
+}
+
+function compileCsvRegex(body, flags) {
+  let pattern = String(body == null ? '' : body);
+  let normalized = String(flags || '').toLowerCase().replace(/[^imsu]/g, '');
+  // Regex filters are case-insensitive by default, like plain text filters.
+  if (normalized.indexOf('i') === -1) normalized += 'i';
+  // Be forgiving with PCRE-style inline case-insensitivity.
+  if (pattern.indexOf('(?i)') === 0) {
+    pattern = pattern.slice(4);
+  }
+  try {
+    return new RegExp(pattern, normalized);
+  } catch (e) {
+    return null;
+  }
+}
+
+function parseCsvFilterQuery(raw) {
+  const text = String(raw == null ? '' : raw).trim();
+  const match = /^(>=|<=|!=|==|=|>|<)\s*([\s\S]*)$/.exec(text);
+  const operator = match ? (match[1] === '==' ? '=' : match[1]) : '';
+  const operand = match ? match[2].trim() : text;
+  let regex = null;
+  let regexLike = false;
+
+  if (operand.length >= 1 && operand.charAt(0) === '/') {
+    regexLike = true;
+    const end = operand.lastIndexOf('/');
+    if (end > 0) {
+      regex = compileCsvRegex(operand.slice(1, end), operand.slice(end + 1));
+    } else {
+      // An unfinished leading slash still filters as a regex while typing.
+      regex = compileCsvRegex(operand.slice(1), '');
+    }
+  } else {
+    const prefix = /^(?:re|regex):/i.exec(operand);
+    if (prefix) {
+      regexLike = true;
+      let body = operand.slice(prefix[0].length);
+      let flags = '';
+      if (body.length >= 2 && body.charAt(0) === '/') {
+        const end = body.lastIndexOf('/');
+        if (end > 0) {
+          flags = body.slice(end + 1);
+          body = body.slice(1, end);
+        }
+      }
+      regex = compileCsvRegex(body, flags);
+    } else if (looksLikeCsvRegex(operand)) {
+      const auto = compileCsvRegex(operand, '');
+      if (auto) {
+        regex = auto;
+        regexLike = true;
+      }
+    }
+  }
+
+  return { operator, operand, regex, regexLike, hasOperator: !!match };
+}
+
+function isCsvSubsequence(value, query) {
+  let index = 0;
+  for (let i = 0; i < value.length && index < query.length; i++) {
+    if (value.charAt(i) === query.charAt(index)) index++;
+  }
+  return index === query.length;
+}
+
+// Plain text filters use a case-insensitive substring match, then fall back to
+// an ordered fuzzy subsequence so "grc hop" also finds "Grace Hopper".
+function fuzzyCsvText(value, query) {
+  const haystack = String(value == null ? '' : value).toLowerCase();
+  const needle = String(query == null ? '' : query).toLowerCase().trim();
+  if (!needle) return true;
+  if (haystack.includes(needle)) return true;
+  const tokens = needle.split(/\s+/).filter(Boolean);
+  return tokens.every(
+    (token) =>
+      haystack.includes(token) ||
+      (token.length >= 3 && isCsvSubsequence(haystack, token))
+  );
+}
+
+function compareCsvOrder(left, right, operator) {
+  if (operator === '>') return left > right;
+  if (operator === '>=') return left >= right;
+  if (operator === '<') return left < right;
+  if (operator === '<=') return left <= right;
+  if (operator === '=') return left === right;
+  if (operator === '!=') return left !== right;
+  return false;
+}
+
+function csvTextCondition(column, operator, operand, typedColumn) {
+  const relational =
+    operator === '>' || operator === '>=' || operator === '<' || operator === '<=';
+  if (relational && typedColumn) return () => false;
+  const target = operand.trim();
+  const targetLower = target.toLowerCase();
+  return (row) => {
+    const text = csvCellText(row, column).trim();
+    if (operator === '=') return text.toLowerCase() === targetLower;
+    if (operator === '!=') return text.toLowerCase() !== targetLower;
+    const comparison = text.localeCompare(target, undefined, {
+      numeric: true,
+      sensitivity: 'base',
+    });
+    return compareCsvOrder(comparison, 0, operator);
+  };
+}
+
+function buildCsvFilterCondition(data, entry) {
+  const column = entry.column;
+  const query = parseCsvFilterQuery(entry.query);
+  const operator = query.operator;
+  const operand = query.operand;
+
+  if (query.regexLike) {
+    if (!query.regex) return () => false;
+    if (operator && operator !== '=' && operator !== '!=') return () => false;
+    const test = (text) => query.regex.test(text);
+    if (operator === '!=') return (row) => !test(csvCellText(row, column));
+    return (row) => test(csvCellText(row, column));
+  }
+
+  if (!query.hasOperator) {
+    return (row) => fuzzyCsvText(csvCellText(row, column), operand);
+  }
+
+  if (operand === '') {
+    if (operator === '=') return (row) => csvCellText(row, column).trim() === '';
+    if (operator === '!=') return (row) => csvCellText(row, column).trim() !== '';
+    return () => false;
+  }
+
+  const info = csvColumnFilterInfo(data, column);
+  if (info.kind === 'numeric') {
+    const target = parseCsvNumber(operand);
+    if (target === null) return csvTextCondition(column, operator, operand, true);
+    return (row) => {
+      const value = parseCsvNumber(csvCellText(row, column));
+      return value !== null && compareCsvOrder(value, target, operator);
+    };
+  }
+  if (info.kind === 'date') {
+    const target = parseCsvDate(operand, info.dateOrder);
+    if (target === null) return csvTextCondition(column, operator, operand, true);
+    return (row) => {
+      const value = parseCsvDate(csvCellText(row, column), info.dateOrder);
+      return value !== null && compareCsvOrder(value, target, operator);
+    };
+  }
+  return csvTextCondition(column, operator, operand, false);
+}
+
+function activeCsvFilters() {
+  const filters = state.csvFilters || {};
+  return Object.keys(filters)
+    .map((key) => ({
+      column: Number(key),
+      query: String(filters[key] == null ? '' : filters[key]).trim(),
+    }))
+    .filter((entry) => Number.isInteger(entry.column) && entry.query !== '');
+}
+
+function hasActiveCsvFilters() {
+  return activeCsvFilters().length > 0;
+}
+
+function clearCsvFilters() {
+  state.csvFilters = {};
+}
+
+function pruneCsvFilters(cols) {
+  if (!state.csvFilters) {
+    state.csvFilters = {};
+    return;
+  }
+  Object.keys(state.csvFilters).forEach((key) => {
+    const column = Number(key);
+    if (!Number.isInteger(column) || column < 0 || column >= cols) {
+      delete state.csvFilters[key];
+    }
+  });
+}
+
+// Returns a shallow copy of the parsed data with only the rows that match the
+// active column filters. The header, column count and delimiter are kept.
+function filteredCsvData(data) {
+  const filters = activeCsvFilters();
+  if (!filters.length) return data;
+  const conditions = filters.map((entry) => buildCsvFilterCondition(data, entry));
+  const dataRows = data.dataRows.filter((row) =>
+    conditions.every((condition) => condition(row))
+  );
+  return Object.assign({}, data, { dataRows });
+}
+
+function csvColumnIsValid(column) {
+  if (!Number.isInteger(column)) return false;
+  if (!state.csvStats) return column >= 0;
+  return column >= 0 && column < state.csvStats.cols;
+}
+
+function preferredCsvFilterColumn() {
+  if (csvColumnIsValid(state.csvActiveColumn)) return state.csvActiveColumn;
+  for (let i = state.csvColumns.length - 1; i >= 0; i--) {
+    if (csvColumnIsValid(state.csvColumns[i])) return state.csvColumns[i];
+  }
+  if (state.csvStats && state.csvStats.cols > 0) return 0;
+  return null;
+}
+
+function syncCsvFilterButton() {
+  if (!dom.csvFilterBtn) return;
+  const isCsv = state.kind === 'csv';
+  const visible = !!state.csvFiltersVisible;
+  const count = isCsv ? activeCsvFilters().length : 0;
+  dom.csvFilterBtn.hidden = !isCsv || state.mode === 'edit';
+  dom.csvFilterBtn.setAttribute('aria-expanded', String(visible));
+  dom.csvFilterBtn.classList.toggle('has-filters', count > 0);
+  dom.csvFilterBtn.title = (visible ? 'Hide' : 'Show') + ' column filters';
+  if (dom.csvFilterLabel) {
+    dom.csvFilterLabel.textContent = count ? 'Filters · ' + count : 'Filters';
+  }
+}
+
+function setCsvFiltersVisible(show, focusColumn) {
+  const next = !!show;
+  const changed = state.csvFiltersVisible !== next;
+  state.csvFiltersVisible = next;
+  if (!next) {
+    state.pendingCsvFilterFocus = null;
+  } else if (changed || focusColumn != null) {
+    const column = focusColumn != null ? focusColumn : preferredCsvFilterColumn();
+    state.pendingCsvFilterFocus = Number.isInteger(column)
+      ? { column, caret: null }
+      : null;
+  }
+  syncCsvFilterButton();
+  if (changed && state.kind === 'csv' && state.hasDoc && state.mode !== 'edit') {
+    scheduleRender(true);
+  }
+}
+
+function markCsvActiveColumn(column) {
+  if (!dom.preview) return;
+  dom.preview
+    .querySelectorAll('.csv-table th.active, .csv-table td.col-active')
+    .forEach((element) => element.classList.remove('active', 'col-active'));
+  if (state.csvColumns.includes(column)) return;
+  dom.preview
+    .querySelectorAll('.csv-table tbody td[data-column="' + column + '"]')
+    .forEach((cell) => cell.classList.add('col-active'));
+  const sortButton = dom.preview.querySelector(
+    '.csv-table .csv-sort[data-column="' + column + '"]'
+  );
+  const header = sortButton && sortButton.closest('th');
+  if (header) header.classList.add('active');
+}
+
+function handleCsvCellMouseDown(event) {
+  if (state.kind !== 'csv' || event.button !== 0) return;
+  const cell = event.target.closest('#preview .csv-table tbody td[data-column]');
+  if (!cell) return;
+  const column = Number(cell.getAttribute('data-column'));
+  if (!Number.isInteger(column)) return;
+  state.csvActiveColumn = column;
+  markCsvActiveColumn(column);
+  const focused = document.activeElement;
+  if (focused && focused !== document.body && isTypingTarget(focused)) {
+    try {
+      focused.blur();
+    } catch (e) {}
+  }
+}
+
+function handleCsvFilterStartTyping(event) {
+  if (event.defaultPrevented || event.isComposing) return;
+  if (state.kind !== 'csv' || !state.hasDoc || state.mode === 'edit') return;
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (typeof event.key !== 'string' || event.key.length !== 1 || event.key === ' ') return;
+  if (isTypingTarget(event.target)) return;
+  if (
+    !dom.lightbox.hidden ||
+    !dom.chartOverlay.hidden ||
+    !dom.shortcuts.hidden ||
+    !dom.csvPanel.hidden
+  ) {
+    return;
+  }
+
+  let column = state.csvActiveColumn;
+  if (!csvColumnIsValid(column)) {
+    column = state.csvColumns.length ? state.csvColumns[state.csvColumns.length - 1] : null;
+  }
+  if (!csvColumnIsValid(column)) return;
+
+  event.preventDefault();
+  if (!state.csvFilters) state.csvFilters = {};
+  state.csvFiltersVisible = true;
+  state.csvFilters[column] = event.key;
+  state.pendingCsvFilterFocus = { column, caret: event.key.length };
+  syncCsvFilterButton();
+  scheduleRender(true);
+}
+
+function setupCsvFilters() {
+  if (dom.csvFilterBtn) {
+    dom.csvFilterBtn.addEventListener('click', () => {
+      setCsvFiltersVisible(!state.csvFiltersVisible);
+    });
+  }
+  document.addEventListener('keydown', handleCsvFilterStartTyping);
+}
+
+function focusCsvFilterInput(input, start, end, selectAll) {
+  if (!input) return;
+  try {
+    input.focus({ preventScroll: true });
+  } catch (e) {
+    try {
+      input.focus();
+    } catch (e2) {}
+  }
+  try {
+    if (selectAll) input.select();
+    else if (start != null && typeof input.setSelectionRange === 'function') {
+      input.setSelectionRange(start, end == null ? start : end);
+    }
+  } catch (e) {}
+}
+
 function updateCsvPanelNote() {
   if (!dom.csvDetected) return;
   const stats = state.csvStats;
@@ -739,6 +1273,18 @@ function updateCsvChartButton(data, available) {
 
 function renderCsvPreview(source) {
   state.taskMap = [];
+  const activeElement = document.activeElement;
+  const filterFocus =
+    activeElement &&
+    activeElement.classList &&
+    activeElement.classList.contains('csv-filter') &&
+    dom.preview.contains(activeElement)
+      ? {
+          column: activeElement.getAttribute('data-column'),
+          start: activeElement.selectionStart,
+          end: activeElement.selectionEnd,
+        }
+      : null;
   const data = computeCsvData(source);
 
   const seenColumns = new Set();
@@ -757,27 +1303,36 @@ function renderCsvPreview(source) {
   if (state.csvSort && (state.csvSort.column < 0 || state.csvSort.column >= data.cols)) {
     state.csvSort = null;
   }
+  if (
+    state.csvActiveColumn != null &&
+    (state.csvActiveColumn < 0 || state.csvActiveColumn >= data.cols)
+  ) {
+    state.csvActiveColumn = null;
+  }
+  pruneCsvFilters(data.cols);
+  const filtered = filteredCsvData(data);
 
   const numericSelected = state.csvColumns.filter((column) => {
-    const info = analyzeCsvColumn(data, column);
+    const info = analyzeCsvColumn(filtered, column);
     return info && info.type === 'numeric';
   });
   const chartAvailable =
     state.csvColumns.length === 1
-      ? !!analyzeCsvColumn(data, state.csvColumns[0])
+      ? !!analyzeCsvColumn(filtered, state.csvColumns[0])
       : state.csvColumns.length > 1 && numericSelected.length > 0;
   updateCsvChartButton(data, chartAvailable);
 
-  const allRows = sortCsvRows(data, state.csvSort);
+  const allRows = sortCsvRows(filtered, state.csvSort);
   const shownRows = allRows.slice(0, CSV_MAX_ROWS);
   const shownCols = Math.min(data.cols, CSV_MAX_COLS);
   state.csvStats = {
     rows: data.dataRows.length,
+    filteredRows: filtered.dataRows.length,
     cols: data.cols,
     ragged: data.ragged,
     delimiter: data.delimiter,
     header: !!data.header,
-    truncatedRows: data.dataRows.length - shownRows.length,
+    truncatedRows: filtered.dataRows.length - shownRows.length,
     truncatedCols: data.cols - shownCols,
   };
 
@@ -792,8 +1347,8 @@ function renderCsvPreview(source) {
       'Showing the first ' +
         formatCount(CSV_MAX_ROWS) +
         ' of ' +
-        formatCount(data.dataRows.length) +
-        ' data rows.'
+        formatCount(filtered.dataRows.length) +
+        (hasActiveCsvFilters() ? ' matching data rows.' : ' data rows.')
     );
   }
   if (state.csvStats.truncatedCols > 0) {
@@ -823,6 +1378,27 @@ function renderCsvPreview(source) {
     view.appendChild(notice);
   }
 
+  const filtering = hasActiveCsvFilters();
+  if (filtering) {
+    const bar = document.createElement('div');
+    bar.className = 'csv-filter-bar';
+    const summary = document.createElement('span');
+    summary.className = 'csv-filter-summary';
+    summary.textContent =
+      'Showing ' +
+      formatCount(filtered.dataRows.length) +
+      ' of ' +
+      formatCount(data.dataRows.length) +
+      (data.dataRows.length === 1 ? ' row' : ' rows');
+    const clear = document.createElement('button');
+    clear.type = 'button';
+    clear.className = 'csv-filter-clear';
+    clear.textContent = 'Clear filters';
+    clear.title = 'Clear all column filters';
+    bar.append(summary, clear);
+    view.appendChild(bar);
+  }
+
   if (!data.rows.length || data.cols === 0) {
     const empty = document.createElement('div');
     empty.className = 'csv-empty';
@@ -847,6 +1423,7 @@ function renderCsvPreview(source) {
       const sortState =
         state.csvSort && state.csvSort.column === column ? state.csvSort : null;
       if (selected) th.classList.add('selected');
+      if (state.csvActiveColumn === column && !selected) th.classList.add('active');
       if (!data.header || String(data.header[column] || '').trim() === '') {
         th.classList.add('synthetic');
       }
@@ -875,6 +1452,39 @@ function renderCsvPreview(source) {
       sortButton.append(labelSpan, indicator);
       inner.appendChild(sortButton);
       th.appendChild(inner);
+
+      if (state.csvFiltersVisible) {
+        const filterWrap = document.createElement('div');
+        filterWrap.className = 'csv-filter-wrap';
+        const filterInput = document.createElement('input');
+        filterInput.type = 'search';
+        filterInput.className = 'csv-filter';
+        filterInput.placeholder = 'Filter';
+        const filterValue =
+          state.csvFilters && state.csvFilters[column] != null
+            ? String(state.csvFilters[column])
+            : '';
+        filterInput.value = filterValue;
+        const filterQuery = filterValue.trim() ? parseCsvFilterQuery(filterValue) : null;
+        const invalidRegex = !!(filterQuery && filterQuery.regexLike && !filterQuery.regex);
+        if (invalidRegex) {
+          filterInput.classList.add('invalid');
+          filterInput.setAttribute('aria-invalid', 'true');
+        }
+        const filterHelp =
+          'Filter by ' +
+          label +
+          ' — numbers/dates: >, >=, <, <=, !=, = · text: fuzzy, /regex/ or re:pattern';
+        filterInput.title = invalidRegex
+          ? 'Invalid regular expression · ' + filterHelp
+          : filterHelp;
+        filterInput.setAttribute('data-column', String(column));
+        filterInput.setAttribute('aria-label', 'Filter by ' + label);
+        filterInput.spellcheck = false;
+        filterInput.autocomplete = 'off';
+        filterWrap.appendChild(filterInput);
+        th.appendChild(filterWrap);
+      }
       headRow.appendChild(th);
     }
     thead.appendChild(headRow);
@@ -897,7 +1507,9 @@ function renderCsvPreview(source) {
             ? ''
             : String(row[column]);
         td.textContent = value;
+        td.setAttribute('data-column', String(column));
         if (state.csvColumns.includes(column)) td.classList.add('col-selected');
+        else if (state.csvActiveColumn === column) td.classList.add('col-active');
         if (CSV_NUMERIC_RE.test(value.trim())) td.classList.add('numeric');
         tr.appendChild(td);
       }
@@ -905,6 +1517,12 @@ function renderCsvPreview(source) {
     });
     table.appendChild(tbody);
     view.appendChild(table);
+    if (filtering && !shownRows.length) {
+      const empty = document.createElement('div');
+      empty.className = 'csv-empty';
+      empty.textContent = 'No rows match the current filters.';
+      view.appendChild(empty);
+    }
   }
 
   dom.preview.replaceChildren(view);
@@ -923,6 +1541,28 @@ function renderCsvPreview(source) {
     dom.previewPane.scrollLeft = previousLeft;
   }
 
+  if (filterFocus) {
+    const next = view.querySelector(
+      '.csv-filter[data-column="' + filterFocus.column + '"]'
+    );
+    focusCsvFilterInput(next, filterFocus.start, filterFocus.end, false);
+  }
+
+  if (state.pendingCsvFilterFocus) {
+    const pendingFocus = state.pendingCsvFilterFocus;
+    state.pendingCsvFilterFocus = null;
+    const next = view.querySelector(
+      '.csv-filter[data-column="' + pendingFocus.column + '"]'
+    );
+    focusCsvFilterInput(
+      next,
+      pendingFocus.caret,
+      pendingFocus.caret,
+      pendingFocus.caret == null
+    );
+  }
+
+  syncCsvFilterButton();
   updateCsvPanelNote();
   updateStats();
 }
@@ -1341,10 +1981,24 @@ function updateStats() {
     const stats = state.csvStats;
     const type = isTsvDocument() ? 'TSV' : 'CSV';
     if (stats) {
+      const totalRows = stats.rows;
+      const visibleRows =
+        typeof stats.filteredRows === 'number' ? stats.filteredRows : totalRows;
+      const rowText =
+        visibleRows === totalRows
+          ? formatCount(totalRows) + (totalRows === 1 ? ' row' : ' rows')
+          : formatCount(visibleRows) +
+            ' of ' +
+            formatCount(totalRows) +
+            (totalRows === 1 ? ' row' : ' rows');
       dom.statusStats.textContent =
-        formatCount(stats.rows) + (stats.rows === 1 ? ' row' : ' rows') +
+        rowText +
         ' · ' + formatCount(stats.cols) + (stats.cols === 1 ? ' column' : ' columns');
-      dom.statusRead.textContent = type + ' · ' + delimiterName(stats.delimiter);
+      dom.statusRead.textContent =
+        type +
+        ' · ' +
+        delimiterName(stats.delimiter) +
+        (visibleRows === totalRows ? '' : ' · filtered');
     } else {
       dom.statusStats.textContent = type;
       dom.statusRead.textContent = type;
@@ -1370,6 +2024,9 @@ function setDocumentKind(kind) {
   const isCsv = next === 'csv';
   state.csvStats = null;
   state.csvSort = null;
+  state.csvActiveColumn = null;
+  state.pendingCsvFilterFocus = null;
+  clearCsvFilters();
   clearCsvSelection();
   state.chartX = 'row';
   if (dom.chartOverlay && !dom.chartOverlay.hidden) closeCsvChart();
@@ -1382,6 +2039,7 @@ function setDocumentKind(kind) {
   }
 
   if (dom.csvSettingsBtn) dom.csvSettingsBtn.hidden = !isCsv;
+  syncCsvFilterButton();
   if (!isCsv) {
     closeCsvPanel();
     if (dom.previewPane) dom.previewPane.scrollLeft = 0;
@@ -1638,6 +2296,7 @@ function applyMode(mode, opts) {
   state.mode = mode;
   document.body.classList.remove('mode-edit', 'mode-split', 'mode-preview');
   document.body.classList.add('mode-' + mode);
+  syncCsvFilterButton();
 
   if (options.persist !== false) store(STORE.mode, mode);
 
@@ -1726,6 +2385,14 @@ function handlePreviewClick(event) {
         native.send('open-external', { uri: url.href });
       }
     }
+    return;
+  }
+
+  const clearFilters = event.target.closest('#preview .csv-filter-clear');
+  if (clearFilters) {
+    event.preventDefault();
+    clearCsvFilters();
+    scheduleRender(true);
     return;
   }
 
@@ -2017,15 +2684,46 @@ function togglePreviewTask(checkbox) {
   );
 }
 
+function handleCsvFilterInput(event) {
+  const input = event.target.closest('.csv-filter');
+  if (!input) return;
+  const column = Number(input.getAttribute('data-column'));
+  if (!Number.isInteger(column)) return;
+  if (!state.csvFilters) state.csvFilters = {};
+  if (input.value.trim() === '') delete state.csvFilters[column];
+  else state.csvFilters[column] = input.value;
+  scheduleRender(false);
+}
+
+function handleCsvFilterKeydown(event) {
+  const input = event.target.closest('.csv-filter');
+  if (!input || event.key !== 'Escape') return;
+  if (input.value === '') return;
+  event.preventDefault();
+  event.stopPropagation();
+  input.value = '';
+  const column = Number(input.getAttribute('data-column'));
+  if (Number.isInteger(column) && state.csvFilters) delete state.csvFilters[column];
+  scheduleRender(true);
+}
+
 function handleCsvColumnClick(column, event) {
   if (event.ctrlKey || event.metaKey) {
     const index = state.csvColumns.indexOf(column);
-    if (index === -1) state.csvColumns.push(column);
-    else state.csvColumns.splice(index, 1);
+    if (index === -1) {
+      state.csvColumns.push(column);
+      state.csvActiveColumn = column;
+    } else {
+      state.csvColumns.splice(index, 1);
+      state.csvActiveColumn = state.csvColumns.length
+        ? state.csvColumns[state.csvColumns.length - 1]
+        : null;
+    }
     scheduleRender(true);
     return;
   }
 
+  state.csvActiveColumn = column;
   const single = state.csvColumns.length === 1 && state.csvColumns[0] === column;
   if (!single) {
     state.csvColumns = [column];
@@ -2759,7 +3457,7 @@ function multiLineChartSvg(data, selected, x, yColumns) {
 
 function drawCsvChart() {
   if (!dom.chartOverlay || dom.chartOverlay.hidden) return;
-  const data = computeCsvData(editor.getValue());
+  const data = filteredCsvData(computeCsvData(editor.getValue()));
   const selected = state.csvColumns;
   if (selected.length < 2) return;
 
@@ -2824,6 +3522,8 @@ function drawCsvChart() {
 function openCsvChart() {
   if (state.kind !== 'csv' || !state.hasDoc) return;
   const data = computeCsvData(editor.getValue());
+  pruneCsvFilters(data.cols);
+  const filtered = filteredCsvData(data);
   state.csvColumns = state.csvColumns.filter(
     (column) => Number.isInteger(column) && column >= 0 && column < data.cols
   );
@@ -2837,7 +3537,7 @@ function openCsvChart() {
 
   if (selected.length === 1) {
     const column = selected[0];
-    const info = analyzeCsvColumn(data, column);
+    const info = analyzeCsvColumn(filtered, column);
     if (!info) {
       closeCsvChart();
       showToast('No chart is available for this column', '', 1800);
@@ -2896,7 +3596,7 @@ function openCsvChart() {
   }
 
   const numericSelected = selected.filter((column) => {
-    const info = analyzeCsvColumn(data, column);
+    const info = analyzeCsvColumn(filtered, column);
     return info && info.type === 'numeric';
   });
   if (!numericSelected.length) {
@@ -2905,9 +3605,9 @@ function openCsvChart() {
     return;
   }
 
-  state.chartX = inferChartX(data, selected);
+  state.chartX = inferChartX(filtered, selected);
   dom.chartControls.hidden = false;
-  populateChartX(data, selected);
+  populateChartX(filtered, selected);
   drawCsvChart();
   try { dom.chartClose.focus(); } catch (e) {}
 }
@@ -2976,6 +3676,9 @@ function closeOverlays() {
 
 function setupOverlays() {
   dom.preview.addEventListener('click', handlePreviewClick);
+  dom.preview.addEventListener('mousedown', handleCsvCellMouseDown);
+  dom.preview.addEventListener('input', handleCsvFilterInput);
+  dom.preview.addEventListener('keydown', handleCsvFilterKeydown);
   dom.shortcuts.addEventListener('click', (event) => {
     if (event.target === dom.shortcuts) closeOverlays();
   });
@@ -3022,6 +3725,7 @@ function refreshCsvStatsOnly() {
   const data = computeCsvData(editor.getValue());
   state.csvStats = {
     rows: data.dataRows.length,
+    filteredRows: data.dataRows.length,
     cols: data.cols,
     ragged: data.ragged,
     delimiter: data.delimiter,
@@ -3078,6 +3782,7 @@ function setupCsvSettings() {
   dom.csvDelimiter.addEventListener('change', () => {
     const value = dom.csvDelimiter.value;
     state.csvSort = null;
+    clearCsvFilters();
     clearCsvSelection();
     if (value === 'custom') {
       dom.csvCustomField.hidden = false;
@@ -3093,6 +3798,7 @@ function setupCsvSettings() {
 
   dom.csvCustom.addEventListener('input', () => {
     state.csvSort = null;
+    clearCsvFilters();
     clearCsvSelection();
     state.csvSettings.delimiter = dom.csvCustom.value.slice(0, 3) || ',';
     dom.csvDelimiter.value = 'custom';
@@ -3103,6 +3809,7 @@ function setupCsvSettings() {
 
   dom.csvQuote.addEventListener('change', () => {
     state.csvSort = null;
+    clearCsvFilters();
     clearCsvSelection();
     state.csvSettings.quote = dom.csvQuote.value;
     csvSettingsChanged();
@@ -3119,6 +3826,7 @@ function setupCsvSettings() {
     element.addEventListener('change', () => {
       if (key === 'header') {
         state.csvSort = null;
+        clearCsvFilters();
         clearCsvSelection();
       }
       state.csvSettings[key] = element.checked;
@@ -3128,6 +3836,7 @@ function setupCsvSettings() {
 
   dom.csvReset.addEventListener('click', () => {
     state.csvSort = null;
+    clearCsvFilters();
     clearCsvSelection();
     state.csvSettings = Object.assign({}, CSV_DEFAULTS);
     saveCsvSettings();
@@ -3295,6 +4004,7 @@ window.mdtool = {
       setDocumentKind(nextKind);
     } else if (data.path && data.path !== oldPath && state.kind === 'csv') {
       state.csvSort = null;
+      clearCsvFilters();
       clearCsvSelection();
     }
     state.dirty = editor.getValue() !== state.savedText;
@@ -3529,6 +4239,8 @@ function cacheDom() {
   dom.viewerClose = document.getElementById('viewer-close');
   dom.shortcuts = document.getElementById('shortcuts');
   dom.csvSettingsBtn = document.getElementById('csv-settings-btn');
+  dom.csvFilterBtn = document.getElementById('csv-filter-btn');
+  dom.csvFilterLabel = document.getElementById('csv-filter-label');
   dom.csvPanel = document.getElementById('csv-panel');
   dom.csvPanelClose = document.getElementById('csv-panel-close');
   dom.csvDelimiter = document.getElementById('csv-delimiter');
@@ -3572,6 +4284,7 @@ function boot() {
   setupKeyboard();
   setupCsvSettings();
   setupCsvChart();
+  setupCsvFilters();
 
   setSplit(state.split, false);
   applyMode(state.mode, { persist: false, notify: false });
