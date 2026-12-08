@@ -17,6 +17,8 @@ network access required.
   delimiters. Code spans and code fences are never treated as math.
 - GFM tables, task lists, strikethrough, autolinks, syntax-highlighted
   code blocks and local images.
+- Click task-list checkboxes directly in the preview; changes are written back
+  to the Markdown source and can be undone.
 - Click any image or Mermaid diagram for a focused viewer with wheel/button
   zoom, drag-to-pan, fit-to-screen and actual-size controls.
 - Front matter is hidden from the preview but preserved in the editor.

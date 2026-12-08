@@ -60,6 +60,8 @@ const state = {
   pendingSave: null,
   rev: 0,
   renderToken: 0,
+  taskMap: [],
+  taskFocus: null,
   mermaidTheme: null,
   resetScroll: true,
   pendingPreviewScroll: null,
@@ -384,6 +386,102 @@ function slugify(text) {
   return slug || 'section';
 }
 
+const TASK_LINE_RE = /(^|\n)[ \t]*(?:>[ \t]*)*(?:[-*+]|\d+[.)])[ \t]+\[[ xX]\](?=\s|$)/m;
+
+function normalizeTaskLine(line) {
+  return line.replace(/^(\s*>\s?)+/, '').trim();
+}
+
+function taskSourceForEditor(source) {
+  const previewSource = stripFrontmatter(source);
+  const removed = source.slice(0, source.length - previewSource.length);
+  return {
+    source: previewSource,
+    offset: (removed.match(/\n/g) || []).length,
+  };
+}
+
+function buildTaskMap(source, lineOffset) {
+  if (!window.marked || !TASK_LINE_RE.test(source)) return [];
+  let tokens;
+  try {
+    tokens = window.marked.lexer(source);
+  } catch (e) {
+    return [];
+  }
+
+  const tasks = [];
+  const walk = (tokenList, depth) => {
+    for (const token of tokenList || []) {
+      if (token.type === 'list') {
+        for (const item of token.items || []) {
+          if (item.task) {
+            tasks.push({
+              rawFirst: normalizeTaskLine((item.raw || '').split('\n')[0]),
+              checked: !!item.checked,
+              depth,
+            });
+          }
+          if (item.tokens) walk(item.tokens, depth + 1);
+          if (item.items) walk(item.items, depth + 1);
+        }
+      } else if (token.tokens) {
+        walk(token.tokens, depth + 1);
+      }
+    }
+  };
+  walk(tokens, 0);
+
+  const lines = source.split('\n');
+  const fenced = new Set();
+  let fence = null;
+  lines.forEach((line, index) => {
+    if (fence) {
+      fenced.add(index);
+      const close = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/);
+      if (close && close[1][0] === fence.ch && close[1].length >= fence.len) {
+        fence = null;
+      }
+      return;
+    }
+    const open = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (open) {
+      fence = { ch: open[1][0], len: open[1].length };
+      fenced.add(index);
+    }
+  });
+
+  const entries = [];
+  let cursor = 0;
+  for (const task of tasks) {
+    let found = -1;
+    for (let i = cursor; i < lines.length; i++) {
+      if (fenced.has(i)) continue;
+      const line = lines[i];
+      if (normalizeTaskLine(line) !== task.rawFirst) continue;
+      // A top-level task indented by four spaces is likely an indented code block.
+      if (task.depth === 0 && /^( {4,}|\t)/.test(line.replace(/^(\s*>\s?)+/, ''))) continue;
+      const marker = line.match(/\[([ xX])\]/);
+      if (!marker) continue;
+      if ((marker[1].toLowerCase() === 'x') !== task.checked) continue;
+      found = i;
+      break;
+    }
+    if (found === -1) continue;
+    const line = lines[found];
+    const marker = line.match(/\[([ xX])\]/);
+    if (!marker) continue;
+    entries.push({
+      line: found + (lineOffset || 0),
+      ch: marker.index + 1,
+      checked: task.checked,
+      rawFirst: task.rawFirst,
+    });
+    cursor = found + 1;
+  }
+  return entries;
+}
+
 function enhancePreview() {
   const used = new Set();
   dom.preview.querySelectorAll('h1,h2,h3,h4,h5,h6').forEach((h) => {
@@ -410,12 +508,35 @@ function enhancePreview() {
   });
 
   dom.preview.querySelectorAll('input').forEach((input) => {
-    if (input.type !== 'checkbox') {
-      input.remove();
-    } else {
-      input.disabled = true;
-    }
+    if (input.type !== 'checkbox') input.remove();
   });
+  dom.preview.querySelectorAll('input[type="checkbox"]').forEach((input) => {
+    input.disabled = true;
+    input.removeAttribute('data-task-index');
+  });
+  let taskIndex = 0;
+  dom.preview.querySelectorAll('li.task-item > input[type="checkbox"]').forEach((input) => {
+    const task = state.taskMap[taskIndex];
+    if (task && input.checked === task.checked) {
+      input.disabled = false;
+      input.removeAttribute('disabled');
+      input.tabIndex = 0;
+      input.setAttribute('data-task-index', String(taskIndex));
+      input.title = 'Toggle task';
+      const itemText = input.parentElement
+        ? input.parentElement.textContent.replace(/\s+/g, ' ').trim().slice(0, 80)
+        : '';
+      input.setAttribute('aria-label', itemText ? 'Toggle: ' + itemText : 'Toggle task');
+    }
+    taskIndex++;
+  });
+  if (state.taskFocus !== null) {
+    const focusIndex = state.taskFocus;
+    state.taskFocus = null;
+    const inputs = dom.preview.querySelectorAll('li.task-item > input[type="checkbox"]');
+    const target = inputs[focusIndex];
+    if (target && !target.disabled) target.focus({ preventScroll: true });
+  }
 
   dom.preview.querySelectorAll('a[href]').forEach((a) => {
     a.setAttribute('rel', 'noopener noreferrer');
@@ -598,7 +719,9 @@ async function renderPreview(force, options) {
   }
   if (token !== state.renderToken) return;
 
-  const extracted = extractMath(stripFrontmatter(source));
+  const taskSource = taskSourceForEditor(source);
+  state.taskMap = buildTaskMap(taskSource.source, taskSource.offset);
+  const extracted = extractMath(taskSource.source);
   math = extracted.chunks;
 
   let html;
@@ -986,6 +1109,12 @@ function handlePreviewClick(event) {
     return;
   }
 
+  const taskCheckbox = event.target.closest('#preview input[type="checkbox"][data-task-index]');
+  if (taskCheckbox) {
+    togglePreviewTask(taskCheckbox);
+    return;
+  }
+
   const diagram = event.target.closest('#preview .mermaid');
   if (diagram) {
     const svg = diagram.querySelector('svg');
@@ -1226,6 +1355,41 @@ function handleViewerKey(event) {
   if (key === 'ArrowDown') { event.preventDefault(); panViewerBy(0, -60); return; }
 }
 
+function togglePreviewTask(checkbox) {
+  const index = Number(checkbox.getAttribute('data-task-index'));
+  let task = state.taskMap[index];
+  if (!task) return;
+
+  let lineText = editor.getLine(task.line) || '';
+  const validMarker = lineText.charAt(task.ch - 1) === '[' &&
+                      lineText.charAt(task.ch + 1) === ']';
+  if (normalizeTaskLine(lineText) !== task.rawFirst || !validMarker) {
+    // The editor moved between rendering and clicking; remap safely.
+    const taskSource = taskSourceForEditor(editor.getValue());
+    state.taskMap = buildTaskMap(taskSource.source, taskSource.offset);
+    task = state.taskMap[index];
+    if (!task) {
+      showToast('This task moved; try again.', '', 1800);
+      return;
+    }
+    lineText = editor.getLine(task.line) || '';
+  }
+
+  const marker = lineText.charAt(task.ch);
+  if (!/[ xX]/.test(marker)) {
+    showToast('Could not update this task.', 'error', 1800);
+    return;
+  }
+  const next = checkbox.checked ? 'x' : ' ';
+  if (marker === next) return;
+  state.taskFocus = index;
+  editor.replaceRange(
+    next,
+    { line: task.line, ch: task.ch },
+    { line: task.line, ch: task.ch + 1 }
+  );
+}
+
 function openShortcuts() {
   if (!dom.lightbox.hidden) closeOverlays();
   dom.shortcuts.hidden = false;
@@ -1331,6 +1495,7 @@ window.mdtool = {
     const oldPreviewTop = dom.previewPane.scrollTop;
 
     state.hasDoc = true;
+    state.taskFocus = null;
     state.docPath = data.path || null;
     state.docName = data.name || 'Untitled';
     state.baseHref = data.baseHref || state.cwdHref || '';
@@ -1453,6 +1618,13 @@ window.mdtool = {
       }
       const clone = dom.preview.cloneNode(true);
       clone.querySelectorAll('.copy-btn').forEach((button) => button.remove());
+      clone.querySelectorAll('input[type="checkbox"]').forEach((input) => {
+        input.disabled = true;
+        input.setAttribute('disabled', '');
+        input.removeAttribute('data-task-index');
+        input.removeAttribute('tabindex');
+        input.removeAttribute('title');
+      });
       native.send('export-data', {
         html: clone.innerHTML,
         title: state.docName || 'Untitled',
@@ -1633,6 +1805,7 @@ function boot() {
     fitViewer,
     zoomViewer,
     setViewerScale,
+    buildTaskMap,
   };
 }
 
