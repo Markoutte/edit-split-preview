@@ -1,4 +1,4 @@
-//! Native window: GTK 3 shell + WebKit2 webview + file/dialog bridge.
+//! Native window: GTK 3 shell + tabbed WebKit2 documents + file/dialog bridge.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -26,9 +26,34 @@ pub type SharedWindow = Rc<RefCell<Window>>;
 type SaveThen = Option<Box<dyn FnOnce(bool)>>;
 type ActionCallback = fn(&SharedWindow);
 
+#[derive(Clone)]
+enum PendingDoc {
+    Path(PathBuf),
+    Empty,
+}
+
+struct Tab {
+    id: u64,
+    webview: WebView,
+    label: gtk::Box,
+    title_label: gtk::Label,
+    ready: bool,
+    initialized: bool,
+    pending: Option<PendingDoc>,
+    path: Option<PathBuf>,
+    saved_text: String,
+    eol: String,
+    dirty: bool,
+    has_doc: bool,
+    monitor: Option<gio::FileMonitor>,
+    monitor_source: Option<glib::SourceId>,
+    missing_notified: bool,
+    external_seen: Option<String>,
+}
+
 pub struct Window {
     pub window: gtk::ApplicationWindow,
-    webview: WebView,
+    notebook: gtk::Notebook,
     save_button: gtk::Button,
     theme_button: gtk::Button,
     max_button: gtk::Button,
@@ -37,30 +62,22 @@ pub struct Window {
     actions: HashMap<&'static str, gio::SimpleAction>,
     css_provider: gtk::CssProvider,
 
+    tabs: Vec<Tab>,
+    next_tab_id: u64,
+
     assets: PathBuf,
     index_uri: String,
     debug: bool,
     system_theme: String,
     current_theme: String,
+    mode: String,
+    zoom: f64,
 
-    path: Option<PathBuf>,
-    saved_text: String,
-    eol: String,
-    dirty: bool,
-    has_doc: bool,
-    web_ready: bool,
-    pending_path: Option<PathBuf>,
     saving: bool,
     dialog: Option<gtk::NativeDialog>,
     prompting: bool,
     closing: bool,
     force_close: bool,
-    monitor: Option<gio::FileMonitor>,
-    monitor_source: Option<glib::SourceId>,
-    missing_notified: bool,
-    external_seen: Option<String>,
-    initialized: bool,
-    pending_drop: Option<PathBuf>,
     syncing_modes: bool,
 }
 
@@ -73,23 +90,13 @@ impl Window {
         window.set_title(APP_NAME);
         window.style_context().add_class("flat-window");
 
-        let webview = WebView::new();
-        webview.set_hexpand(true);
-        webview.set_vexpand(true);
-        if let Some(context) = webview.context() {
-            context.set_cache_model(CacheModel::DocumentViewer);
-        }
-        if let Some(settings) = WebViewExt::settings(&webview) {
-            settings.set_allow_file_access_from_file_urls(true);
-            settings.set_enable_html5_local_storage(true);
-            settings.set_enable_smooth_scrolling(true);
-            settings.set_enable_developer_extras(debug);
-            settings.set_enable_write_console_messages_to_stdout(debug);
-            settings.set_javascript_can_access_clipboard(true);
-        }
-        if let Ok(rgba) = gdk::RGBA::parse(background_color(&system_theme)) {
-            webview.set_background_color(&rgba);
-        }
+        let notebook = gtk::Notebook::new();
+        notebook.style_context().add_class("doc-tabs");
+        notebook.set_scrollable(true);
+        notebook.set_show_border(false);
+        notebook.set_show_tabs(false);
+        notebook.set_hexpand(true);
+        notebook.set_vexpand(true);
 
         let header = gtk::HeaderBar::new();
         header.set_show_close_button(false);
@@ -175,7 +182,7 @@ impl Window {
 
         let shared = Rc::new(RefCell::new(Window {
             window: window.clone(),
-            webview: webview.clone(),
+            notebook: notebook.clone(),
             save_button: save_button.clone(),
             theme_button: theme_button.clone(),
             max_button: max_button.clone(),
@@ -183,29 +190,20 @@ impl Window {
             mode_buttons,
             actions: HashMap::new(),
             css_provider,
+            tabs: Vec::new(),
+            next_tab_id: 1,
             assets: assets.to_path_buf(),
             index_uri,
             debug,
             system_theme: system_theme.clone(),
             current_theme: system_theme,
-            path: None,
-            saved_text: String::new(),
-            eol: "\n".to_string(),
-            dirty: false,
-            has_doc: false,
-            web_ready: false,
-            pending_path: None,
+            mode: "split".to_string(),
+            zoom: 1.0,
             saving: false,
             dialog: None,
             prompting: false,
             closing: false,
             force_close: false,
-            monitor: None,
-            monitor_source: None,
-            missing_notified: false,
-            external_seen: None,
-            initialized: false,
-            pending_drop: None,
             syncing_modes: false,
         }));
 
@@ -229,7 +227,7 @@ impl Window {
             let weak = Rc::downgrade(&shared);
             theme_button.connect_clicked(move |_| {
                 if let Some(win) = weak.upgrade() {
-                    Window::js_call(&win, "toggleTheme", None);
+                    Window::js_call_active(&win, "toggleTheme", None);
                 }
             });
         }
@@ -276,13 +274,25 @@ impl Window {
                         button.set_active(true);
                         win.borrow_mut().syncing_modes = false;
                     }
-                    if !win.borrow().has_doc {
+                    if !Window::active_has_doc(&win) {
                         return;
                     }
-                    Window::sync_mode_buttons(&win, mode);
-                    Window::js_call(&win, "setViewMode", Some(json!({"mode": mode})));
+                    Window::apply_view_mode(&win, mode);
                 });
             }
+        }
+        {
+            let weak = Rc::downgrade(&shared);
+            notebook.connect_switch_page(move |_, _, _| {
+                if let Some(win) = weak.upgrade() {
+                    let weak = Rc::downgrade(&win);
+                    glib::idle_add_local_once(move || {
+                        if let Some(win) = weak.upgrade() {
+                            Window::on_tab_activated(&win);
+                        }
+                    });
+                }
+            });
         }
         {
             let weak = Rc::downgrade(&shared);
@@ -297,16 +307,18 @@ impl Window {
             let weak = Rc::downgrade(&shared);
             window.connect_destroy(move |_| {
                 if let Some(win) = weak.upgrade() {
-                    Window::unwatch(&win);
-                    win.borrow_mut().web_ready = false;
+                    let ids: Vec<u64> = win.borrow().tabs.iter().map(|tab| tab.id).collect();
+                    for id in ids {
+                        Window::unwatch_tab(&win, id);
+                    }
                 }
             });
         }
 
         Window::create_actions(&shared);
         Window::build_menu(&shared);
-        window.add(&webview);
-        Window::connect_webview(&shared);
+        window.add(&notebook);
+        Window::add_tab(&shared, None, true);
         Window::apply_chrome_theme(&shared);
         Window::sync_mode_buttons(&shared, "split");
         Window::update_title(&shared);
@@ -314,9 +326,482 @@ impl Window {
         Window::sync_theme_button(&shared, &shared.borrow().current_theme.clone());
 
         window.show_all();
-        webview.grab_focus();
+        Window::update_tab_bar(&shared);
+        Window::focus_active(&shared);
 
         shared
+    }
+
+    // ------------------------------------------------------------------
+    // Tabs
+    // ------------------------------------------------------------------
+    fn active_index(win: &SharedWindow) -> Option<usize> {
+        let (notebook, len) = {
+            let state = win.borrow();
+            (state.notebook.clone(), state.tabs.len())
+        };
+        let index = notebook.current_page()? as usize;
+        if index < len {
+            Some(index)
+        } else {
+            None
+        }
+    }
+
+    fn active_id(win: &SharedWindow) -> Option<u64> {
+        let index = Window::active_index(win)?;
+        win.borrow().tabs.get(index).map(|tab| tab.id)
+    }
+
+    fn tab_index(win: &SharedWindow, id: u64) -> Option<usize> {
+        win.borrow().tabs.iter().position(|tab| tab.id == id)
+    }
+
+    fn active_has_doc(win: &SharedWindow) -> bool {
+        Window::active_index(win)
+            .and_then(|index| win.borrow().tabs.get(index).map(|tab| tab.has_doc))
+            .unwrap_or(false)
+    }
+
+    fn tab_name(tab: &Tab) -> String {
+        if let Some(path) = &tab.path {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Untitled".to_string())
+        } else if tab.has_doc {
+            "Untitled".to_string()
+        } else {
+            "Welcome".to_string()
+        }
+    }
+
+    fn build_webview(win: &SharedWindow) -> WebView {
+        let (theme, zoom, debug) = {
+            let state = win.borrow();
+            (state.current_theme.clone(), state.zoom, state.debug)
+        };
+        let webview = WebView::new();
+        webview.set_hexpand(true);
+        webview.set_vexpand(true);
+        if let Some(context) = webview.context() {
+            context.set_cache_model(CacheModel::DocumentViewer);
+        }
+        if let Some(settings) = WebViewExt::settings(&webview) {
+            settings.set_allow_file_access_from_file_urls(true);
+            settings.set_enable_html5_local_storage(true);
+            settings.set_enable_smooth_scrolling(true);
+            settings.set_enable_developer_extras(debug);
+            settings.set_enable_write_console_messages_to_stdout(debug);
+            settings.set_javascript_can_access_clipboard(true);
+        }
+        if let Ok(rgba) = gdk::RGBA::parse(background_color(&theme)) {
+            webview.set_background_color(&rgba);
+        }
+        webview.set_zoom_level(zoom);
+        webview
+    }
+
+    fn build_tab_label(win: &SharedWindow, id: u64) -> (gtk::Box, gtk::Label) {
+        let label_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        label_box.style_context().add_class("tab-label");
+        let title = gtk::Label::new(None);
+        title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        title.set_max_width_chars(28);
+        title.set_width_chars(10);
+        title.set_xalign(0.0);
+        label_box.pack_start(&title, false, false, 0);
+
+        let close = gtk::Button::new();
+        let image = gtk::Image::from_icon_name(Some("window-close-symbolic"), gtk::IconSize::Menu);
+        close.set_image(Some(&image));
+        close.set_relief(gtk::ReliefStyle::None);
+        close.set_focus_on_click(false);
+        close.set_tooltip_text(Some("Close tab"));
+        close.style_context().add_class("tab-close");
+        let weak = Rc::downgrade(win);
+        close.connect_clicked(move |_| {
+            if let Some(win) = weak.upgrade() {
+                Window::close_tab_by_id(&win, id);
+            }
+        });
+        label_box.pack_start(&close, false, false, 0);
+        label_box.show_all();
+        (label_box, title)
+    }
+
+    fn add_tab(win: &SharedWindow, pending: Option<PendingDoc>, activate: bool) -> u64 {
+        let webview = Window::build_webview(win);
+        let id = {
+            let mut state = win.borrow_mut();
+            let id = state.next_tab_id;
+            state.next_tab_id += 1;
+            id
+        };
+        let (label, title_label) = Window::build_tab_label(win, id);
+        let (path, has_doc, pending) = match pending {
+            Some(PendingDoc::Path(path)) => {
+                (Some(path.clone()), true, Some(PendingDoc::Path(path)))
+            }
+            Some(PendingDoc::Empty) => (None, true, Some(PendingDoc::Empty)),
+            None => (None, false, None),
+        };
+
+        {
+            let mut state = win.borrow_mut();
+            state.tabs.push(Tab {
+                id,
+                webview: webview.clone(),
+                label: label.clone(),
+                title_label,
+                ready: false,
+                initialized: false,
+                pending,
+                path,
+                saved_text: String::new(),
+                eol: "\n".to_string(),
+                dirty: false,
+                has_doc,
+                monitor: None,
+                monitor_source: None,
+                missing_notified: false,
+                external_seen: None,
+            });
+        }
+        Window::update_tab_label(win, id);
+
+        let notebook = win.borrow().notebook.clone();
+        let page = notebook.append_page(&webview, Some(&label));
+        webview.show_all();
+        label.show_all();
+        Window::update_tab_bar(win);
+        if activate {
+            notebook.set_current_page(Some(page));
+        }
+
+        Window::wire_tab(win, id);
+        let index_uri = win.borrow().index_uri.clone();
+        webview.load_uri(&index_uri);
+
+        if activate {
+            Window::on_tab_activated(win);
+        }
+        id
+    }
+
+    fn wire_tab(win: &SharedWindow, id: u64) {
+        let (webview, index_uri) = {
+            let state = win.borrow();
+            let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
+                return;
+            };
+            (tab.webview.clone(), state.index_uri.clone())
+        };
+
+        if let Some(manager) = webview.user_content_manager() {
+            manager.register_script_message_handler("bridge");
+            let weak = Rc::downgrade(win);
+            manager.connect_script_message_received(Some("bridge"), move |_, result| {
+                if let Some(win) = weak.upgrade() {
+                    Window::on_bridge_message(&win, id, result);
+                }
+            });
+        }
+
+        {
+            let weak = Rc::downgrade(win);
+            let expected_uri = index_uri.clone();
+            webview.connect_load_changed(move |view, event| {
+                if event != LoadEvent::Finished {
+                    return;
+                }
+                let Some(win) = weak.upgrade() else {
+                    return;
+                };
+                let uri = view
+                    .uri()
+                    .map(|value| value.to_string())
+                    .unwrap_or_default();
+                if uri != expected_uri {
+                    return;
+                }
+                let pending = {
+                    let mut state = win.borrow_mut();
+                    let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == id) else {
+                        return;
+                    };
+                    tab.ready = true;
+                    tab.initialized = true;
+                    tab.pending.take()
+                };
+                Window::send_init_tab(&win, id);
+                match pending {
+                    Some(PendingDoc::Path(path)) => Window::load_path(&win, id, &path),
+                    Some(PendingDoc::Empty) => Window::load_empty(&win, id),
+                    None => {}
+                }
+                if Window::active_id(&win) == Some(id) {
+                    Window::focus_active(&win);
+                }
+            });
+        }
+
+        {
+            let weak = Rc::downgrade(win);
+            webview.connect_load_failed(move |_, _, failing_uri, error| {
+                if failing_uri.starts_with("file://") {
+                    if let Some(win) = weak.upgrade() {
+                        Window::show_error(
+                            &win,
+                            "The interface could not be loaded",
+                            &format!("{failing_uri}\n\n{}", error.message()),
+                        );
+                    }
+                }
+                true
+            });
+        }
+
+        {
+            let weak = Rc::downgrade(win);
+            let expected_uri = index_uri.clone();
+            webview.connect_decide_policy(move |_, decision, decision_type| {
+                if decision_type != PolicyDecisionType::NavigationAction {
+                    return false;
+                }
+                let Some(win) = weak.upgrade() else {
+                    return false;
+                };
+                let Some(navigation) = decision.clone().downcast::<NavigationPolicyDecision>().ok()
+                else {
+                    return false;
+                };
+                let uri = navigation
+                    .navigation_action()
+                    .and_then(|action| action.request())
+                    .and_then(|request| request.uri())
+                    .map(|uri| uri.to_string())
+                    .unwrap_or_default();
+                let base = uri.split('#').next().unwrap_or("").to_string();
+
+                if uri == expected_uri {
+                    let initialized = win
+                        .borrow()
+                        .tabs
+                        .iter()
+                        .find(|tab| tab.id == id)
+                        .map(|tab| tab.initialized)
+                        .unwrap_or(false);
+                    if initialized {
+                        decision.ignore();
+                        return true;
+                    }
+                    return false;
+                }
+                if uri.starts_with(&format!("{expected_uri}#")) {
+                    return false;
+                }
+
+                decision.ignore();
+                if base.starts_with("file://") {
+                    if let Some(path) = files::uri_to_path(&base) {
+                        if files::is_supported(&path) {
+                            Window::open_path(&win, path);
+                        } else {
+                            Window::open_external(&win, &uri);
+                        }
+                    }
+                } else if is_external_scheme(&base) {
+                    Window::open_external(&win, &uri);
+                }
+                true
+            });
+        }
+
+        {
+            let weak = Rc::downgrade(win);
+            webview.connect_create(move |_, action| {
+                let win = weak.upgrade()?;
+                let uri = action
+                    .request()
+                    .and_then(|request| request.uri())
+                    .map(|uri| uri.to_string())
+                    .unwrap_or_default();
+                if uri.starts_with("file://") {
+                    if let Some(path) = files::uri_to_path(&uri) {
+                        if files::is_supported(&path) {
+                            Window::open_path(&win, path);
+                        } else {
+                            Window::open_external(&win, &uri);
+                        }
+                    }
+                } else if is_external_scheme(&uri) {
+                    Window::open_external(&win, &uri);
+                }
+                None
+            });
+        }
+
+        webview.connect_context_menu(|_, menu, _, _| {
+            for item in menu.items() {
+                let blocked = matches!(
+                    item.stock_action(),
+                    ContextMenuAction::Reload
+                        | ContextMenuAction::Stop
+                        | ContextMenuAction::GoBack
+                        | ContextMenuAction::GoForward
+                        | ContextMenuAction::OpenLinkInNewWindow
+                        | ContextMenuAction::OpenFrameInNewWindow
+                        | ContextMenuAction::OpenImageInNewWindow
+                );
+                if blocked {
+                    menu.remove(&item);
+                }
+            }
+            false
+        });
+
+        webview.drag_dest_add_uri_targets();
+        {
+            let weak = Rc::downgrade(win);
+            webview.connect_drag_data_received(move |widget, context, _, _, data, _, time| {
+                let mut paths = Vec::new();
+                for uri in data.uris() {
+                    if let Some(path) = files::uri_to_path(&uri) {
+                        if path.is_file() && files::is_supported(&path) {
+                            paths.push(path);
+                        }
+                    }
+                }
+                if paths.is_empty() {
+                    return;
+                }
+                context.drag_finish(true, false, time);
+                let Some(win) = weak.upgrade() else {
+                    return;
+                };
+                let path = paths.into_iter().next().unwrap();
+                glib::idle_add_local_once(move || {
+                    Window::open_path(&win, path);
+                });
+                glib::signal::signal_stop_emission_by_name(widget, "drag-data-received");
+            });
+        }
+    }
+
+    fn update_tab_bar(win: &SharedWindow) {
+        let (notebook, show) = {
+            let state = win.borrow();
+            (state.notebook.clone(), state.tabs.len() > 1)
+        };
+        notebook.set_show_tabs(show);
+        notebook.set_show_border(false);
+    }
+
+    fn update_tab_label(win: &SharedWindow, id: u64) {
+        let (label, title_label, name, tooltip, dirty) = {
+            let state = win.borrow();
+            let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
+                return;
+            };
+            let tooltip = match &tab.path {
+                Some(path) => path.to_string_lossy().into_owned(),
+                None if tab.has_doc => "Unsaved document".to_string(),
+                None => "Welcome screen".to_string(),
+            };
+            (
+                tab.label.clone(),
+                tab.title_label.clone(),
+                Window::tab_name(tab),
+                tooltip,
+                tab.dirty,
+            )
+        };
+        title_label.set_text(&if dirty { format!("• {name}") } else { name });
+        label.set_tooltip_text(Some(&tooltip));
+    }
+
+    fn on_tab_activated(win: &SharedWindow) {
+        let mode = win.borrow().mode.clone();
+        let theme = win.borrow().current_theme.clone();
+        Window::update_title(win);
+        Window::update_chrome_state(win);
+        Window::sync_mode_buttons(win, &mode);
+        Window::sync_theme_button(win, &theme);
+        let weak = Rc::downgrade(win);
+        glib::idle_add_local_once(move || {
+            if let Some(win) = weak.upgrade() {
+                Window::focus_active(&win);
+            }
+        });
+    }
+
+    fn focus_active(win: &SharedWindow) {
+        let webview = Window::active_index(win)
+            .and_then(|index| win.borrow().tabs.get(index).map(|tab| tab.webview.clone()));
+        if let Some(webview) = webview {
+            webview.grab_focus();
+        }
+    }
+
+    fn close_tab_by_id(win: &SharedWindow, id: u64) {
+        let (len, index, notebook) = {
+            let state = win.borrow();
+            let Some(index) = state.tabs.iter().position(|tab| tab.id == id) else {
+                return;
+            };
+            (state.tabs.len(), index, state.notebook.clone())
+        };
+        if len <= 1 || win.borrow().saving || win.borrow().dialog.is_some() {
+            return;
+        }
+        if win.borrow().prompting || win.borrow().closing {
+            return;
+        }
+
+        notebook.set_current_page(Some(index as u32));
+        let dirty = {
+            let state = win.borrow();
+            state.tabs.get(index).map(|tab| tab.dirty).unwrap_or(false)
+        };
+        if !dirty {
+            Window::remove_tab(win, id);
+            return;
+        }
+
+        let weak = Rc::downgrade(win);
+        Window::confirm_replace_tab(
+            win,
+            id,
+            "closing this tab",
+            Box::new(move || {
+                if let Some(win) = weak.upgrade() {
+                    Window::remove_tab(&win, id);
+                }
+            }),
+        );
+    }
+
+    fn remove_tab(win: &SharedWindow, id: u64) {
+        let (len, index, notebook) = {
+            let state = win.borrow();
+            let Some(index) = state.tabs.iter().position(|tab| tab.id == id) else {
+                return;
+            };
+            (state.tabs.len(), index, state.notebook.clone())
+        };
+        if len <= 1 {
+            return;
+        }
+        Window::unwatch_tab(win, id);
+        notebook.remove_page(Some(index as u32));
+        {
+            let mut state = win.borrow_mut();
+            if index < state.tabs.len() {
+                state.tabs.remove(index);
+            }
+        }
+        Window::update_tab_bar(win);
+        Window::on_tab_activated(win);
     }
 
     // ------------------------------------------------------------------
@@ -363,7 +848,7 @@ impl Window {
             item.connect_clicked(move |_| {
                 popover.popdown();
                 if let Some(win) = weak.upgrade() {
-                    Window::focus_web(&win);
+                    Window::focus_active(&win);
                 }
             });
             content.pack_start(&item, false, false, 0);
@@ -405,11 +890,13 @@ impl Window {
         Window::request_save(win, true, None);
     }
     fn action_reload(win: &SharedWindow) {
-        Window::reload_from_disk(win, true);
+        if let Some(id) = Window::active_id(win) {
+            Window::reload_tab(win, id, true);
+        }
     }
     fn action_export(win: &SharedWindow) {
-        if win.borrow().has_doc {
-            Window::js_call(win, "sendExport", None);
+        if Window::active_has_doc(win) {
+            Window::js_call_active(win, "sendExport", None);
         }
     }
     fn action_fullscreen(win: &SharedWindow) {
@@ -425,7 +912,7 @@ impl Window {
         }
     }
     fn action_shortcuts(win: &SharedWindow) {
-        Window::js_call(win, "showShortcuts", None);
+        Window::js_call_active(win, "showShortcuts", None);
     }
     fn action_about(win: &SharedWindow) {
         let (window, assets) = {
@@ -450,7 +937,7 @@ impl Window {
         dialog.set_destroy_with_parent(true);
         dialog.run();
         dialog.close();
-        Window::focus_web(win);
+        Window::focus_active(win);
     }
     fn action_close(win: &SharedWindow) {
         win.borrow().window.close();
@@ -482,16 +969,17 @@ impl Window {
     // Chrome and themes
     // ------------------------------------------------------------------
     fn update_title(win: &SharedWindow) {
-        let (has_doc, path, dirty) = {
+        let (name, dirty, has_doc) = {
             let state = win.borrow();
-            (state.has_doc, state.path.clone(), state.dirty)
+            let Some(index) = state.notebook.current_page().map(|index| index as usize) else {
+                return;
+            };
+            let Some(tab) = state.tabs.get(index) else {
+                return;
+            };
+            (Window::tab_name(tab), tab.dirty, tab.has_doc)
         };
         if has_doc {
-            let name = path
-                .as_deref()
-                .and_then(Path::file_name)
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "Untitled".to_string());
             let mark = if dirty { "• " } else { "" };
             win.borrow()
                 .window
@@ -502,19 +990,28 @@ impl Window {
     }
 
     fn update_chrome_state(win: &SharedWindow) {
+        let (has_doc, has_path) = {
+            let state = win.borrow();
+            let Some(index) = state.notebook.current_page().map(|index| index as usize) else {
+                return;
+            };
+            let Some(tab) = state.tabs.get(index) else {
+                return;
+            };
+            (tab.has_doc, tab.path.is_some())
+        };
         let state = win.borrow();
-        let enabled = state.has_doc;
         for name in ["save", "save-as", "export"] {
             if let Some(action) = state.actions.get(name) {
-                action.set_enabled(enabled);
+                action.set_enabled(has_doc);
             }
         }
         if let Some(action) = state.actions.get("reload") {
-            action.set_enabled(enabled && state.path.is_some());
+            action.set_enabled(has_doc && has_path);
         }
-        state.save_button.set_sensitive(enabled);
+        state.save_button.set_sensitive(has_doc);
         for button in state.mode_buttons.values() {
-            button.set_sensitive(enabled);
+            button.set_sensitive(has_doc);
         }
     }
 
@@ -567,296 +1064,124 @@ impl Window {
         if let Some(settings) = gtk::Settings::default() {
             settings.set_gtk_application_prefer_dark_theme(dark);
         }
+        let webviews: Vec<WebView> = {
+            let mut state = win.borrow_mut();
+            state.current_theme = if dark { "dark" } else { "light" }.to_string();
+            state.tabs.iter().map(|tab| tab.webview.clone()).collect()
+        };
         if let Ok(rgba) = gdk::RGBA::parse(background_color(theme)) {
-            win.borrow().webview.set_background_color(&rgba);
+            for webview in &webviews {
+                webview.set_background_color(&rgba);
+            }
         }
-        win.borrow_mut().current_theme = if dark { "dark" } else { "light" }.to_string();
         Window::apply_chrome_theme(win);
     }
 
-    fn focus_web(win: &SharedWindow) {
-        let webview = win.borrow().webview.clone();
-        webview.grab_focus();
+    fn apply_view_mode(win: &SharedWindow, mode: &str) {
+        let mode = match mode {
+            "edit" | "split" | "preview" => mode,
+            _ => "split",
+        };
+        win.borrow_mut().mode = mode.to_string();
+        Window::sync_mode_buttons(win, mode);
+        let ids: Vec<u64> = win.borrow().tabs.iter().map(|tab| tab.id).collect();
+        for id in ids {
+            Window::js_call_tab(win, id, "setViewMode", Some(json!({"mode": mode})));
+        }
     }
 
     fn update_ui_state(
         win: &SharedWindow,
+        source: u64,
         mode: Option<&str>,
         theme: Option<&str>,
         has_doc: Option<bool>,
     ) {
-        if let Some(mode) = mode {
-            Window::sync_mode_buttons(win, mode);
+        let active = Window::active_id(win);
+        if active != Some(source) {
+            return;
         }
+
+        if let Some(mode) = mode {
+            if ["edit", "split", "preview"].contains(&mode) {
+                let changed = win.borrow().mode != mode;
+                win.borrow_mut().mode = mode.to_string();
+                Window::sync_mode_buttons(win, mode);
+                if changed {
+                    let ids: Vec<u64> = win.borrow().tabs.iter().map(|tab| tab.id).collect();
+                    for id in ids {
+                        if id != source {
+                            Window::js_call_tab(
+                                win,
+                                id,
+                                "setViewMode",
+                                Some(json!({"mode": mode})),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
         if let Some(theme) = theme {
             if theme == "light" || theme == "dark" {
+                let changed = win.borrow().current_theme != theme;
                 Window::sync_theme_button(win, theme);
                 Window::apply_theme_to_window(win, theme);
+                if changed {
+                    let ids: Vec<u64> = win.borrow().tabs.iter().map(|tab| tab.id).collect();
+                    for id in ids {
+                        if id != source {
+                            Window::js_call_tab(win, id, "setTheme", Some(json!({"theme": theme})));
+                        }
+                    }
+                }
             }
         }
+
         if let Some(has_doc) = has_doc {
-            if win.borrow().has_doc != has_doc {
-                win.borrow_mut().has_doc = has_doc;
-                Window::update_chrome_state(win);
-            }
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // WebView signals
-    // ------------------------------------------------------------------
-    fn connect_webview(win: &SharedWindow) {
-        let (webview, index_uri) = {
-            let state = win.borrow();
-            (state.webview.clone(), state.index_uri.clone())
-        };
-
-        if let Some(manager) = webview.user_content_manager() {
-            manager.register_script_message_handler("bridge");
-            let weak = Rc::downgrade(win);
-            manager.connect_script_message_received(Some("bridge"), move |_, result| {
-                if let Some(win) = weak.upgrade() {
-                    Window::on_bridge_message(&win, result);
-                }
-            });
-        }
-
-        {
-            let weak = Rc::downgrade(win);
-            let index_uri = index_uri.clone();
-            webview.connect_load_changed(move |view, event| {
-                if event != LoadEvent::Finished {
-                    return;
-                }
-                let Some(win) = weak.upgrade() else {
-                    return;
-                };
-                let uri = view
-                    .uri()
-                    .map(|value| value.to_string())
-                    .unwrap_or_default();
-                if uri != index_uri {
-                    return;
-                }
+            if has_doc {
+                let mut changed = false;
                 {
                     let mut state = win.borrow_mut();
-                    state.initialized = true;
-                    state.web_ready = true;
-                }
-                Window::focus_web(&win);
-                Window::send_init(&win);
-                let pending = win.borrow_mut().pending_path.take();
-                if let Some(path) = pending {
-                    Window::open_path(&win, path, false);
-                }
-            });
-        }
-
-        {
-            let weak = Rc::downgrade(win);
-            webview.connect_load_failed(move |_, _, failing_uri, error| {
-                if failing_uri.starts_with("file://") {
-                    if let Some(win) = weak.upgrade() {
-                        Window::show_error(
-                            &win,
-                            "The interface could not be loaded",
-                            &format!("{failing_uri}\n\n{}", error.message()),
-                        );
-                    }
-                }
-                true
-            });
-        }
-
-        {
-            let weak = Rc::downgrade(win);
-            let index_uri = index_uri.clone();
-            webview.connect_decide_policy(move |_, decision, decision_type| {
-                if decision_type != PolicyDecisionType::NavigationAction {
-                    return false;
-                }
-                let Some(win) = weak.upgrade() else {
-                    return false;
-                };
-                let Some(navigation) = decision.clone().downcast::<NavigationPolicyDecision>().ok()
-                else {
-                    return false;
-                };
-                let uri = navigation
-                    .navigation_action()
-                    .and_then(|action| action.request())
-                    .and_then(|request| request.uri())
-                    .map(|uri| uri.to_string())
-                    .unwrap_or_default();
-                let base = uri.split('#').next().unwrap_or("").to_string();
-
-                if uri == index_uri {
-                    if win.borrow().initialized {
-                        decision.ignore();
-                        return true;
-                    }
-                    return false;
-                }
-                if uri.starts_with(&format!("{index_uri}#")) {
-                    return false;
-                }
-
-                decision.ignore();
-                if base.starts_with("file://") {
-                    if let Some(path) = files::uri_to_path(&base) {
-                        if files::is_supported(&path) {
-                            Window::open_path(&win, path, true);
-                        } else {
-                            Window::open_external(&win, &uri);
+                    if let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == source) {
+                        if !tab.has_doc {
+                            tab.has_doc = true;
+                            changed = true;
                         }
                     }
-                } else if is_external_scheme(&base) {
-                    Window::open_external(&win, &uri);
                 }
-                true
-            });
-        }
-
-        {
-            let weak = Rc::downgrade(win);
-            webview.connect_create(move |_, action| {
-                let win = weak.upgrade()?;
-                let uri = action
-                    .request()
-                    .and_then(|request| request.uri())
-                    .map(|uri| uri.to_string())
-                    .unwrap_or_default();
-                if uri.starts_with("file://") {
-                    if let Some(path) = files::uri_to_path(&uri) {
-                        if files::is_supported(&path) {
-                            Window::open_path(&win, path, true);
-                        } else {
-                            Window::open_external(&win, &uri);
-                        }
-                    }
-                } else if is_external_scheme(&uri) {
-                    Window::open_external(&win, &uri);
-                }
-                None
-            });
-        }
-
-        webview.connect_context_menu(|_, menu, _, _| {
-            for item in menu.items() {
-                let blocked = matches!(
-                    item.stock_action(),
-                    ContextMenuAction::Reload
-                        | ContextMenuAction::Stop
-                        | ContextMenuAction::GoBack
-                        | ContextMenuAction::GoForward
-                        | ContextMenuAction::OpenLinkInNewWindow
-                        | ContextMenuAction::OpenFrameInNewWindow
-                        | ContextMenuAction::OpenImageInNewWindow
-                );
-                if blocked {
-                    menu.remove(&item);
+                if changed {
+                    Window::update_chrome_state(win);
                 }
             }
-            false
-        });
-
-        webview.drag_dest_add_uri_targets();
-        {
-            let weak = Rc::downgrade(win);
-            webview.connect_drag_data_received(move |widget, context, _, _, data, _, time| {
-                let mut paths = Vec::new();
-                for uri in data.uris() {
-                    if let Some(path) = files::uri_to_path(&uri) {
-                        if path.is_file() && files::is_supported(&path) {
-                            paths.push(path);
-                        }
-                    }
-                }
-                if paths.is_empty() {
-                    return;
-                }
-                context.drag_finish(true, false, time);
-                let Some(win) = weak.upgrade() else {
-                    return;
-                };
-                win.borrow_mut().pending_drop = paths.into_iter().next();
-                let weak = Rc::downgrade(&win);
-                glib::idle_add_local_once(move || {
-                    if let Some(win) = weak.upgrade() {
-                        let path = win.borrow_mut().pending_drop.take();
-                        if let Some(path) = path {
-                            Window::open_path(&win, path, true);
-                        }
-                    }
-                });
-                glib::signal::signal_stop_emission_by_name(widget, "drag-data-received");
-            });
         }
-
-        webview.load_uri(&index_uri);
     }
 
-    fn send_init(win: &SharedWindow) {
-        let (system_theme, recents) = {
-            let state = win.borrow();
-            (state.system_theme.clone(), Window::recent_files())
+    fn apply_zoom(win: &SharedWindow, level: f64, source: Option<u64>) {
+        let level = level.clamp(0.5, 3.0);
+        let tabs: Vec<(u64, WebView)> = {
+            let mut state = win.borrow_mut();
+            state.zoom = level;
+            state
+                .tabs
+                .iter()
+                .map(|tab| (tab.id, tab.webview.clone()))
+                .collect()
         };
-        Window::js_call(
-            win,
-            "init",
-            Some(json!({
-                "systemTheme": system_theme,
-                "cwdHref": files::cwd_uri(),
-                "recents": recents,
-                "version": VERSION,
-            })),
-        );
-    }
-
-    fn recent_files() -> Vec<Value> {
-        let Some(manager) = gtk::RecentManager::default() else {
-            return Vec::new();
-        };
-        let mut items = manager.items();
-        items.sort_by_key(|item| std::cmp::Reverse(item.modified()));
-
-        let mut entries = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for item in items {
-            let Some(uri) = item.uri() else {
-                continue;
-            };
-            let Some(path) = files::uri_to_path(&uri) else {
-                continue;
-            };
-            if !seen.insert(path.clone()) || !path.is_file() || !files::is_supported(&path) {
-                continue;
+        for (id, webview) in tabs {
+            webview.set_zoom_level(level);
+            if Some(id) != source {
+                Window::js_call_tab(win, id, "setZoomState", Some(json!({"level": level})));
             }
-            entries.push(json!({
-                "path": path.to_string_lossy(),
-                "name": path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
-                "dir": path.parent().map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default(),
-            }));
-            if entries.len() >= 8 {
-                break;
-            }
-        }
-        entries
-    }
-
-    fn add_recent(path: &Path) {
-        if let Some(manager) = gtk::RecentManager::default() {
-            manager.add_item(&files::file_uri(path));
         }
     }
 
     // ------------------------------------------------------------------
     // Document lifecycle
     // ------------------------------------------------------------------
-    fn document_payload(win: &SharedWindow, text: &str, preserve: bool) -> Value {
-        let state = win.borrow();
-        let path = state.path.clone();
-        let (name, base) = match &path {
+    fn document_payload(tab: &Tab, text: &str, preserve: bool) -> Value {
+        let (name, base) = match &tab.path {
             Some(path) => (
                 path.file_name()
                     .map(|name| name.to_string_lossy().into_owned())
@@ -866,51 +1191,141 @@ impl Window {
             None => ("Untitled".to_string(), files::cwd_uri()),
         };
         json!({
-            "path": path.as_ref().map(|path| path.to_string_lossy().into_owned()),
+            "path": tab.path.as_ref().map(|path| path.to_string_lossy().into_owned()),
             "name": name,
             "baseHref": base,
             "content": text,
             "preserve": preserve,
-            "kind": files::document_kind(path.as_deref()),
+            "kind": files::document_kind(tab.path.as_deref()),
         })
     }
 
-    fn send_document(win: &SharedWindow, text: &str, preserve: bool) {
-        let payload = Window::document_payload(win, text, preserve);
-        Window::js_call(win, "loadDocument", Some(payload));
+    fn send_document(win: &SharedWindow, id: u64, text: &str, preserve: bool) {
+        let payload = {
+            let state = win.borrow();
+            let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
+                return;
+            };
+            Window::document_payload(tab, text, preserve)
+        };
+        Window::js_call_tab(win, id, "loadDocument", Some(payload));
     }
 
-    pub fn open_path(win: &SharedWindow, path: PathBuf, confirm: bool) {
+    pub fn open_path(win: &SharedWindow, path: PathBuf) {
         let path = files::normalize_path(&path.to_string_lossy());
         if !path.is_file() {
             Window::toast(win, &format!("File not found: {}", path.display()), "error");
             return;
         }
-        let (ready, busy) = {
+        if Window::busy_state(&win.borrow()) {
+            return;
+        }
+
+        let existing = {
             let state = win.borrow();
-            (state.web_ready, Window::busy_state(&state))
+            state
+                .tabs
+                .iter()
+                .position(|tab| tab.path.as_deref() == Some(path.as_path()))
         };
-        if !ready {
-            win.borrow_mut().pending_path = Some(path);
+        if let Some(index) = existing {
+            let notebook = win.borrow().notebook.clone();
+            notebook.set_current_page(Some(index as u32));
+            Window::on_tab_activated(win);
             return;
         }
-        if busy {
+
+        let welcome = {
+            let state = win.borrow();
+            if state.tabs.len() == 1 {
+                let tab = &state.tabs[0];
+                if !tab.has_doc && tab.path.is_none() {
+                    Some(tab.id)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        if let Some(id) = welcome {
+            Window::assign_path(win, id, path);
+        } else {
+            Window::add_tab(win, Some(PendingDoc::Path(path)), true);
+        }
+    }
+
+    fn new_document(win: &SharedWindow) {
+        if Window::busy_state(&win.borrow()) {
             return;
         }
-        if confirm && win.borrow().dirty {
-            let weak = Rc::downgrade(win);
-            Window::confirm_replace(
-                win,
-                "opening another file",
-                Box::new(move || {
-                    if let Some(win) = weak.upgrade() {
-                        Window::load_path(&win, &path);
-                    }
-                }),
-            );
-            return;
+        let welcome = {
+            let state = win.borrow();
+            if state.tabs.len() == 1 {
+                let tab = &state.tabs[0];
+                if !tab.has_doc && tab.path.is_none() {
+                    Some(tab.id)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(id) = welcome {
+            Window::assign_empty(win, id);
+        } else {
+            Window::add_tab(win, Some(PendingDoc::Empty), true);
         }
-        Window::load_path(win, &path);
+    }
+
+    fn assign_path(win: &SharedWindow, id: u64, path: PathBuf) {
+        let (ready, active) = {
+            let mut state = win.borrow_mut();
+            let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == id) else {
+                return;
+            };
+            tab.path = Some(path.clone());
+            tab.has_doc = true;
+            tab.dirty = false;
+            if !tab.ready {
+                tab.pending = Some(PendingDoc::Path(path.clone()));
+            }
+            (tab.ready, state.notebook.current_page())
+        };
+        Window::update_tab_label(win, id);
+        if active == Window::tab_index(win, id).map(|index| index as u32) {
+            Window::update_title(win);
+            Window::update_chrome_state(win);
+        }
+        if ready {
+            Window::load_path(win, id, &path);
+        }
+    }
+
+    fn assign_empty(win: &SharedWindow, id: u64) {
+        let (ready, active) = {
+            let mut state = win.borrow_mut();
+            let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == id) else {
+                return;
+            };
+            tab.path = None;
+            tab.has_doc = true;
+            tab.dirty = false;
+            if !tab.ready {
+                tab.pending = Some(PendingDoc::Empty);
+            }
+            (tab.ready, state.notebook.current_page())
+        };
+        Window::update_tab_label(win, id);
+        if active == Window::tab_index(win, id).map(|index| index as u32) {
+            Window::update_title(win);
+            Window::update_chrome_state(win);
+        }
+        if ready {
+            Window::load_empty(win, id);
+        }
     }
 
     fn read_normalized(path: &Path) -> std::io::Result<(String, String, bool)> {
@@ -919,89 +1334,95 @@ impl Window {
         Ok((text, eol, replaced))
     }
 
-    fn load_path(win: &SharedWindow, path: &Path) {
+    fn load_path(win: &SharedWindow, id: u64, path: &Path) {
         let (text, eol, replaced) = match Window::read_normalized(path) {
             Ok(value) => value,
             Err(error) => {
-                Window::toast(win, &format!("Could not open file: {}", error), "error");
+                Window::toast_tab(win, id, &format!("Could not open file: {}", error), "error");
                 return;
             }
         };
 
         {
             let mut state = win.borrow_mut();
-            state.path = Some(path.to_path_buf());
-            state.eol = eol;
-            state.saved_text = text.clone();
-            state.dirty = false;
-            state.has_doc = true;
-            state.pending_path = None;
-            state.missing_notified = false;
-            state.external_seen = None;
+            let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == id) else {
+                return;
+            };
+            tab.path = Some(path.to_path_buf());
+            tab.eol = eol;
+            tab.saved_text = text.clone();
+            tab.dirty = false;
+            tab.has_doc = true;
+            tab.pending = None;
+            tab.missing_notified = false;
+            tab.external_seen = None;
         }
-        Window::update_title(win);
-        Window::update_chrome_state(win);
-        Window::watch(win, Some(path));
-        Window::send_document(win, &text, false);
+        Window::update_tab_label(win, id);
+        if Window::active_id(win) == Some(id) {
+            Window::update_title(win);
+            Window::update_chrome_state(win);
+        }
+        Window::watch_tab(win, id, Some(path));
+        Window::send_document(win, id, &text, false);
         Window::add_recent(path);
         if replaced {
-            Window::toast(
+            Window::toast_tab(
                 win,
+                id,
                 "This file is not valid UTF-8; replacement characters were used",
                 "error",
             );
         }
     }
 
-    fn new_document(win: &SharedWindow) {
-        let (ready, busy) = {
-            let state = win.borrow();
-            (state.web_ready, Window::busy_state(&state))
-        };
-        if !ready || busy {
-            return;
-        }
-
-        let weak = Rc::downgrade(win);
-        let proceed = Box::new(move || {
-            let Some(win) = weak.upgrade() else {
+    fn load_empty(win: &SharedWindow, id: u64) {
+        {
+            let mut state = win.borrow_mut();
+            let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == id) else {
                 return;
             };
-            {
-                let mut state = win.borrow_mut();
-                state.path = None;
-                state.saved_text.clear();
-                state.eol = "\n".to_string();
-                state.dirty = false;
-                state.has_doc = true;
-                state.missing_notified = false;
-                state.external_seen = None;
-            }
-            Window::unwatch(&win);
-            Window::update_title(&win);
-            Window::update_chrome_state(&win);
-            Window::send_document(&win, "", false);
-        });
-
-        if win.borrow().dirty {
-            Window::confirm_replace(win, "starting a new document", proceed);
-        } else {
-            proceed();
+            tab.path = None;
+            tab.saved_text.clear();
+            tab.eol = "\n".to_string();
+            tab.dirty = false;
+            tab.has_doc = true;
+            tab.pending = None;
+            tab.missing_notified = false;
+            tab.external_seen = None;
         }
+        Window::unwatch_tab(win, id);
+        Window::update_tab_label(win, id);
+        if Window::active_id(win) == Some(id) {
+            Window::update_title(win);
+            Window::update_chrome_state(win);
+        }
+        Window::send_document(win, id, "", false);
     }
 
     // ------------------------------------------------------------------
     // Saving
     // ------------------------------------------------------------------
     fn request_save(win: &SharedWindow, save_as: bool, then: SaveThen) {
+        match Window::active_id(win) {
+            Some(id) => Window::request_save_tab(win, id, save_as, then),
+            None => {
+                if let Some(then) = then {
+                    then(false);
+                }
+            }
+        }
+    }
+
+    fn request_save_tab(win: &SharedWindow, id: u64, save_as: bool, then: SaveThen) {
         let (ready, has_doc, saving, dialog) = {
             let state = win.borrow();
-            (
-                state.web_ready,
-                state.has_doc,
-                state.saving,
-                state.dialog.is_some(),
-            )
+            let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
+                if let Some(then) = then {
+                    then(false);
+                }
+                return;
+            };
+            (tab.ready, tab.has_doc, state.saving, state.dialog.is_some())
         };
         if !ready || !has_doc {
             if let Some(then) = then {
@@ -1015,7 +1436,7 @@ impl Window {
         win.borrow_mut().saving = true;
 
         let weak = Rc::downgrade(win);
-        Window::eval_js(win, "window.mdtool.getContent(true)", move |raw| {
+        Window::eval_js_tab(win, id, "window.mdtool.getContent(true)", move |raw| {
             let Some(win) = weak.upgrade() else {
                 return;
             };
@@ -1035,19 +1456,30 @@ impl Window {
                 return;
             };
 
-            let path = win.borrow().path.clone();
+            let path = win
+                .borrow()
+                .tabs
+                .iter()
+                .find(|tab| tab.id == id)
+                .and_then(|tab| tab.path.clone());
             if save_as || path.is_none() {
-                Window::ask_save_path(&win, text, rev, then);
+                Window::ask_save_path(&win, id, text, rev, then);
             } else if let Some(path) = path {
-                Window::write_and_finish(&win, &path, &text, rev, then);
+                Window::write_and_finish(&win, id, &path, &text, rev, then);
             }
         });
     }
 
-    fn ask_save_path(win: &SharedWindow, text: String, rev: i64, then: SaveThen) {
+    fn ask_save_path(win: &SharedWindow, id: u64, text: String, rev: i64, then: SaveThen) {
         let (window, current) = {
             let state = win.borrow();
-            (state.window.clone(), state.path.clone())
+            let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
+                if let Some(then) = then {
+                    then(false);
+                }
+                return;
+            };
+            (state.window.clone(), tab.path.clone())
         };
         let chooser = gtk::FileChooserNative::new(
             Some("Save Markdown File"),
@@ -1090,7 +1522,7 @@ impl Window {
                 None
             };
             dialog.destroy();
-            Window::focus_web(&win);
+            Window::focus_active(&win);
             let Some(mut path) = path else {
                 Window::finish_save(&win, false, then.take());
                 return;
@@ -1098,19 +1530,34 @@ impl Window {
             if path.extension().is_none() {
                 let extension = win
                     .borrow()
-                    .path
-                    .as_ref()
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id == id)
+                    .and_then(|tab| tab.path.as_ref())
                     .and_then(|current| current.extension().map(|ext| ext.to_os_string()))
                     .unwrap_or_else(|| OsString::from("md"));
                 path.set_extension(extension);
             }
-            Window::write_and_finish(&win, &path, &text, rev, then.take());
+            Window::write_and_finish(&win, id, &path, &text, rev, then.take());
         });
         chooser.show();
     }
 
-    fn write_and_finish(win: &SharedWindow, path: &Path, text: &str, rev: i64, then: SaveThen) {
-        let eol = win.borrow().eol.clone();
+    fn write_and_finish(
+        win: &SharedWindow,
+        id: u64,
+        path: &Path,
+        text: &str,
+        rev: i64,
+        then: SaveThen,
+    ) {
+        let eol = win
+            .borrow()
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .map(|tab| tab.eol.clone())
+            .unwrap_or_else(|| "\n".to_string());
         let disk_text = if eol == "\n" {
             text.to_string()
         } else {
@@ -1122,26 +1569,40 @@ impl Window {
             return;
         }
 
-        {
+        let updated = {
             let mut state = win.borrow_mut();
-            state.path = Some(path.to_path_buf());
-            state.saved_text = text.to_string();
-            state.dirty = false;
-            state.has_doc = true;
-            state.missing_notified = false;
-            state.external_seen = None;
+            match state.tabs.iter_mut().find(|tab| tab.id == id) {
+                Some(tab) => {
+                    tab.path = Some(path.to_path_buf());
+                    tab.saved_text = text.to_string();
+                    tab.dirty = false;
+                    tab.has_doc = true;
+                    tab.missing_notified = false;
+                    tab.external_seen = None;
+                    true
+                }
+                None => false,
+            }
+        };
+        if !updated {
+            Window::finish_save(win, false, then);
+            return;
         }
-        Window::update_title(win);
-        Window::update_chrome_state(win);
-        Window::watch(win, Some(path));
+        Window::update_tab_label(win, id);
+        if Window::active_id(win) == Some(id) {
+            Window::update_title(win);
+            Window::update_chrome_state(win);
+        }
+        Window::watch_tab(win, id, Some(path));
         Window::add_recent(path);
 
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        Window::js_call(
+        Window::js_call_tab(
             win,
+            id,
             "markSaved",
             Some(json!({
                 "rev": rev,
@@ -1151,7 +1612,7 @@ impl Window {
                 "kind": files::document_kind(Some(path)),
             })),
         );
-        Window::toast(win, &format!("Saved {name}"), "success");
+        Window::toast_tab(win, id, &format!("Saved {name}"), "success");
         Window::finish_save(win, true, then);
     }
 
@@ -1165,62 +1626,88 @@ impl Window {
     // ------------------------------------------------------------------
     // Reload and external changes
     // ------------------------------------------------------------------
-    fn reload_from_disk(win: &SharedWindow, confirm: bool) {
-        let Some(path) = win.borrow().path.clone() else {
+    fn reload_tab(win: &SharedWindow, id: u64, confirm: bool) {
+        let (path, ready, dirty, busy) = {
+            let state = win.borrow();
+            let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
+                return;
+            };
+            (
+                tab.path.clone(),
+                tab.ready,
+                tab.dirty,
+                Window::busy_state(&state),
+            )
+        };
+        let Some(path) = path else {
             return;
         };
-        let (busy, ready) = {
-            let state = win.borrow();
-            (Window::busy_state(&state), state.web_ready)
-        };
-        if busy || !ready {
+        if !ready || busy {
             return;
         }
 
-        let weak = Rc::downgrade(win);
-        let do_reload = Box::new(move || {
-            let Some(win) = weak.upgrade() else {
-                return;
-            };
-            let (text, eol, replaced) = match Window::read_normalized(&path) {
-                Ok(value) => value,
-                Err(error) => {
-                    Window::toast(&win, &format!("Could not reload file: {}", error), "error");
-                    return;
-                }
-            };
-            {
-                let mut state = win.borrow_mut();
-                state.eol = eol;
-                state.saved_text = text.clone();
-                state.dirty = false;
-                state.has_doc = true;
-                state.missing_notified = false;
-                state.external_seen = None;
-            }
-            Window::update_title(&win);
-            Window::update_chrome_state(&win);
-            Window::send_document(&win, &text, true);
-            Window::watch(&win, Some(&path));
-            Window::toast(&win, "Reloaded from disk", "");
-            if replaced {
-                Window::toast(
-                    &win,
-                    "The file is not valid UTF-8; replacement characters were used",
-                    "error",
-                );
-            }
-        });
-
-        if confirm && win.borrow().dirty {
-            Window::confirm_replace(win, "reloading from disk", do_reload);
+        if confirm && dirty {
+            let weak = Rc::downgrade(win);
+            Window::confirm_replace_tab(
+                win,
+                id,
+                "reloading from disk",
+                Box::new(move || {
+                    if let Some(win) = weak.upgrade() {
+                        Window::reload_tab_now(&win, id, &path);
+                    }
+                }),
+            );
         } else {
-            do_reload();
+            Window::reload_tab_now(win, id, &path);
         }
     }
 
-    fn watch(win: &SharedWindow, path: Option<&Path>) {
-        Window::unwatch(win);
+    fn reload_tab_now(win: &SharedWindow, id: u64, path: &Path) {
+        let (text, eol, replaced) = match Window::read_normalized(path) {
+            Ok(value) => value,
+            Err(error) => {
+                Window::toast_tab(
+                    win,
+                    id,
+                    &format!("Could not reload file: {}", error),
+                    "error",
+                );
+                return;
+            }
+        };
+        {
+            let mut state = win.borrow_mut();
+            let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == id) else {
+                return;
+            };
+            tab.eol = eol;
+            tab.saved_text = text.clone();
+            tab.dirty = false;
+            tab.has_doc = true;
+            tab.missing_notified = false;
+            tab.external_seen = None;
+        }
+        Window::update_tab_label(win, id);
+        if Window::active_id(win) == Some(id) {
+            Window::update_title(win);
+            Window::update_chrome_state(win);
+        }
+        Window::send_document(win, id, &text, true);
+        Window::watch_tab(win, id, Some(path));
+        Window::toast_tab(win, id, "Reloaded from disk", "");
+        if replaced {
+            Window::toast_tab(
+                win,
+                id,
+                "The file is not valid UTF-8; replacement characters were used",
+                "error",
+            );
+        }
+    }
+
+    fn watch_tab(win: &SharedWindow, id: u64, path: Option<&Path>) {
+        Window::unwatch_tab(win, id);
         let Some(path) = path else {
             return;
         };
@@ -1236,26 +1723,48 @@ impl Window {
             let Some(win) = weak.upgrade() else {
                 return;
             };
-            if let Some(source) = win.borrow_mut().monitor_source.take() {
+            let previous = {
+                let mut state = win.borrow_mut();
+                state
+                    .tabs
+                    .iter_mut()
+                    .find(|tab| tab.id == id)
+                    .and_then(|tab| tab.monitor_source.take())
+            };
+            if let Some(source) = previous {
                 source.remove();
             }
             let weak = Rc::downgrade(&win);
             let source = glib::timeout_add_local(Duration::from_millis(350), move || {
                 if let Some(win) = weak.upgrade() {
-                    win.borrow_mut().monitor_source = None;
-                    Window::check_disk(&win);
+                    let mut state = win.borrow_mut();
+                    if let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == id) {
+                        tab.monitor_source = None;
+                    }
+                    drop(state);
+                    Window::check_disk(&win, id);
                 }
                 glib::ControlFlow::Break
             });
-            win.borrow_mut().monitor_source = Some(source);
+            let mut state = win.borrow_mut();
+            match state.tabs.iter_mut().find(|tab| tab.id == id) {
+                Some(tab) => tab.monitor_source = Some(source),
+                None => source.remove(),
+            }
         });
-        win.borrow_mut().monitor = Some(monitor);
+        let mut state = win.borrow_mut();
+        if let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.monitor = Some(monitor);
+        }
     }
 
-    fn unwatch(win: &SharedWindow) {
+    fn unwatch_tab(win: &SharedWindow, id: u64) {
         let (source, monitor) = {
             let mut state = win.borrow_mut();
-            (state.monitor_source.take(), state.monitor.take())
+            match state.tabs.iter_mut().find(|tab| tab.id == id) {
+                Some(tab) => (tab.monitor_source.take(), tab.monitor.take()),
+                None => (None, None),
+            }
         };
         if let Some(source) = source {
             source.remove();
@@ -1265,10 +1774,13 @@ impl Window {
         }
     }
 
-    fn check_disk(win: &SharedWindow) {
+    fn check_disk(win: &SharedWindow, id: u64) {
         let (path, busy) = {
             let state = win.borrow();
-            (state.path.clone(), state.saving || !state.has_doc)
+            let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
+                return;
+            };
+            (tab.path.clone(), state.saving || !tab.has_doc || !tab.ready)
         };
         let Some(path) = path else {
             return;
@@ -1280,19 +1792,26 @@ impl Window {
         if !path.exists() {
             let notify = {
                 let mut state = win.borrow_mut();
-                if state.missing_notified {
-                    false
-                } else {
-                    state.missing_notified = true;
-                    true
+                match state.tabs.iter_mut().find(|tab| tab.id == id) {
+                    Some(tab) => {
+                        if tab.missing_notified {
+                            false
+                        } else {
+                            tab.missing_notified = true;
+                            true
+                        }
+                    }
+                    None => false,
                 }
             };
             if notify {
-                Window::toast(win, "The file was removed from disk", "error");
+                Window::toast_tab(win, id, "The file was removed from disk", "error");
             }
             return;
         }
-        win.borrow_mut().missing_notified = false;
+        if let Some(tab) = win.borrow_mut().tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.missing_notified = false;
+        }
 
         let (text, eol) = match Window::read_normalized(&path) {
             Ok((text, eol, _)) => (text, eol),
@@ -1300,35 +1819,49 @@ impl Window {
         };
         let (dirty, saved) = {
             let state = win.borrow();
-            (state.dirty, state.saved_text.clone())
+            let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
+                return;
+            };
+            (tab.dirty, tab.saved_text.clone())
         };
-        win.borrow_mut().eol = eol;
+        if let Some(tab) = win.borrow_mut().tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.eol = eol;
+        }
 
         if text == saved {
-            win.borrow_mut().external_seen = None;
+            if let Some(tab) = win.borrow_mut().tabs.iter_mut().find(|tab| tab.id == id) {
+                tab.external_seen = None;
+            }
             return;
         }
 
         if dirty {
-            let changed = win.borrow().external_seen.as_deref() != Some(text.as_str());
+            let changed = win
+                .borrow()
+                .tabs
+                .iter()
+                .find(|tab| tab.id == id)
+                .and_then(|tab| tab.external_seen.as_deref())
+                != Some(text.as_str());
             if changed {
-                win.borrow_mut().external_seen = Some(text);
+                if let Some(tab) = win.borrow_mut().tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.external_seen = Some(text);
+                }
                 let name = path
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                Window::js_call(win, "externalChange", Some(json!({"name": name})));
+                Window::js_call_tab(win, id, "externalChange", Some(json!({"name": name})));
             }
-            Window::watch(win, Some(&path));
+            Window::watch_tab(win, id, Some(&path));
         } else {
-            {
-                let mut state = win.borrow_mut();
-                state.external_seen = None;
-                state.saved_text = text.clone();
+            if let Some(tab) = win.borrow_mut().tabs.iter_mut().find(|tab| tab.id == id) {
+                tab.external_seen = None;
+                tab.saved_text = text.clone();
             }
-            Window::send_document(win, &text, true);
-            Window::toast(win, "Reloaded changes from disk", "");
-            Window::watch(win, Some(&path));
+            Window::send_document(win, id, &text, true);
+            Window::toast_tab(win, id, "Reloaded changes from disk", "");
+            Window::watch_tab(win, id, Some(&path));
         }
     }
 
@@ -1340,16 +1873,16 @@ impl Window {
     }
 
     fn ask_open(win: &SharedWindow) {
-        let (ready, busy, window, current) = {
+        let (busy, window, current) = {
             let state = win.borrow();
-            (
-                state.web_ready,
-                Window::busy_state(&state),
-                state.window.clone(),
-                state.path.clone(),
-            )
+            let current = state
+                .notebook
+                .current_page()
+                .and_then(|index| state.tabs.get(index as usize))
+                .and_then(|tab| tab.path.clone());
+            (Window::busy_state(&state), state.window.clone(), current)
         };
-        if !ready || busy {
+        if busy {
             return;
         }
         let chooser = gtk::FileChooserNative::new(
@@ -1380,29 +1913,32 @@ impl Window {
                 None
             };
             dialog.destroy();
-            Window::focus_web(&win);
+            Window::focus_active(&win);
             if let Some(path) = path {
-                Window::open_path(&win, path, true);
+                Window::open_path(&win, path);
             }
         });
         chooser.show();
     }
 
-    fn confirm_replace(win: &SharedWindow, description: &str, on_proceed: Box<dyn FnOnce()>) {
+    fn confirm_replace_tab(
+        win: &SharedWindow,
+        id: u64,
+        description: &str,
+        on_proceed: Box<dyn FnOnce()>,
+    ) {
         if win.borrow().prompting {
             return;
         }
         let (window, name) = {
             let state = win.borrow();
-            (
-                state.window.clone(),
-                state
-                    .path
-                    .as_ref()
-                    .and_then(|path| path.file_name())
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "Untitled".to_string()),
-            )
+            let name = state
+                .tabs
+                .iter()
+                .find(|tab| tab.id == id)
+                .map(Window::tab_name)
+                .unwrap_or_else(|| "Untitled".to_string());
+            (state.window.clone(), name)
         };
         win.borrow_mut().prompting = true;
 
@@ -1430,15 +1966,16 @@ impl Window {
             };
             win.borrow_mut().prompting = false;
             dialog.close();
-            Window::focus_web(&win);
+            Window::focus_active(&win);
             if response == gtk::ResponseType::Reject {
                 if let Some(proceed) = on_proceed.take() {
                     proceed();
                 }
             } else if response == gtk::ResponseType::Accept {
                 let proceed = on_proceed.take();
-                Window::request_save(
+                Window::request_save_tab(
                     &win,
+                    id,
                     false,
                     Some(Box::new(move |ok| {
                         if ok {
@@ -1454,14 +1991,9 @@ impl Window {
     }
 
     fn on_delete(win: &SharedWindow) -> glib::Propagation {
-        let (force, closing, busy, dirty) = {
+        let (force, closing, busy) = {
             let state = win.borrow();
-            (
-                state.force_close,
-                state.closing,
-                Window::busy_state(&state),
-                state.dirty,
-            )
+            (state.force_close, state.closing, Window::busy_state(&state))
         };
         if force {
             return glib::Propagation::Proceed;
@@ -1469,36 +2001,56 @@ impl Window {
         if closing || busy {
             return glib::Propagation::Stop;
         }
-        if !dirty {
+
+        let (count, first_name, first_id, tab_count) = {
+            let state = win.borrow();
+            let dirty: Vec<&Tab> = state.tabs.iter().filter(|tab| tab.dirty).collect();
+            (
+                dirty.len(),
+                dirty
+                    .first()
+                    .map(|tab| Window::tab_name(tab))
+                    .unwrap_or_default(),
+                dirty.first().map(|tab| tab.id),
+                state.tabs.len(),
+            )
+        };
+        if count == 0 {
             return glib::Propagation::Proceed;
         }
 
-        let (window, name) = {
-            let state = win.borrow();
-            (
-                state.window.clone(),
-                state
-                    .path
-                    .as_ref()
-                    .and_then(|path| path.file_name())
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "Untitled".to_string()),
-            )
-        };
+        let window = win.borrow().window.clone();
         win.borrow_mut().closing = true;
 
+        let message = if tab_count == 1 {
+            format!("Save changes to “{first_name}” before closing?")
+        } else if count == 1 {
+            "Save changes to 1 document before closing?".to_string()
+        } else {
+            format!("Save changes to {count} documents before closing?")
+        };
         let dialog = gtk::MessageDialog::new(
             Some(&window),
             gtk::DialogFlags::empty(),
             gtk::MessageType::Question,
             gtk::ButtonsType::None,
-            &format!("Save changes to “{name}” before closing?"),
+            &message,
         );
         dialog.set_modal(true);
         dialog.set_secondary_text(Some("Your changes will be lost if you don’t save them."));
         dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-        dialog.add_button("Discard Changes", gtk::ResponseType::Reject);
-        dialog.add_button("Save", gtk::ResponseType::Accept);
+        dialog.add_button(
+            if count == 1 {
+                "Discard Changes"
+            } else {
+                "Discard All"
+            },
+            gtk::ResponseType::Reject,
+        );
+        dialog.add_button(
+            if count == 1 { "Save" } else { "Save All" },
+            gtk::ResponseType::Accept,
+        );
         dialog.set_default_response(gtk::ResponseType::Accept);
 
         let weak = Rc::downgrade(win);
@@ -1507,33 +2059,75 @@ impl Window {
                 return;
             };
             dialog.close();
-            Window::focus_web(&win);
+            Window::focus_active(&win);
             if response == gtk::ResponseType::Reject {
                 win.borrow_mut().force_close = true;
                 win.borrow().window.close();
             } else if response == gtk::ResponseType::Accept {
-                let weak = Rc::downgrade(&win);
-                Window::request_save(
-                    &win,
-                    false,
-                    Some(Box::new(move |ok| {
-                        if let Some(win) = weak.upgrade() {
-                            if ok {
-                                win.borrow_mut().force_close = true;
-                                win.borrow().window.close();
-                            } else {
-                                win.borrow_mut().closing = false;
-                                Window::focus_web(&win);
-                            }
-                        }
-                    })),
-                );
+                if tab_count == 1 {
+                    if let Some(id) = first_id {
+                        let weak = Rc::downgrade(&win);
+                        Window::request_save_tab(
+                            &win,
+                            id,
+                            false,
+                            Some(Box::new(move |ok| {
+                                if let Some(win) = weak.upgrade() {
+                                    Window::close_after_save(&win, ok);
+                                }
+                            })),
+                        );
+                    }
+                } else {
+                    Window::save_all_dirty(&win);
+                }
             } else {
                 win.borrow_mut().closing = false;
             }
         });
         dialog.show();
         glib::Propagation::Stop
+    }
+
+    fn close_after_save(win: &SharedWindow, ok: bool) {
+        if ok {
+            win.borrow_mut().force_close = true;
+            win.borrow().window.close();
+        } else {
+            win.borrow_mut().closing = false;
+            Window::focus_active(win);
+        }
+    }
+
+    fn save_all_dirty(win: &SharedWindow) {
+        let next = {
+            let state = win.borrow();
+            state.tabs.iter().find(|tab| tab.dirty).map(|tab| tab.id)
+        };
+        match next {
+            None => {
+                win.borrow_mut().force_close = true;
+                win.borrow().window.close();
+            }
+            Some(id) => {
+                let weak = Rc::downgrade(win);
+                Window::request_save_tab(
+                    win,
+                    id,
+                    false,
+                    Some(Box::new(move |ok| {
+                        if let Some(win) = weak.upgrade() {
+                            if ok {
+                                Window::save_all_dirty(&win);
+                            } else {
+                                win.borrow_mut().closing = false;
+                                Window::focus_active(&win);
+                            }
+                        }
+                    })),
+                );
+            }
+        }
     }
 
     fn show_error(win: &SharedWindow, title: &str, detail: &str) {
@@ -1549,19 +2143,25 @@ impl Window {
         dialog.set_secondary_text(Some(detail));
         dialog.run();
         dialog.close();
-        Window::focus_web(win);
+        Window::focus_active(win);
     }
 
     // ------------------------------------------------------------------
     // Export
     // ------------------------------------------------------------------
     fn handle_export_data(win: &SharedWindow, payload: &Value) {
-        let (has_doc, busy, assets) = {
+        let (has_doc, busy, assets, current) = {
             let state = win.borrow();
+            let current = state
+                .notebook
+                .current_page()
+                .and_then(|index| state.tabs.get(index as usize))
+                .and_then(|tab| tab.path.clone());
             (
-                state.has_doc,
+                Window::active_has_doc(win),
                 Window::busy_state(&state),
                 state.assets.clone(),
+                current,
             )
         };
         if !has_doc || busy {
@@ -1591,10 +2191,7 @@ impl Window {
             .unwrap_or("");
         let document = build_export(html, title, has_math, has_code, theme, source_path, &assets);
 
-        let (window, current) = {
-            let state = win.borrow();
-            (state.window.clone(), state.path.clone())
-        };
+        let window = win.borrow().window.clone();
         let chooser = gtk::FileChooserNative::new(
             Some("Export as HTML"),
             Some(&window),
@@ -1646,7 +2243,7 @@ impl Window {
                 None
             };
             dialog.destroy();
-            Window::focus_web(&win);
+            Window::focus_active(&win);
             let Some(mut path) = path else {
                 return;
             };
@@ -1688,7 +2285,7 @@ impl Window {
     // ------------------------------------------------------------------
     // Bridge
     // ------------------------------------------------------------------
-    fn on_bridge_message(win: &SharedWindow, result: &webkit2gtk::JavascriptResult) {
+    fn on_bridge_message(win: &SharedWindow, id: u64, result: &webkit2gtk::JavascriptResult) {
         let Some(value) = result.js_value() else {
             return;
         };
@@ -1710,36 +2307,48 @@ impl Window {
                     .unwrap_or(false);
                 let changed = {
                     let mut state = win.borrow_mut();
-                    if state.dirty != dirty {
-                        state.dirty = dirty;
-                        true
-                    } else {
-                        false
+                    match state.tabs.iter_mut().find(|tab| tab.id == id) {
+                        Some(tab) if tab.dirty != dirty => {
+                            tab.dirty = dirty;
+                            true
+                        }
+                        _ => false,
                     }
                 };
                 if changed {
-                    Window::update_title(win);
+                    Window::update_tab_label(win, id);
+                    if Window::active_id(win) == Some(id) {
+                        Window::update_title(win);
+                    }
                 }
             }
             "ui-state" => {
                 let mode = payload.get("mode").and_then(Value::as_str);
                 let theme = payload.get("theme").and_then(Value::as_str);
                 let has_doc = payload.get("hasDoc").and_then(Value::as_bool);
-                Window::update_ui_state(win, mode, theme, has_doc);
+                Window::update_ui_state(win, id, mode, theme, has_doc);
             }
-            "save-request" => Window::request_save(win, false, None),
-            "save-as-request" => Window::request_save(win, true, None),
+            "save-request" => Window::request_save_tab(win, id, false, None),
+            "save-as-request" => Window::request_save_tab(win, id, true, None),
             "open-request" => Window::ask_open(win),
             "new-request" => Window::new_document(win),
-            "reload-request" => Window::reload_from_disk(win, true),
-            "close-request" | "quit-request" => win.borrow().window.close(),
+            "reload-request" => Window::reload_tab(win, id, true),
+            "close-request" => {
+                let count = win.borrow().tabs.len();
+                if count > 1 {
+                    Window::close_tab_by_id(win, id);
+                } else {
+                    win.borrow().window.close();
+                }
+            }
+            "quit-request" => win.borrow().window.close(),
             "open-path" => {
                 let value = payload
                     .get("uri")
                     .or_else(|| payload.get("path"))
                     .and_then(Value::as_str);
                 if let Some(path) = value.and_then(files::uri_to_path) {
-                    Window::open_path(win, path, true);
+                    Window::open_path(win, path);
                 }
             }
             "open-external" => {
@@ -1749,8 +2358,7 @@ impl Window {
             }
             "zoom" => {
                 if let Some(level) = payload.get("level").and_then(Value::as_f64) {
-                    let webview = win.borrow().webview.clone();
-                    webview.set_zoom_level(level.clamp(0.5, 3.0));
+                    Window::apply_zoom(win, level, Some(id));
                 }
             }
             "export-data" => Window::handle_export_data(win, &payload),
@@ -1761,7 +2369,13 @@ impl Window {
     // ------------------------------------------------------------------
     // JS helpers
     // ------------------------------------------------------------------
-    fn js_call(win: &SharedWindow, function: &str, payload: Option<Value>) {
+    fn js_call_active(win: &SharedWindow, function: &str, payload: Option<Value>) {
+        if let Some(id) = Window::active_id(win) {
+            Window::js_call_tab(win, id, function, payload);
+        }
+    }
+
+    fn js_call_tab(win: &SharedWindow, id: u64, function: &str, payload: Option<Value>) {
         let script = match payload {
             None => format!("window.mdtool.{function}();"),
             Some(payload) => format!(
@@ -1769,16 +2383,20 @@ impl Window {
                 serde_json::to_string(&payload).unwrap_or_else(|_| "null".to_string())
             ),
         };
-        Window::eval_js(win, &script, |_| {});
+        Window::eval_js_tab(win, id, &script, |_| {});
     }
 
-    fn eval_js<F>(win: &SharedWindow, script: &str, callback: F)
+    fn eval_js_tab<F>(win: &SharedWindow, id: u64, script: &str, callback: F)
     where
         F: FnOnce(Option<String>) + 'static,
     {
         let (webview, ready, debug) = {
             let state = win.borrow();
-            (state.webview.clone(), state.web_ready, state.debug)
+            let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
+                callback(None);
+                return;
+            };
+            (tab.webview.clone(), tab.ready, state.debug)
         };
         if !ready {
             callback(None);
@@ -1803,9 +2421,90 @@ impl Window {
         );
     }
 
+    fn send_init_tab(win: &SharedWindow, id: u64) {
+        let (system_theme, mode, theme, zoom, recents) = {
+            let state = win.borrow();
+            (
+                state.system_theme.clone(),
+                state.mode.clone(),
+                state.current_theme.clone(),
+                state.zoom,
+                Window::recent_files(),
+            )
+        };
+        Window::js_call_tab(
+            win,
+            id,
+            "init",
+            Some(json!({
+                "systemTheme": system_theme,
+                "mode": mode,
+                "theme": theme,
+                "zoom": zoom,
+                "cwdHref": files::cwd_uri(),
+                "recents": recents,
+                "version": VERSION,
+            })),
+        );
+    }
+
+    fn recent_files() -> Vec<Value> {
+        let Some(manager) = gtk::RecentManager::default() else {
+            return Vec::new();
+        };
+        let mut items = manager.items();
+        items.sort_by_key(|item| std::cmp::Reverse(item.modified()));
+
+        let mut entries = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for item in items {
+            let Some(uri) = item.uri() else {
+                continue;
+            };
+            let Some(path) = files::uri_to_path(&uri) else {
+                continue;
+            };
+            if !seen.insert(path.clone()) || !path.is_file() || !files::is_supported(&path) {
+                continue;
+            }
+            entries.push(json!({
+                "path": path.to_string_lossy(),
+                "name": path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+                "dir": path.parent().map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default(),
+            }));
+            if entries.len() >= 8 {
+                break;
+            }
+        }
+        entries
+    }
+
+    fn add_recent(path: &Path) {
+        if let Some(manager) = gtk::RecentManager::default() {
+            manager.add_item(&files::file_uri(path));
+        }
+    }
+
     pub fn toast(win: &SharedWindow, text: &str, kind: &str) {
-        if win.borrow().web_ready {
-            Window::js_call(win, "toast", Some(json!({"text": text, "kind": kind})));
+        if let Some(id) = Window::active_id(win) {
+            Window::toast_tab(win, id, text, kind);
+        } else {
+            eprintln!("mdview: {text}");
+        }
+    }
+
+    fn toast_tab(win: &SharedWindow, id: u64, text: &str, kind: &str) {
+        let ready = {
+            let state = win.borrow();
+            state
+                .tabs
+                .iter()
+                .find(|tab| tab.id == id)
+                .map(|tab| tab.ready)
+                .unwrap_or(false)
+        };
+        if ready {
+            Window::js_call_tab(win, id, "toast", Some(json!({"text": text, "kind": kind})));
         } else {
             eprintln!("mdview: {text}");
         }

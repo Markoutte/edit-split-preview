@@ -76,10 +76,67 @@ headerbar.flat-header button.close-chip:active {
     background-color: #b92f2f;
     color: #ffffff;
 }
+notebook.doc-tabs {
+    background-color: @BG@;
+    border-width: 0;
+    padding: 0;
+}
+notebook.doc-tabs > header {
+    background-color: @BG@;
+    background-image: none;
+    border-width: 0;
+    border-color: transparent;
+    box-shadow: none;
+    padding: 2px 8px 3px 8px;
+}
+notebook.doc-tabs > header > tabs > tab {
+    min-height: 24px;
+    padding: 1px 7px;
+    margin: 0 2px 0 0;
+    border-width: 0;
+    border-radius: 6px;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: @MUTED@;
+}
+notebook.doc-tabs > header > tabs > tab:hover {
+    background-color: @HOVER@;
+    color: @FG@;
+}
+notebook.doc-tabs > header > tabs > tab:checked {
+    background-color: @GROUP_BG@;
+    color: @FG@;
+}
+notebook.doc-tabs > header > tabs > tab > box.tab-label {
+    padding: 0;
+}
+notebook.doc-tabs > header > tabs > tab > box.tab-label > label {
+    color: inherit;
+}
+notebook.doc-tabs button.tab-close {
+    min-width: 16px;
+    min-height: 16px;
+    padding: 0;
+    margin: 0;
+    border-width: 0;
+    border-radius: 4px;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: @MUTED@;
+}
+notebook.doc-tabs button.tab-close:hover {
+    background-color: @HOVER@;
+    color: @FG@;
+}
+notebook.doc-tabs button.tab-close:active {
+    background-color: @ACTIVE@;
+}
 "#;
 
 pub fn chrome_css(theme: &str) -> String {
-    let (bg, fg, hover, active, checked, disabled, group_bg) = if theme == "dark" {
+    let (bg, fg, hover, active, checked, disabled, group_bg, muted) = if theme == "dark" {
         (
             "#0e1116",
             "#e6edf3",
@@ -88,6 +145,7 @@ pub fn chrome_css(theme: &str) -> String {
             "rgba(255, 255, 255, 0.14)",
             "rgba(230, 237, 243, 0.32)",
             "rgba(255, 255, 255, 0.055)",
+            "#9aa4ae",
         )
     } else {
         (
@@ -98,6 +156,7 @@ pub fn chrome_css(theme: &str) -> String {
             "rgba(0, 0, 0, 0.10)",
             "rgba(27, 31, 36, 0.32)",
             "rgba(0, 0, 0, 0.035)",
+            "#57606a",
         )
     };
 
@@ -109,4 +168,5 @@ pub fn chrome_css(theme: &str) -> String {
         .replace("@CHECKED@", checked)
         .replace("@DISABLED@", disabled)
         .replace("@GROUP_BG@", group_bg)
+        .replace("@MUTED@", muted)
 }

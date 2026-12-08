@@ -46,8 +46,13 @@ Node runtime, no network access required.
 - Live word/line count, cursor position and dirty-state indicator.
 
 **Files**
+- Tabs keep the current document open when you open another file. With one
+  document the window keeps its simple single-pane design; the tab strip
+  appears as soon as a second document is open. Each tab has its own editor,
+  preview, dirty state, save state and file monitor.
 - Native open/save dialogs, Save As, and a proper discard/save prompt when
-  closing with unsaved changes.
+  closing a tab or a window with unsaved changes. Closing the window with
+  several modified tabs offers **Save All**.
 - Atomic saves. File permissions and the original LF/CRLF line endings are
   preserved.
 - Automatic reload when a file changes on disk while clean; a banner offers a
@@ -57,6 +62,8 @@ Node runtime, no network access required.
 - Export the rendered document as one portable HTML file. Local images and
   KaTeX fonts are embedded; remote images stay remote. CSV tables export as
   static HTML tables.
+
+![Markdown and CSV documents open in tabs](docs/tabs.png)
 
 **Native shell**
 - Flat, title-less header integrated with the document surface; the view
@@ -143,7 +150,8 @@ Remove it with `./uninstall.sh`.
 | Save as | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>S</kbd> |
 | New document | <kbd>Ctrl</kbd> <kbd>N</kbd> |
 | Reload from disk | <kbd>Ctrl</kbd> <kbd>R</kbd> |
-| Close window / quit | <kbd>Ctrl</kbd> <kbd>W</kbd> / <kbd>Ctrl</kbd> <kbd>Q</kbd> |
+| Close tab / close window | <kbd>Ctrl</kbd> <kbd>W</kbd> (closes the window when one tab remains) |
+| Quit | <kbd>Ctrl</kbd> <kbd>Q</kbd> |
 | Editor only | <kbd>Ctrl</kbd> <kbd>1</kbd> |
 | Split view | <kbd>Ctrl</kbd> <kbd>2</kbd> |
 | Preview only | <kbd>Ctrl</kbd> <kbd>3</kbd> |
@@ -210,7 +218,7 @@ close. The theme and view mode are remembered between launches.
 ```
 src/
   main.rs          Gtk.Application, CLI, single-instance, asset discovery
-  window.rs        native window, header bar, file I/O, dialogs, bridge
+  window.rs        native window, tab strip, file I/O, dialogs, bridge
   files.rs         decoding, atomic writes, line endings, URI helpers
   exporter.rs      self-contained HTML export (fonts and local images)
   theme.rs         flat header-bar colours for light and dark themes
@@ -243,7 +251,8 @@ third-party library and uses the same document, save and undo pipeline.
 ## Limitations
 
 - Linux/GTK 3 only. macOS and Windows would need a different shell.
-- One document per window, and no in-app find/replace yet.
+- Tabs share one window; there is no tab detaching or tab reordering yet.
+- No in-app find/replace yet.
 - Export is HTML; there is no PDF/print pipeline.
 - Remote images are loaded by WebKit and remain remote in exports.
 - Very large documents are still re-rendered after edits (debounced), so

@@ -99,7 +99,7 @@ fn main() -> glib::ExitCode {
             let win = ensure_window(app, &current, &assets, debug);
             win.borrow().window.present();
             match files.first().and_then(|file| file.path()) {
-                Some(path) => window::Window::open_path(&win, path, true),
+                Some(path) => window::Window::open_path(&win, path),
                 None => window::Window::toast(&win, "Only local files can be opened", "error"),
             }
         });

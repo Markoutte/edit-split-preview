@@ -2937,6 +2937,19 @@ window.mdtool = {
     state.cwdHref = data.cwdHref || '';
     if (!state.baseHref) dom.base.href = state.cwdHref;
 
+    // A tab joins the window with the window's current mode, theme and zoom,
+    // not whatever localStorage happened to contain when that page booted.
+    if (['edit', 'split', 'preview'].includes(data.mode)) {
+      applyMode(data.mode, { persist: false, notify: false });
+    }
+    if (data.theme === 'light' || data.theme === 'dark') {
+      applyTheme(data.theme, { persist: false, notify: false });
+    }
+    const zoom = Number(data.zoom);
+    if (Number.isFinite(zoom)) {
+      state.zoom = Math.min(3, Math.max(0.6, zoom));
+    }
+
     const savedTheme = stored(STORE.theme, null);
     if (savedTheme !== 'light' && savedTheme !== 'dark') {
       applyTheme(state.systemTheme, { persist: false, notify: false });
@@ -3053,6 +3066,20 @@ window.mdtool = {
     const text = editor.getValue();
     if (forSave === true) state.pendingSave = { text, rev: state.rev };
     return JSON.stringify({ text, rev: state.rev });
+  },
+
+  setTheme(payload) {
+    const theme = payload && payload.theme;
+    if (theme === 'light' || theme === 'dark') {
+      applyTheme(theme, { persist: false, notify: false });
+    }
+  },
+
+  setZoomState(payload) {
+    const level = Number(payload && payload.level);
+    if (Number.isFinite(level)) {
+      state.zoom = Math.min(3, Math.max(0.6, level));
+    }
   },
 
   setViewMode(payload) {
