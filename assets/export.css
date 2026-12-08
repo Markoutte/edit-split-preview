@@ -1,0 +1,40 @@
+html, body {
+  height: auto;
+  overflow: auto;
+}
+
+body {
+  min-height: 100%;
+}
+
+.export-wrap {
+  max-width: 840px;
+  margin: 0 auto;
+  padding: 56px 40px 104px;
+  font-family: var(--font-text);
+  font-size: 16px;
+  line-height: 1.72;
+}
+
+@media (max-width: 720px) {
+  .export-wrap {
+    padding: 32px 20px 72px;
+  }
+}
+
+@media print {
+  html, body {
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+  .export-wrap {
+    max-width: none;
+    padding: 0;
+  }
+  .copy-btn {
+    display: none !important;
+  }
+  .markdown-body a {
+    color: inherit;
+  }
+}

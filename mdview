@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Launch Markdown Viewer from a source checkout.
+set -euo pipefail
+
+here="$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd)"
+export PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 -m mdtool "$@"

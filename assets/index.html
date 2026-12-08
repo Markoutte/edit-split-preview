@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Markdown Viewer</title>
+<base id="base" href="">
+<script>
+  // Apply the persisted theme before first paint to avoid a flash.
+  try {
+    var saved = localStorage.getItem('mdview.theme');
+    if (saved === 'light' || saved === 'dark') {
+      document.documentElement.dataset.theme = saved;
+    } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      document.documentElement.dataset.theme = 'dark';
+    }
+  } catch (e) {}
+</script>
+<link rel="stylesheet" href="vendor/cm/codemirror.css">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body class="empty">
+<div id="app" class="mode-split">
+
+  <section id="welcome" aria-label="Welcome">
+    <div class="welcome-inner">
+      <div class="welcome-mark" aria-hidden="true">
+        <svg viewBox="0 0 48 48" width="64" height="64" fill="none">
+          <rect x="3" y="6" width="42" height="36" rx="8" stroke="currentColor" stroke-width="2.4"/>
+          <path d="M11 30V18l6 7 6-7v12" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M28 30h9M32.5 22v8M37 22v8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <h1>Markdown Viewer</h1>
+      <p class="welcome-sub">A fast, native place to read and edit Markdown —<br>with live diagrams, math and split preview.</p>
+      <button id="open-welcome" class="primary-btn" type="button">Open a file…</button>
+      <p class="welcome-drop">or drop a <code>.md</code> file anywhere</p>
+
+      <div id="recents-block" class="recents" hidden>
+        <h2>Recent</h2>
+        <ul id="recent-list"></ul>
+      </div>
+
+      <div class="welcome-keys">
+        <span><kbd>Ctrl</kbd> <kbd>O</kbd> open</span>
+        <span><kbd>Ctrl</kbd> <kbd>2</kbd> split</span>
+        <span><kbd>?</kbd> shortcuts</span>
+      </div>
+    </div>
+  </section>
+
+  <div id="banner" class="banner" hidden>
+    <span class="banner-dot" aria-hidden="true"></span>
+    <span id="banner-text">This file changed on disk.</span>
+    <span class="banner-spacer"></span>
+    <button id="banner-reload" class="text-btn" type="button">Reload</button>
+    <button id="banner-dismiss" class="text-btn muted" type="button">Dismiss</button>
+  </div>
+
+  <main id="workspace">
+    <div id="split">
+      <section id="editor-pane" aria-label="Markdown editor">
+        <div id="editor"></div>
+      </section>
+      <div id="divider" role="separator" tabindex="0"
+           aria-orientation="vertical" aria-label="Resize panes"
+           title="Drag to resize · double-click to reset"></div>
+      <section id="preview-pane" aria-label="Markdown preview" tabindex="0">
+        <article id="preview" class="markdown-body"></article>
+      </section>
+    </div>
+    <footer id="statusbar">
+      <span id="status-pos">Ln 1, Col 1</span>
+      <span id="status-dirty" class="status-dirty" hidden>Unsaved</span>
+      <span class="status-spacer"></span>
+      <span id="status-stats">0 words</span>
+      <span class="status-sep" aria-hidden="true">·</span>
+      <span id="status-read">Markdown</span>
+    </footer>
+  </main>
+
+  <div id="toast-host" class="toast-host" aria-live="polite"></div>
+
+  <div id="lightbox" class="overlay" hidden>
+    <button class="overlay-close" type="button" aria-label="Close">&times;</button>
+    <img id="lightbox-img" alt="">
+    <p class="overlay-hint">Click anywhere or press Esc to close</p>
+  </div>
+
+  <div id="shortcuts" class="overlay sheet" hidden>
+    <div class="sheet-card" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
+      <button class="overlay-close" type="button" aria-label="Close">&times;</button>
+      <h2>Keyboard shortcuts</h2>
+      <div class="shortcut-grid">
+        <section>
+          <h3>File</h3>
+          <dl>
+            <div><dt><kbd>Ctrl</kbd> <kbd>N</kbd></dt><dd>New document</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>O</kbd></dt><dd>Open file</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>S</kbd></dt><dd>Save</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>S</kbd></dt><dd>Save as…</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>W</kbd></dt><dd>Close window</dd></div>
+          </dl>
+        </section>
+        <section>
+          <h3>View</h3>
+          <dl>
+            <div><dt><kbd>Ctrl</kbd> <kbd>1</kbd></dt><dd>Editor only</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>2</kbd></dt><dd>Split view</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>3</kbd></dt><dd>Preview only</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>D</kbd></dt><dd>Light / dark</dd></div>
+            <div><dt><kbd>F11</kbd></dt><dd>Fullscreen</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>+</kbd> / <kbd>−</kbd> / <kbd>0</kbd></dt><dd>Zoom</dd></div>
+            <div><dt><kbd>?</kbd></dt><dd>This help</dd></div>
+          </dl>
+        </section>
+        <section>
+          <h3>Editing</h3>
+          <dl>
+            <div><dt><kbd>Ctrl</kbd> <kbd>B</kbd></dt><dd>Bold</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>I</kbd></dt><dd>Italic</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>K</kbd></dt><dd>Link</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Undo</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd></dt><dd>Redo</dd></div>
+          </dl>
+        </section>
+      </div>
+      <p class="sheet-foot">Mermaid diagrams and LaTeX math render live in the preview.</p>
+    </div>
+  </div>
+</div>
+
+<script src="vendor/cm/codemirror.js"></script>
+<script src="vendor/cm/xml.js"></script>
+<script src="vendor/cm/markdown.js"></script>
+<script src="vendor/cm/closebrackets.js"></script>
+<script src="vendor/cm/matchbrackets.js"></script>
+<script src="vendor/cm/active-line.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

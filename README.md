@@ -1,0 +1,190 @@
+# Markdown Viewer
+
+A small, fast, **native** Markdown reader and editor for Linux. The window is
+GTK 3; the document surface is WebKit2GTK. Rendering is powered by bundled
+Mermaid, KaTeX, marked and CodeMirror — no Electron, no Node runtime, no
+network access required.
+
+![Markdown Viewer in split view](docs/screenshot.png)
+
+## Features
+
+**Reading**
+- Live split view with a draggable divider and synchronised scrolling.
+- Mermaid diagrams in fenced `mermaid` blocks, rendered lazily, cached and
+  theme-aware, with clear error messages for invalid diagrams.
+- KaTeX math: inline `$…$`, display `$$…$$`, and the `\(…\)` / `\[…\]`
+  delimiters. Code spans and code fences are never treated as math.
+- GFM tables, task lists, strikethrough, autolinks, syntax-highlighted
+  code blocks and local images.
+- Click an image to view it in a lightbox.
+- Front matter is hidden from the preview but preserved in the editor.
+- Light and dark reading themes, 60–300 % zoom.
+
+**Editing**
+- CodeMirror editor with Markdown highlighting, line wrapping, bracket
+  matching, active-line highlight and undo/redo.
+- Continue bullet, ordered and task lists automatically with <kbd>Enter</kbd>.
+- Markdown shortcuts for bold, italic and links.
+- Live word/line count, cursor position and dirty-state indicator.
+
+**Files**
+- Native open/save dialogs, Save As, and a proper discard/save prompt when
+  closing with unsaved changes.
+- Atomic saves. File permissions and the original LF/CRLF line endings are
+  preserved.
+- Automatic reload when a file changes on disk while clean; a banner offers a
+  reload when local edits would be lost.
+- Recent files, drag and drop, single-instance handling and opening files from
+  the file manager.
+- Export the rendered document as one portable HTML file. Local images and
+  KaTeX fonts are embedded; remote images stay remote.
+
+**Native shell**
+- Native header bar, menu, About dialog and file chooser.
+- Follows the system light/dark theme on first run; explicit choice is
+  remembered.
+- Keyboard-first, but everything important has a button.
+
+## Requirements
+
+- Linux with **GTK 3** and **WebKit2GTK 4.1**
+- Python 3.10+ with PyGObject
+
+On Debian/Ubuntu:
+
+```bash
+sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1
+```
+
+There are no pip/npm dependencies. All web libraries and fonts are vendored in
+`assets/vendor/`.
+
+Tested with Python 3.14, GTK 3.24 and WebKitGTK 2.52 on Ubuntu 26.04.
+
+## Run
+
+From the checkout:
+
+```bash
+./mdview                      # welcome screen
+./mdview examples/demo.md     # open a file
+./mdview --version
+```
+
+`examples/demo.md` is a tour of the rendering features.
+
+<details>
+<summary>First launch / welcome screen</summary>
+
+![Welcome screen](docs/welcome.png)
+
+</details>
+
+## Install
+
+```bash
+./install.sh
+mdview ~/notes.md
+```
+
+The installer copies a self-contained application to
+`~/.local/share/markdown-viewer`, adds `~/.local/bin/mdview`, a desktop entry
+and an icon. It does not need root. Use `PREFIX=/some/prefix ./install.sh` to
+install elsewhere.
+
+To make Markdown Viewer the default handler for Markdown files:
+
+```bash
+xdg-mime default mdview.desktop text/markdown
+```
+
+Remove it with `./uninstall.sh`.
+
+## Keyboard shortcuts
+
+| Action | Shortcut |
+| --- | --- |
+| Open | <kbd>Ctrl</kbd> <kbd>O</kbd> |
+| Save | <kbd>Ctrl</kbd> <kbd>S</kbd> |
+| Save as | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>S</kbd> |
+| New document | <kbd>Ctrl</kbd> <kbd>N</kbd> |
+| Reload from disk | <kbd>Ctrl</kbd> <kbd>R</kbd> |
+| Close window / quit | <kbd>Ctrl</kbd> <kbd>W</kbd> / <kbd>Ctrl</kbd> <kbd>Q</kbd> |
+| Editor only | <kbd>Ctrl</kbd> <kbd>1</kbd> |
+| Split view | <kbd>Ctrl</kbd> <kbd>2</kbd> |
+| Preview only | <kbd>Ctrl</kbd> <kbd>3</kbd> |
+| Light / dark theme | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>D</kbd> |
+| Fullscreen | <kbd>F11</kbd> |
+| Zoom in / out / reset | <kbd>Ctrl</kbd> <kbd>+</kbd> / <kbd>−</kbd> / <kbd>0</kbd> |
+| Bold / italic / link | <kbd>Ctrl</kbd> <kbd>B</kbd> / <kbd>I</kbd> / <kbd>K</kbd> |
+| Undo / redo | <kbd>Ctrl</kbd> <kbd>Z</kbd> / <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd> |
+| Shortcut help | <kbd>?</kbd> |
+
+<kbd>Esc</kbd> closes the shortcut help and the image lightbox. The theme and
+view mode are remembered between launches.
+
+## Markdown notes
+
+- **Mermaid:** use a fenced block with the `mermaid` language. Diagrams are
+  rendered in the preview and become inline SVG in HTML exports.
+- **Math:** `$x^2$` and `$$…$$` work outside code. A `$` followed by a digit
+  is treated as currency, so `$5 and $10` stays text; escape a literal dollar
+  as `\$`.
+- **Local links:** relative `.md`, `.markdown`, `.mdx` and `.txt` links open in
+  the app. Other links open with the system handler.
+- **HTML:** inline HTML is supported but sanitised with DOMPurify. Scripts,
+  event handlers and `style` attributes are removed.
+- Front matter (`---` at the top of a file with `key: value` entries) is not
+  rendered.
+
+## How it works
+
+```
+mdtool/
+  application.py   Gtk.Application, CLI, single-instance, --version
+  window.py        native window, header bar, file I/O, dialogs, bridge
+  files.py         decoding, atomic writes, line endings, URI helpers
+  exporter.py      self-contained HTML export (fonts and local images)
+assets/
+  index.html       UI shell
+  styles.css       themes and typography
+  app.js           editor, preview pipeline, Mermaid/KaTeX integration
+  export.css       export-only layout overrides
+  icon.svg
+  vendor/          marked, DOMPurify, Mermaid, KaTeX, CodeMirror, highlight.js
+examples/
+  demo.md          feature tour
+```
+
+Python owns files, paths, native dialogs and the window. JavaScript owns the
+editor text and rendering. They communicate through WebKit's script message
+handler (`window.webkit.messageHandlers.bridge`) and a small
+`window.mdtool` API for receiving documents and commands. No local HTTP server
+is used; the UI is loaded over `file://`.
+
+Heavy libraries are loaded lazily: Mermaid, KaTeX and highlight.js are only
+fetched when a document needs them. Mermaid output is cached by source and
+theme so typing elsewhere in a diagram-heavy document stays responsive.
+Rendering is debounced, and the preview is skipped entirely in editor-only
+mode.
+
+## Limitations
+
+- Linux/GTK 3 only. macOS and Windows would need a different shell.
+- One document per window, and no in-app find/replace yet.
+- Export is HTML; there is no PDF/print pipeline.
+- Remote images are loaded by WebKit and remain remote in exports.
+- Very large documents are still re-rendered after edits (debounced), so
+  multi-megabyte files may feel heavier than small notes.
+- Files are decoded as UTF-8 (with BOM support); other encodings are opened
+  with replacement characters and saved as UTF-8.
+
+## Third-party components
+
+See [THIRD_PARTY.md](THIRD_PARTY.md). Upstream license texts are included under
+`assets/vendor/licenses/`.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

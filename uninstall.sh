@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Remove a user installation created by install.sh.
+set -euo pipefail
+
+prefix="${PREFIX:-$HOME/.local}"
+bindir="$prefix/bin"
+appsdir="$prefix/share/applications"
+icondir="$prefix/share/icons/hicolor/scalable/apps"
+datadir="$prefix/share/markdown-viewer"
+
+rm -f "$bindir/mdview" \
+      "$appsdir/mdview.desktop" \
+      "$icondir/io.mdtool.MarkdownViewer.svg"
+rm -rf "$datadir"
+
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database "$appsdir" >/dev/null 2>&1 || true
+fi
+
+echo "Markdown Viewer removed from $prefix"
