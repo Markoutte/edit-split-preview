@@ -160,8 +160,9 @@ handles drawing, dragging, selection and zooming.
 - **Search:** the search field matches node labels, node IDs, edge labels and
   both endpoints. Selecting a result highlights it and moves the view to the
   node or edge.
-- Graphviz defaults are preserved. The canvas is white so diagrams remain
-  readable in both light and dark themes.
+- Graphviz defaults are preserved. The canvas, default node fills, borders,
+  labels and edges follow the app theme; colors explicitly set in the DOT
+  source are kept.
 - **Export as HTML** embeds a static Graphviz SVG of the graph.
 - Invalid DOT keeps the source visible under a Graphviz error message.
 

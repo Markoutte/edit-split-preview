@@ -2066,7 +2066,7 @@ body.mode-preview.document-dot #preview {
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 12px;
-  background: #ffffff;
+  background: var(--bg-subtle);
 }
 .dot-canvas.loading,
 .dot-canvas.empty {
@@ -2085,6 +2085,18 @@ body.mode-preview.document-dot #preview {
   background: var(--bg);
 }
 .dot-canvas .vis-network { outline: none; }
+.vis-tooltip {
+  padding: 5px 8px !important;
+  border: 1px solid var(--border-strong) !important;
+  border-radius: 7px !important;
+  background: var(--bg) !important;
+  color: var(--text) !important;
+  box-shadow: var(--shadow) !important;
+  font-family: var(--font-ui) !important;
+  font-size: 11.5px !important;
+  line-height: 1.4 !important;
+  white-space: pre-line;
+}
 .dot-status {
   margin: 2px 2px 0;
   color: var(--text-faint);

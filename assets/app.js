@@ -3519,6 +3519,45 @@ function dotParsePosition(value) {
   return { x: parts[0], y: -parts[1] };
 }
 
+function dotTheme() {
+  const dark = state.theme === 'dark';
+  return dark
+    ? {
+        dark,
+        canvas: '#151a21',
+        nodeFill: '#0e1116',
+        filledFill: '#1d242e',
+        border: '#7cb7ff',
+        text: '#e6edf3',
+        edge: '#a0aab6',
+        edgeText: '#a0aab6',
+        edgeBackground: '#151a21',
+      }
+    : {
+        dark,
+        canvas: '#f7f8fa',
+        nodeFill: '#ffffff',
+        filledFill: '#eef1f5',
+        border: '#2b74cd',
+        text: '#1b1f24',
+        edge: '#59626d',
+        edgeText: '#59626d',
+        edgeBackground: '#f7f8fa',
+      };
+}
+
+function dotReadableText(fill, fallback) {
+  if (typeof fill !== 'string') return fallback;
+  const match = fill.match(/^#([0-9a-f]{6})/i);
+  if (!match) return fallback;
+  const value = match[1];
+  const r = parseInt(value.slice(0, 2), 16);
+  const g = parseInt(value.slice(2, 4), 16);
+  const b = parseInt(value.slice(4, 6), 16);
+  const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
+  return luminance > 150 ? '#1b1f24' : '#e6edf3';
+}
+
 function dotEdgeColor(edge) {
   if (typeof edge.color === 'string') return edge.color;
   for (const op of edge._draw_ || []) {
@@ -3537,21 +3576,27 @@ function dotGraphFromJson(data) {
     const label = dotGraphLabel(object.label, name);
     const style = String(object.style || '').toLowerCase();
     const filled = style.includes('filled');
-    let fill = filled ? object.fillcolor : null;
-    if (!fill || fill === '#fffffe00' || fill === 'transparent') {
-      fill = filled ? '#eef1f5' : '#ffffff';
+    let fill = null;
+    if (
+      filled &&
+      typeof object.fillcolor === 'string' &&
+      object.fillcolor !== '#fffffe00' &&
+      object.fillcolor !== 'transparent'
+    ) {
+      fill = object.fillcolor;
     }
     let border = object.color;
     if (Array.isArray(border)) border = border[0];
-    if (typeof border !== 'string' || !border) border = '#2b74cd';
+    if (typeof border !== 'string' || !border) border = null;
     const fontColor =
-      typeof object.fontcolor === 'string' ? object.fontcolor : '#1b1f24';
+      typeof object.fontcolor === 'string' ? object.fontcolor : null;
     const width = Number.parseFloat(object.width);
     const height = Number.parseFloat(object.height);
     const node = {
       id,
       name,
       label,
+      filled,
       fill,
       border,
       fontColor,
@@ -3581,7 +3626,9 @@ function dotGraphFromJson(data) {
       from,
       to,
       label,
-      color: dotEdgeColor(edge) || '#59626d',
+      color: dotEdgeColor(edge) || null,
+      fontColor:
+        typeof edge.fontcolor === 'string' ? edge.fontcolor : null,
       title:
         fromNode.label +
         ' → ' +
@@ -3613,7 +3660,13 @@ function dotHierarchicalDirection(rankdir) {
 }
 
 function dotBuildNodes(graph, layout) {
+  const theme = dotTheme();
   return graph.nodes.map((node, index) => {
+    const fill = node.filled ? node.fill || theme.filledFill : theme.nodeFill;
+    const border = node.border || theme.border;
+    const fontColor =
+      node.fontColor ||
+      (node.fill ? dotReadableText(node.fill, theme.text) : theme.text);
     const result = {
       id: node.id,
       label: node.label,
@@ -3623,14 +3676,14 @@ function dotBuildNodes(graph, layout) {
       borderWidthSelected: 2,
       font: {
         face: 'Noto Sans',
-        size: 12,
-        color: node.fontColor,
+        size: 11,
+        color: fontColor,
       },
       color: {
-        background: node.fill,
-        border: node.border,
-        highlight: { background: node.fill, border: '#3584e4' },
-        hover: { background: node.fill, border: '#2b74cd' },
+        background: fill,
+        border,
+        highlight: { background: fill, border: '#3584e4' },
+        hover: { background: fill, border: theme.border },
       },
     };
     if (node.rounded) {
@@ -3662,6 +3715,7 @@ function dotBuildNodes(graph, layout) {
 }
 
 function dotBuildEdges(graph, layout) {
+  const theme = dotTheme();
   const direction = dotHierarchicalDirection(graph.rankdir);
   return graph.edges.map((edge) => ({
     id: edge.id,
@@ -3677,17 +3731,17 @@ function dotBuildEdges(graph, layout) {
       from: { enabled: false },
     },
     color: {
-      color: edge.color,
+      color: edge.color || theme.edge,
       highlight: '#3584e4',
-      hover: '#2b74cd',
+      hover: theme.border,
     },
     font: {
       face: 'Noto Sans',
-      size: 10,
-      color: '#59626d',
-      background: '#ffffff',
+      size: 9,
+      color: edge.fontColor || theme.edgeText,
+      background: theme.edgeBackground,
       strokeWidth: 0,
-      align: 'middle',
+      align: 'horizontal',
     },
     smooth: {
       enabled: true,
@@ -3700,13 +3754,14 @@ function dotBuildEdges(graph, layout) {
 }
 
 function dotNetworkOptions(graph, layout) {
+  const theme = dotTheme();
   const direction = dotHierarchicalDirection(graph.rankdir);
   const options = {
     autoResize: true,
     nodes: {
       borderWidth: 1.4,
       borderWidthSelected: 2,
-      font: { face: 'Noto Sans', size: 12, color: '#1b1f24' },
+      font: { face: 'Noto Sans', size: 11, color: theme.text },
     },
     edges: {
       selectionWidth: 2.2,
@@ -3849,13 +3904,19 @@ function mountDotNetwork() {
         animation: false,
       });
     } else {
-      dotNetwork.fit({ animation: false, maxZoomLevel: 4 });
+      dotNetwork.fit({ animation: false, maxZoomLevel: 1.5 });
     }
   };
   if (layout === 'force' || layout === 'hierarchical') {
     dotNetwork.once('stabilized', applyView);
   } else {
     applyView();
+    // Vis sometimes measures the canvas before the pane has its final size.
+    const network = dotNetwork;
+    window.setTimeout(() => {
+      if (dotNetwork !== network || !dotCurrent || dotCurrent.layout !== layout) return;
+      applyView();
+    }, 40);
   }
   dotNetwork.on('zoom', saveDotView);
   dotNetwork.on('dragEnd', saveDotView);
@@ -3984,7 +4045,7 @@ function chooseDotSearchResult(item) {
     dotNetwork.fit({
       nodes: [item.from, item.to],
       minZoomLevel: 0.2,
-      maxZoomLevel: 2.5,
+      maxZoomLevel: 2,
       animation: { duration: 400, easingFunction: 'easeInOutQuad' },
     });
   }
@@ -4074,7 +4135,7 @@ function buildDotToolbar() {
     if (!dotNetwork) return;
     dotPersist = null;
     dotNetwork.fit({
-      maxZoomLevel: 4,
+      maxZoomLevel: 1.5,
       animation: { duration: 300, easingFunction: 'easeInOutQuad' },
     });
   });
