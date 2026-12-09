@@ -1909,15 +1909,12 @@ function resizeTodoTextareas() {
 
 function focusTodoLine(line) {
   if (!state.todoDom) return;
-  window.requestAnimationFrame(() => {
-    if (!state.todoDom) return;
-    const row = state.todoDom.list.querySelector(
-      '.todo-item[data-todo-line="' + line + '"]'
-    );
-    const target = row ? row.querySelector('.todo-check') : null;
-    if (target) target.focus({ preventScroll: true });
-    else if (state.todoDom.addInput) state.todoDom.addInput.focus({ preventScroll: true });
-  });
+  const row = state.todoDom.list.querySelector(
+    '.todo-item[data-todo-line="' + line + '"]'
+  );
+  const target = row ? row.querySelector('.todo-check') : null;
+  if (target) target.focus({ preventScroll: true });
+  else if (state.todoDom.addInput) state.todoDom.addInput.focus({ preventScroll: true });
 }
 
 function scrollTodoLineIntoView(line) {
@@ -2169,6 +2166,7 @@ function buildTodoAddForm() {
 }
 
 function renderTodoPreview(source) {
+  closeTodoDatePicker(false);
   state.taskMap = [];
   state.todoEntries = parseTodoSource(source);
   state.todoDom = null;
@@ -2650,64 +2648,300 @@ function beginTodoAddTag(button, line) {
   input.addEventListener('blur', () => finish(true));
 }
 
-function beginTodoDateEdit(chip, line, field, current) {
-  cancelTodoTextCommit();
-  const input = document.createElement('input');
-  input.type = 'date';
-  input.className = 'todo-date-editor';
-  input.value = current || '';
-  input.setAttribute('aria-label', 'Edit date');
-  chip.replaceWith(input);
-  input.focus();
+let todoDatePicker = null;
 
-  let finished = false;
-  const finish = (commit) => {
-    if (finished) return;
-    finished = true;
-    if (!commit) {
-      refreshTodoList();
-      return;
+function todoIsoToDate(value) {
+  if (!TODO_ISO_DATE_RE.test(value || '')) return null;
+  const [year, month, day] = value.split('-').map(Number);
+  const date = new Date(year, month - 1, day, 12);
+  if (
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day
+  ) {
+    return null;
+  }
+  return date;
+}
+
+function todoDateToIso(date) {
+  const pad = (value) => String(value).padStart(2, '0');
+  return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate());
+}
+
+function applyTodoDate(line, field, value) {
+  let droppedCreation = false;
+  updateTodoLine(line, (task) => {
+    if (field === 'completionDate' && !value && task.creationDate) {
+      // A completed line with a single date is ambiguous in todo.txt, so
+      // removing the completion date also drops the creation date.
+      task.creationDate = null;
+      droppedCreation = true;
     }
-    const value = input.value;
-    if (value && !TODO_ISO_DATE_RE.test(value)) {
-      refreshTodoList();
-      return;
-    }
-    let droppedCreation = false;
-    updateTodoLine(line, (task) => {
-      if (field === 'completionDate' && !value && task.creationDate) {
-        // A completed line with a single date is ambiguous in todo.txt, so
-        // removing the completion date also drops the creation date.
-        task.creationDate = null;
-        droppedCreation = true;
-      }
-      task[field] = value || null;
-    });
-    if (droppedCreation) {
-      showToast(
-        'Created date was removed so the completed line stays unambiguous.',
-        '',
-        2600
-      );
-    }
-    state.todoFocusLine = line;
-    refreshTodoList();
+    task[field] = value || null;
+  });
+  if (droppedCreation) {
+    showToast(
+      'Created date was removed so the completed line stays unambiguous.',
+      '',
+      2600
+    );
+  }
+  state.todoFocusLine = line;
+  refreshTodoList();
+}
+
+function closeTodoDatePicker(restoreFocus) {
+  if (!todoDatePicker) return;
+  const picker = todoDatePicker;
+  todoDatePicker = null;
+  if (picker.cleanup) picker.cleanup();
+  picker.element.remove();
+  if (picker.anchor && picker.anchor.isConnected) {
+    picker.anchor.classList.remove('is-picking');
+    if (restoreFocus) picker.anchor.focus({ preventScroll: true });
+  }
+}
+
+function openTodoDatePicker(anchor, line, field, current) {
+  if (
+    todoDatePicker &&
+    todoDatePicker.anchor === anchor &&
+    todoDatePicker.field === field
+  ) {
+    closeTodoDatePicker(true);
+    return;
+  }
+  cancelTodoTextCommit();
+  closeTodoDatePicker(false);
+
+  const selected = TODO_ISO_DATE_RE.test(current || '') ? current : null;
+  const initial = todoIsoToDate(selected || todoToday()) || new Date();
+  const todayIso = todoToday();
+  const view = {
+    year: initial.getFullYear(),
+    month: initial.getMonth(),
+    selected,
   };
 
-  input.addEventListener('change', () => finish(true));
-  input.addEventListener('blur', () => finish(true));
-  input.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      finish(true);
-    } else if (event.key === 'Escape') {
-      event.preventDefault();
-      finish(false);
-    }
+  const element = document.createElement('div');
+  element.className = 'todo-date-pop';
+  element.setAttribute('role', 'dialog');
+  element.setAttribute('aria-label', 'Choose a date');
+
+  const head = document.createElement('div');
+  head.className = 'todo-date-pop-head';
+  const previous = document.createElement('button');
+  previous.type = 'button';
+  previous.className = 'todo-date-nav';
+  previous.setAttribute('data-nav', '-1');
+  previous.setAttribute('aria-label', 'Previous month');
+  previous.textContent = '\u2039';
+  const monthLabel = document.createElement('span');
+  monthLabel.className = 'todo-date-month';
+  const next = document.createElement('button');
+  next.type = 'button';
+  next.className = 'todo-date-nav';
+  next.setAttribute('data-nav', '1');
+  next.setAttribute('aria-label', 'Next month');
+  next.textContent = '\u203a';
+  head.append(previous, monthLabel, next);
+
+  const weekdays = document.createElement('div');
+  weekdays.className = 'todo-date-weekdays';
+  weekdays.setAttribute('aria-hidden', 'true');
+  ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].forEach((name) => {
+    const label = document.createElement('span');
+    label.textContent = name;
+    weekdays.appendChild(label);
   });
-  try {
-    if (typeof input.showPicker === 'function') input.showPicker();
-  } catch (e) {}
+
+  const grid = document.createElement('div');
+  grid.className = 'todo-date-grid';
+  grid.setAttribute('role', 'grid');
+
+  const foot = document.createElement('div');
+  foot.className = 'todo-date-pop-foot';
+  const todayButton = document.createElement('button');
+  todayButton.type = 'button';
+  todayButton.className = 'todo-date-today';
+  todayButton.textContent = 'Today';
+  todayButton.setAttribute('data-date-preset', 'today');
+  const clearButton = document.createElement('button');
+  clearButton.type = 'button';
+  clearButton.className = 'todo-date-clear';
+  clearButton.textContent = 'Clear';
+  clearButton.setAttribute('data-date-preset', 'clear');
+  clearButton.disabled = !selected;
+  foot.append(todayButton, clearButton);
+
+  element.append(head, weekdays, grid, foot);
+
+  const render = () => {
+    monthLabel.textContent = new Date(
+      view.year,
+      view.month,
+      1,
+      12
+    ).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+    const first = new Date(view.year, view.month, 1, 12);
+    const startOffset = (first.getDay() + 6) % 7; // Monday-first weeks
+    const start = new Date(view.year, view.month, 1 - startOffset, 12);
+    const fragment = document.createDocumentFragment();
+    for (let index = 0; index < 42; index++) {
+      const date = new Date(start.getFullYear(), start.getMonth(), start.getDate() + index, 12);
+      const iso = todoDateToIso(date);
+      const day = document.createElement('button');
+      day.type = 'button';
+      day.className = 'todo-date-day';
+      day.setAttribute('data-date', iso);
+      day.setAttribute('role', 'gridcell');
+      day.textContent = String(date.getDate());
+      day.setAttribute(
+        'aria-label',
+        date.toLocaleDateString(undefined, {
+          weekday: 'long',
+          year: 'numeric',
+          month: 'long',
+          day: 'numeric',
+        }) + (iso === todayIso ? ' (today)' : '')
+      );
+      if (date.getMonth() !== view.month) day.classList.add('is-outside');
+      if (iso === todayIso) day.classList.add('is-today');
+      if (iso === view.selected) {
+        day.classList.add('is-selected');
+        day.setAttribute('aria-selected', 'true');
+      }
+      fragment.appendChild(day);
+    }
+    grid.replaceChildren(fragment);
+  };
+
+  const choose = (value) => {
+    closeTodoDatePicker(false);
+    applyTodoDate(line, field, value);
+  };
+
+  const onClick = (event) => {
+    const nav = event.target.closest('[data-nav]');
+    if (nav) {
+      event.preventDefault();
+      view.month += Number(nav.getAttribute('data-nav'));
+      const normalized = new Date(view.year, view.month, 1, 12);
+      view.year = normalized.getFullYear();
+      view.month = normalized.getMonth();
+      render();
+      return;
+    }
+    const preset = event.target.closest('[data-date-preset]');
+    if (preset) {
+      event.preventDefault();
+      if (preset.getAttribute('data-date-preset') === 'today') choose(todayIso);
+      else choose('');
+      return;
+    }
+    const day = event.target.closest('.todo-date-day');
+    if (day) {
+      event.preventDefault();
+      choose(day.getAttribute('data-date'));
+    }
+  };
+
+  const onKeyDown = (event) => {
+    const day = event.target.closest('.todo-date-day');
+    if (!day) return;
+    let delta = 0;
+    if (event.key === 'ArrowLeft') delta = -1;
+    else if (event.key === 'ArrowRight') delta = 1;
+    else if (event.key === 'ArrowUp') delta = -7;
+    else if (event.key === 'ArrowDown') delta = 7;
+    else if (event.key === 'Home' || event.key === 'End') {
+      const offsetDate = todoIsoToDate(day.getAttribute('data-date'));
+      if (!offsetDate) return;
+      const offset = (offsetDate.getDay() + 6) % 7;
+      delta = event.key === 'Home' ? -offset : 6 - offset;
+    } else return;
+    event.preventDefault();
+    const from = todoIsoToDate(day.getAttribute('data-date'));
+    if (!from) return;
+    const targetDate = new Date(from.getFullYear(), from.getMonth(), from.getDate() + delta, 12);
+    if (targetDate.getMonth() !== view.month || targetDate.getFullYear() !== view.year) {
+      view.year = targetDate.getFullYear();
+      view.month = targetDate.getMonth();
+      render();
+    }
+    const target = grid.querySelector(
+      '.todo-date-day[data-date="' + todoDateToIso(targetDate) + '"]'
+    );
+    if (target) target.focus({ preventScroll: true });
+  };
+
+  const onOutside = (event) => {
+    if (element.contains(event.target) || anchor.contains(event.target)) return;
+    closeTodoDatePicker(false);
+  };
+  const onKey = (event) => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeTodoDatePicker(true);
+  };
+  const onScroll = (event) => {
+    if (element.contains(event.target)) return;
+    closeTodoDatePicker(false);
+  };
+  const onResize = () => closeTodoDatePicker(false);
+
+  const cleanup = () => {
+    document.removeEventListener('mousedown', onOutside, true);
+    document.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('scroll', onScroll, true);
+    window.removeEventListener('resize', onResize);
+  };
+
+  element.addEventListener('click', onClick);
+  grid.addEventListener('keydown', onKeyDown);
+  anchor.classList.add('is-picking');
+  document.body.appendChild(element);
+
+  const position = () => {
+    const margin = 8;
+    const inset =
+      parseFloat(
+        getComputedStyle(document.documentElement).getPropertyValue('--mdv-top-inset')
+      ) || 0;
+    const minTop = margin + inset;
+    const rect = anchor.getBoundingClientRect();
+    const box = element.getBoundingClientRect();
+    let top = rect.bottom + 6;
+    if (top + box.height > window.innerHeight - margin) {
+      top = rect.top - box.height - 6;
+    }
+    top = Math.max(minTop, Math.min(top, window.innerHeight - box.height - margin));
+    const left = Math.min(
+      Math.max(margin, rect.left),
+      Math.max(margin, window.innerWidth - box.width - margin)
+    );
+    element.style.top = Math.round(top) + 'px';
+    element.style.left = Math.round(left) + 'px';
+  };
+
+  render();
+  document.body.appendChild(element);
+  position();
+  const initialFocus =
+    grid.querySelector('.is-selected') ||
+    grid.querySelector('.is-today') ||
+    grid.querySelector('.todo-date-day');
+  if (initialFocus) initialFocus.focus({ preventScroll: true });
+  todoDatePicker = { element, anchor, field, cleanup };
+  setTimeout(() => {
+    if (!todoDatePicker || todoDatePicker.element !== element) return;
+    document.addEventListener('mousedown', onOutside, true);
+    document.addEventListener('keydown', onKey, true);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', onResize);
+  }, 0);
 }
 
 function handleTodoMouseDown(event) {
@@ -2753,7 +2987,7 @@ function handleTodoPreviewClick(event) {
     const found = todoLineTask(line);
     if (!found) return false;
     const current = found.task[field] || '';
-    beginTodoDateEdit(actionElement, line, field, current);
+    openTodoDatePicker(actionElement, line, field, current);
   } else if (action === 'edit-tag') {
     beginTodoTagEdit(
       actionElement,
@@ -3268,6 +3502,7 @@ function updateStats() {
 }
 
 function setDocumentKind(kind) {
+  closeTodoDatePicker(false);
   const next = kind === 'csv' ? 'csv' : kind === 'todo' ? 'todo' : 'markdown';
   state.kind = next;
   const isCsv = next === 'csv';
@@ -3556,6 +3791,7 @@ function setupDivider() {
  * Mode / theme
  * ------------------------------------------------------------------ */
 function applyMode(mode, opts) {
+  closeTodoDatePicker(false);
   const options = opts || {};
   if (!['edit', 'split', 'preview'].includes(mode)) mode = 'split';
   state.mode = mode;

@@ -54,7 +54,8 @@ required.
 - Markdown shortcuts for bold, italic and links.
 - Add tasks directly in the todo.txt preview. Click a task's text, priority,
   dates or any `+project` / `@context` / `key:value` chip to change it, or use
-  the **+ tag** button and the delete button on each row.
+  the **+ tag** button and the delete button on each row. Date labels open a
+  small floating calendar with month navigation, **Today** and **Clear**.
 - CSV/TSV files are edited as raw text with wrapping off; the table preview
   updates live. Word counts become row/column counts.
 - Live word/line count, cursor position and dirty-state indicator.
