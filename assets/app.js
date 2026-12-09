@@ -201,6 +201,7 @@ const state = {
 };
 
 let editor = null;
+let bootRevealTimer = null;
 const dom = {};
 
 /* Loaders ----------------------------------------------------------- */
@@ -5421,9 +5422,27 @@ function renderRecents(recents) {
 /* ------------------------------------------------------------------ *
  * Document lifecycle (called from the native shell)
  * ------------------------------------------------------------------ */
+function showWelcomeScreen() {
+  if (state.hasDoc) return;
+  if (bootRevealTimer !== null) {
+    clearTimeout(bootRevealTimer);
+    bootRevealTimer = null;
+  }
+  document.body.classList.remove('booting');
+  document.body.classList.add('empty');
+  dom.welcome.hidden = false;
+  if (dom.openWelcome) {
+    setTimeout(() => { if (!state.hasDoc) dom.openWelcome.focus(); }, 30);
+  }
+}
+
 window.mdtool = {
   init(payload) {
     const data = payload || {};
+    if (bootRevealTimer !== null) {
+      clearTimeout(bootRevealTimer);
+      bootRevealTimer = null;
+    }
     document.documentElement.dataset.platform =
       data.platform === 'macos' ? 'mac' : 'linux';
     localizePlatformLabels();
@@ -5457,13 +5476,15 @@ window.mdtool = {
     renderRecents(data.recents || []);
     sendUiState();
     sendZoomState();
-    if (dom.openWelcome) {
-      setTimeout(() => { if (!state.hasDoc) dom.openWelcome.focus(); }, 30);
-    }
+    if (data.welcome !== false) showWelcomeScreen();
   },
 
   loadDocument(doc) {
     const data = doc || {};
+    if (bootRevealTimer !== null) {
+      clearTimeout(bootRevealTimer);
+      bootRevealTimer = null;
+    }
     if (!dom.lightbox.hidden) closeOverlays();
     const preserve = data.preserve === true;
     const oldCursor = editor ? editor.getCursor() : null;
@@ -5485,6 +5506,7 @@ window.mdtool = {
     setDocumentKind(kind);
 
     document.body.classList.remove('empty');
+    document.body.classList.remove('booting');
     dom.welcome.hidden = true;
     dom.banner.hidden = true;
 
@@ -5654,6 +5676,10 @@ window.mdtool = {
 
   showShortcuts() {
     openShortcuts();
+  },
+
+  showWelcome() {
+    showWelcomeScreen();
   },
 
   externalChange(payload) {
@@ -5940,6 +5966,14 @@ function boot() {
 
   sendUiState();
   sendZoomState();
+
+  // If the native shell never calls init (for example a broken bridge), do not
+  // leave the window permanently blank. Normal startup clears this timer when
+  // init arrives with a document tab.
+  bootRevealTimer = setTimeout(() => {
+    bootRevealTimer = null;
+    if (!state.hasDoc) showWelcomeScreen();
+  }, 2500);
 
   // Expose a couple of handles for smoke tests.
   window.__mdview = {

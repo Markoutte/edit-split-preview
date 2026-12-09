@@ -147,9 +147,6 @@ impl App {
         backend::window_apply_theme(self.win, &self.theme);
         backend::window_sync_mode(self.win, &self.mode);
 
-        self.add_tab(None, true);
-        self.update_chrome();
-
         let cli_paths = std::mem::take(&mut self.cli_paths);
         if cli_paths.is_empty() {
             self.restore_session();
@@ -158,6 +155,12 @@ impl App {
                 self.open_path(PathBuf::from(path));
             }
         }
+        // No session and no usable command-line files? Then this is a welcome
+        // tab. Avoid creating one upfront so restored files never flash it.
+        if self.tabs.is_empty() {
+            self.add_tab(None, true);
+        }
+        self.update_chrome();
         self.session_ready = true;
         self.save_session();
         backend::present(self.win);
@@ -679,6 +682,7 @@ impl App {
             Ok(value) => value,
             Err(error) => {
                 self.toast_tab(id, &format!("Could not open file: {error}"), "error");
+                self.js_call(id, "showWelcome", None);
                 return;
             }
         };
@@ -1710,6 +1714,10 @@ impl App {
     }
 
     fn send_init_tab(&mut self, id: u64) {
+        let welcome = self
+            .tab(id)
+            .map(|tab| !tab.has_doc && tab.path.is_none())
+            .unwrap_or(false);
         let payload = json!({
             "systemTheme": self.system_theme,
             "mode": self.mode,
@@ -1720,6 +1728,7 @@ impl App {
             "version": VERSION,
             "platform": "macos",
             "topInset": self.top_inset(),
+            "welcome": welcome,
         });
         self.js_call(id, "init", Some(payload));
     }

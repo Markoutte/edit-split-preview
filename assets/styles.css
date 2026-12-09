@@ -260,6 +260,9 @@ code {
 
 body.empty #workspace { display: none; }
 body:not(.empty) #welcome { display: none; }
+/* The native shell decides whether this tab is a document or a welcome tab.
+   Keep the welcome screen invisible until init/loadDocument tells us. */
+body.booting #welcome { visibility: hidden; }
 
 #split {
   flex: 1;

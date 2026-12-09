@@ -1428,6 +1428,7 @@ impl Window {
             Ok(value) => value,
             Err(error) => {
                 Window::toast_tab(win, id, &format!("Could not open file: {}", error), "error");
+                Window::js_call_tab(win, id, "showWelcome", None);
                 return;
             }
         };
@@ -2513,14 +2514,21 @@ impl Window {
     }
 
     fn send_init_tab(win: &SharedWindow, id: u64) {
-        let (system_theme, mode, theme, zoom, recents) = {
+        let (system_theme, mode, theme, zoom, recents, welcome) = {
             let state = win.borrow();
+            let welcome = state
+                .tabs
+                .iter()
+                .find(|tab| tab.id == id)
+                .map(|tab| !tab.has_doc && tab.path.is_none())
+                .unwrap_or(false);
             (
                 state.system_theme.clone(),
                 state.mode.clone(),
                 state.current_theme.clone(),
                 state.zoom,
                 Window::recent_files(),
+                welcome,
             )
         };
         Window::js_call_tab(
@@ -2535,6 +2543,7 @@ impl Window {
                 "cwdHref": files::cwd_uri(),
                 "recents": recents,
                 "version": VERSION,
+                "welcome": welcome,
             })),
         );
     }
