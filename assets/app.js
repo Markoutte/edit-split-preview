@@ -3421,20 +3421,25 @@ function scheduleRender(immediate) {
     return;
   }
   clearTimeout(renderTimer);
-  const delay = immediate ? 0 : 110;
+  const delay = immediate ? 0 : state.kind === 'dot' ? 240 : 110;
   renderTimer = setTimeout(() => {
     renderPreview(false);
   }, delay);
 }
 
 /* ------------------------------------------------------------------ *
- * Graphviz DOT preview
+ * Graphviz DOT preview (interactive Vis.js network)
  * ------------------------------------------------------------------ */
-const dotCache = new Map();
 const DOT_SANITIZE_CONFIG = {
   USE_PROFILES: { svg: true, svgFilters: true },
   FORBID_TAGS: ['script', 'foreignObject', 'iframe', 'object', 'embed'],
 };
+
+let dotNetwork = null;
+let dotResizeObserver = null;
+let dotPersist = null;
+let dotLayoutChoice = 'graphviz';
+let dotCurrent = null;
 
 function dotEngine(source) {
   const match = source.match(/(?:^|\s)layout\s*=\s*"?([A-Za-z0-9]+)"?/);
@@ -3443,9 +3448,6 @@ function dotEngine(source) {
     'dot',
     'fdp',
     'neato',
-    'nop',
-    'nop1',
-    'nop2',
     'osage',
     'patchwork',
     'sfdp',
@@ -3469,6 +3471,667 @@ function dotRenderOptions(engine) {
   };
 }
 
+async function ensureVis() {
+  if (!window.vis) await loadScript(ASSET_BASE + 'vendor/vis/vis-network.min.js');
+  if (!window.vis || !window.vis.Network) {
+    throw new Error('Graph visualization library could not be loaded');
+  }
+}
+
+function dotGraphLabel(value, fallback) {
+  if (typeof value !== 'string') return fallback;
+  const label = value.trim();
+  if (!label || label === '\\N' || label === '\\E') return fallback;
+  return label.replace(/\\n/g, '\n');
+}
+
+function dotNodeShape(shape) {
+  switch (String(shape || '').toLowerCase()) {
+    case 'circle':
+    case 'point':
+      return 'dot';
+    case 'ellipse':
+      return 'ellipse';
+    case 'diamond':
+    case 'mdiamond':
+      return 'diamond';
+    case 'plaintext':
+    case 'none':
+      return 'text';
+    case 'triangle':
+      return 'triangle';
+    case 'hexagon':
+      return 'hexagon';
+    case 'star':
+      return 'star';
+    default:
+      return 'box';
+  }
+}
+
+function dotParsePosition(value) {
+  if (typeof value !== 'string') return null;
+  const parts = value.split(',').map(Number);
+  if (parts.length < 2 || !Number.isFinite(parts[0]) || !Number.isFinite(parts[1])) {
+    return null;
+  }
+  // Graphviz's Y axis points up; Vis.js's points down.
+  return { x: parts[0], y: -parts[1] };
+}
+
+function dotEdgeColor(edge) {
+  if (typeof edge.color === 'string') return edge.color;
+  for (const op of edge._draw_ || []) {
+    if (op && op.op === 'c' && typeof op.color === 'string') return op.color;
+  }
+  return null;
+}
+
+function dotGraphFromJson(data) {
+  const nodeMap = new Map();
+  const nodes = [];
+  for (const object of data.objects || []) {
+    if (object.pos === undefined) continue;
+    const id = String(object._gvid);
+    const name = String(object.name == null ? id : object.name);
+    const label = dotGraphLabel(object.label, name);
+    const style = String(object.style || '').toLowerCase();
+    const filled = style.includes('filled');
+    let fill = filled ? object.fillcolor : null;
+    if (!fill || fill === '#fffffe00' || fill === 'transparent') {
+      fill = filled ? '#eef1f5' : '#ffffff';
+    }
+    let border = object.color;
+    if (Array.isArray(border)) border = border[0];
+    if (typeof border !== 'string' || !border) border = '#2b74cd';
+    const fontColor =
+      typeof object.fontcolor === 'string' ? object.fontcolor : '#1b1f24';
+    const width = Number.parseFloat(object.width);
+    const height = Number.parseFloat(object.height);
+    const node = {
+      id,
+      name,
+      label,
+      fill,
+      border,
+      fontColor,
+      shape: dotNodeShape(object.shape),
+      position: dotParsePosition(object.pos),
+      width: Number.isFinite(width) ? width * 72 : null,
+      height: Number.isFinite(height) ? height * 72 : null,
+      rounded: style.includes('rounded'),
+      dashed: style.includes('dashed'),
+      title: name === label ? name : name + '\n' + label,
+    };
+    nodeMap.set(id, node);
+    nodes.push(node);
+  }
+
+  const edges = [];
+  (data.edges || []).forEach((edge, index) => {
+    const from = String(edge.tail);
+    const to = String(edge.head);
+    const fromNode = nodeMap.get(from);
+    const toNode = nodeMap.get(to);
+    if (!fromNode || !toNode) return;
+    const label = dotGraphLabel(edge.label, '');
+    const id = 'e' + (edge._gvid == null ? index : edge._gvid);
+    edges.push({
+      id,
+      from,
+      to,
+      label,
+      color: dotEdgeColor(edge) || '#59626d',
+      title:
+        fromNode.label +
+        ' → ' +
+        toNode.label +
+        (label ? '\n' + label : ''),
+    });
+  });
+
+  return {
+    nodes,
+    edges,
+    nodeMap,
+    rankdir: String(data.rankdir || 'TB').toUpperCase(),
+    directed: !!data.directed,
+  };
+}
+
+function dotHierarchicalDirection(rankdir) {
+  switch (rankdir) {
+    case 'LR':
+      return 'LR';
+    case 'RL':
+      return 'RL';
+    case 'BT':
+      return 'DU';
+    default:
+      return 'UD';
+  }
+}
+
+function dotBuildNodes(graph, layout) {
+  return graph.nodes.map((node, index) => {
+    const result = {
+      id: node.id,
+      label: node.label,
+      title: escapeHtml(node.title || node.label),
+      shape: node.shape,
+      borderWidth: 1.4,
+      borderWidthSelected: 2,
+      font: {
+        face: 'Noto Sans',
+        size: 12,
+        color: node.fontColor,
+      },
+      color: {
+        background: node.fill,
+        border: node.border,
+        highlight: { background: node.fill, border: '#3584e4' },
+        hover: { background: node.fill, border: '#2b74cd' },
+      },
+    };
+    if (node.rounded) {
+      result.shapeProperties = { borderRadius: 6 };
+    }
+    if (node.dashed) {
+      result.shapeProperties = Object.assign({}, result.shapeProperties, {
+        borderDashes: [5, 5],
+      });
+    }
+    if (layout === 'graphviz' && node.position) {
+      result.x = node.position.x;
+      result.y = node.position.y;
+      result.fixed = { x: true, y: true };
+      if (node.width) result.width = node.width;
+      if (node.height) result.height = node.height;
+    } else if (layout === 'circular') {
+      const count = graph.nodes.length;
+      const radius = Math.max(220, count * 34);
+      const angle = (2 * Math.PI * index) / Math.max(1, count);
+      result.x = Math.cos(angle) * radius;
+      result.y = Math.sin(angle) * radius;
+      result.fixed = { x: true, y: true };
+    } else {
+      result.margin = { top: 10, bottom: 10, left: 14, right: 14 };
+    }
+    return result;
+  });
+}
+
+function dotBuildEdges(graph, layout) {
+  const direction = dotHierarchicalDirection(graph.rankdir);
+  return graph.edges.map((edge) => ({
+    id: edge.id,
+    from: edge.from,
+    to: edge.to,
+    label: edge.label || undefined,
+    title: escapeHtml(edge.title || edge.label || ''),
+    width: 1.3,
+    selectionWidth: 2.2,
+    hoverWidth: 1.8,
+    arrows: {
+      to: { enabled: graph.directed, scaleFactor: 0.7 },
+      from: { enabled: false },
+    },
+    color: {
+      color: edge.color,
+      highlight: '#3584e4',
+      hover: '#2b74cd',
+    },
+    font: {
+      face: 'Noto Sans',
+      size: 10,
+      color: '#59626d',
+      background: '#ffffff',
+      strokeWidth: 0,
+      align: 'middle',
+    },
+    smooth: {
+      enabled: true,
+      type: layout === 'hierarchical' ? 'cubicBezier' : 'dynamic',
+      roundness: 0.45,
+      forceDirection:
+        direction === 'LR' || direction === 'RL' ? 'horizontal' : 'vertical',
+    },
+  }));
+}
+
+function dotNetworkOptions(graph, layout) {
+  const direction = dotHierarchicalDirection(graph.rankdir);
+  const options = {
+    autoResize: true,
+    nodes: {
+      borderWidth: 1.4,
+      borderWidthSelected: 2,
+      font: { face: 'Noto Sans', size: 12, color: '#1b1f24' },
+    },
+    edges: {
+      selectionWidth: 2.2,
+      hoverWidth: 1.8,
+    },
+    interaction: {
+      hover: true,
+      tooltipDelay: 160,
+      navigationButtons: false,
+      keyboard: false,
+      multiselect: true,
+    },
+    layout: {
+      improvedLayout: layout === 'force' || layout === 'hierarchical',
+    },
+    physics: { enabled: false },
+  };
+  if (layout === 'hierarchical') {
+    options.layout.hierarchical = {
+      enabled: true,
+      direction,
+      sortMethod: 'directed',
+      levelSeparation: 130,
+      nodeSpacing: 110,
+      treeSpacing: 160,
+      blockShifting: true,
+      edgeMinimization: true,
+      parentCentralization: true,
+    };
+    options.physics = {
+      enabled: true,
+      hierarchicalRepulsion: {
+        nodeDistance: 130,
+        centralGravity: 0,
+        springLength: 110,
+        springConstant: 0.01,
+        damping: 0.09,
+      },
+      stabilization: {
+        enabled: true,
+        iterations: 400,
+        updateInterval: 25,
+        fit: true,
+      },
+    };
+  } else if (layout === 'force') {
+    options.physics = {
+      enabled: true,
+      barnesHut: {
+        gravitationalConstant: -9000,
+        centralGravity: 0.25,
+        springLength: 110,
+        springConstant: 0.04,
+        damping: 0.08,
+        avoidOverlap: 0.15,
+      },
+      stabilization: {
+        enabled: true,
+        iterations: 500,
+        updateInterval: 25,
+        fit: true,
+      },
+    };
+  }
+  return options;
+}
+
+function saveDotView() {
+  if (!dotNetwork || !dotCurrent) return;
+  dotPersist = {
+    layout: dotCurrent.layout,
+    position: dotNetwork.getViewPosition(),
+    scale: dotNetwork.getScale(),
+  };
+}
+
+function cleanupDotNetwork() {
+  if (dotResizeObserver) {
+    dotResizeObserver.disconnect();
+    dotResizeObserver = null;
+  }
+  if (dotNetwork) {
+    try {
+      dotNetwork.destroy();
+    } catch (e) {}
+    dotNetwork = null;
+  }
+}
+
+function updateDotStatus() {
+  if (!dotCurrent) return;
+  const { graph, status } = dotCurrent;
+  const layoutLabel =
+    dotLayoutChoice === 'graphviz'
+      ? 'Graphviz · ' + graph.engine
+      : dotLayoutChoice === 'force'
+        ? 'Force-directed'
+        : dotLayoutChoice === 'hierarchical'
+          ? 'Hierarchical'
+          : 'Circular';
+  status.textContent =
+    formatCount(graph.nodes.length) +
+    (graph.nodes.length === 1 ? ' node' : ' nodes') +
+    ' · ' +
+    formatCount(graph.edges.length) +
+    (graph.edges.length === 1 ? ' edge' : ' edges') +
+    ' · ' +
+    layoutLabel +
+    ' · drag to pan, scroll to zoom';
+}
+
+function mountDotNetwork() {
+  if (!dotCurrent) return;
+  cleanupDotNetwork();
+  const { graph, canvas, layoutSelect } = dotCurrent;
+  const layout = dotLayoutChoice;
+  dotCurrent.layout = layout;
+  if (layoutSelect) layoutSelect.value = layout;
+  canvas.className = 'dot-canvas';
+  canvas.textContent = '';
+
+  const nodes = dotBuildNodes(graph, layout);
+  const edges = dotBuildEdges(graph, layout);
+  const options = dotNetworkOptions(graph, layout);
+  dotNetwork = new window.vis.Network(
+    canvas,
+    {
+      nodes: new window.vis.DataSet(nodes),
+      edges: new window.vis.DataSet(edges),
+    },
+    options
+  );
+
+  const applyView = () => {
+    if (!dotNetwork) return;
+    if (dotPersist && dotPersist.layout === layout) {
+      dotNetwork.moveTo({
+        position: dotPersist.position,
+        scale: dotPersist.scale,
+        animation: false,
+      });
+    } else {
+      dotNetwork.fit({ animation: false, maxZoomLevel: 4 });
+    }
+  };
+  if (layout === 'force' || layout === 'hierarchical') {
+    dotNetwork.once('stabilized', applyView);
+  } else {
+    applyView();
+  }
+  dotNetwork.on('zoom', saveDotView);
+  dotNetwork.on('dragEnd', saveDotView);
+
+  if (typeof ResizeObserver !== 'undefined') {
+    dotResizeObserver = new ResizeObserver(() => {
+      if (!dotNetwork) return;
+      try {
+        dotNetwork.redraw();
+      } catch (e) {}
+    });
+    dotResizeObserver.observe(canvas);
+  }
+  updateDotStatus();
+}
+
+function dotSearchData(graph) {
+  const items = [];
+  graph.nodes.forEach((node) => {
+    items.push({
+      type: 'node',
+      id: node.id,
+      label: node.label,
+      display: node.label.replace(/\n/g, ' '),
+      sub: node.name !== node.label ? node.name : '',
+      search: (node.label + ' ' + node.name).toLowerCase(),
+    });
+  });
+  graph.edges.forEach((edge) => {
+    const from = graph.nodeMap.get(edge.from);
+    const to = graph.nodeMap.get(edge.to);
+    const fromLabel = from ? from.label.replace(/\n/g, ' ') : edge.from;
+    const toLabel = to ? to.label.replace(/\n/g, ' ') : edge.to;
+    items.push({
+      type: 'edge',
+      id: edge.id,
+      from: edge.from,
+      to: edge.to,
+      label: edge.label,
+      display: fromLabel + ' → ' + toLabel,
+      sub: edge.label ? edge.label.replace(/\n/g, ' ') : '',
+      search: (
+        (edge.label || '') +
+        ' ' +
+        (from ? from.label : '') +
+        ' ' +
+        (to ? to.label : '')
+      ).toLowerCase(),
+    });
+  });
+  return items;
+}
+
+function updateDotSearchActive() {
+  if (!dotCurrent || !dotCurrent.searchResults) return;
+  const buttons = dotCurrent.searchResults.querySelectorAll('.dot-search-result');
+  buttons.forEach((button, index) => {
+    button.classList.toggle('is-active', index === dotCurrent.searchActive);
+  });
+  const active = buttons[dotCurrent.searchActive];
+  if (active) active.scrollIntoView({ block: 'nearest' });
+}
+
+function renderDotSearchResults() {
+  if (!dotCurrent || !dotCurrent.searchInput || !dotCurrent.searchResults) return;
+  const query = dotCurrent.searchInput.value.trim().toLowerCase();
+  dotCurrent.searchResults.replaceChildren();
+  dotCurrent.searchMatches = [];
+  dotCurrent.searchActive = -1;
+  if (!query) {
+    dotCurrent.searchResults.hidden = true;
+    return;
+  }
+  const matches = dotCurrent.searchItems
+    .filter((item) => item.search.includes(query))
+    .slice(0, 12);
+  dotCurrent.searchMatches = matches;
+  if (!matches.length) {
+    const empty = document.createElement('div');
+    empty.className = 'dot-search-empty';
+    empty.textContent = 'No matching nodes or edges';
+    dotCurrent.searchResults.appendChild(empty);
+    dotCurrent.searchResults.hidden = false;
+    return;
+  }
+  dotCurrent.searchActive = 0;
+  matches.forEach((item) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'dot-search-result';
+    const kind = document.createElement('span');
+    kind.className = 'dot-result-kind';
+    kind.textContent = item.type === 'node' ? 'Node' : 'Edge';
+    const main = document.createElement('span');
+    main.className = 'dot-result-main';
+    const title = document.createElement('strong');
+    title.textContent = item.display;
+    main.appendChild(title);
+    if (item.sub) {
+      const sub = document.createElement('span');
+      sub.textContent = item.sub;
+      main.appendChild(sub);
+    }
+    button.append(kind, main);
+    button.addEventListener('mousedown', (event) => {
+      event.preventDefault();
+      chooseDotSearchResult(item);
+    });
+    dotCurrent.searchResults.appendChild(button);
+  });
+  dotCurrent.searchResults.hidden = false;
+  updateDotSearchActive();
+}
+
+function chooseDotSearchResult(item) {
+  if (!dotCurrent || !dotNetwork) return;
+  dotCurrent.searchResults.hidden = true;
+  if (item.type === 'node') {
+    dotNetwork.selectNodes([item.id]);
+    dotNetwork.focus(item.id, {
+      scale: 1.2,
+      animation: { duration: 400, easingFunction: 'easeInOutQuad' },
+    });
+  } else {
+    dotNetwork.selectEdges([item.id]);
+    dotNetwork.fit({
+      nodes: [item.from, item.to],
+      minZoomLevel: 0.2,
+      maxZoomLevel: 2.5,
+      animation: { duration: 400, easingFunction: 'easeInOutQuad' },
+    });
+  }
+  dotNetwork.once('animationFinished', saveDotView);
+}
+
+function buildDotToolbar() {
+  if (!dotCurrent) return;
+  const { toolbar, graph } = dotCurrent;
+  toolbar.replaceChildren();
+
+  const layoutControl = document.createElement('label');
+  layoutControl.className = 'dot-layout-control';
+  const layoutText = document.createElement('span');
+  layoutText.textContent = 'Layout';
+  const layoutSelect = document.createElement('select');
+  layoutSelect.setAttribute('aria-label', 'Graph layout');
+  [
+    ['graphviz', 'Graphviz'],
+    ['hierarchical', 'Hierarchical'],
+    ['force', 'Force-directed'],
+    ['circular', 'Circular'],
+  ].forEach(([value, label]) => {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = label;
+    layoutSelect.appendChild(option);
+  });
+  layoutSelect.value = dotLayoutChoice;
+  layoutSelect.addEventListener('change', () => {
+    dotLayoutChoice = layoutSelect.value;
+    dotPersist = null;
+    mountDotNetwork();
+  });
+  layoutControl.append(layoutText, layoutSelect);
+
+  const search = document.createElement('div');
+  search.className = 'dot-search';
+  const searchInput = document.createElement('input');
+  searchInput.type = 'search';
+  searchInput.className = 'dot-search-input';
+  searchInput.placeholder = 'Find node or edge…';
+  searchInput.setAttribute('aria-label', 'Find node or edge');
+  searchInput.autocomplete = 'off';
+  searchInput.spellcheck = false;
+  const searchResults = document.createElement('div');
+  searchResults.className = 'dot-search-results';
+  searchResults.hidden = true;
+  search.append(searchInput, searchResults);
+
+  const nav = document.createElement('div');
+  nav.className = 'dot-nav';
+  const zoomOut = document.createElement('button');
+  zoomOut.type = 'button';
+  zoomOut.textContent = '−';
+  zoomOut.title = 'Zoom out';
+  zoomOut.setAttribute('aria-label', 'Zoom out');
+  const zoomIn = document.createElement('button');
+  zoomIn.type = 'button';
+  zoomIn.textContent = '+';
+  zoomIn.title = 'Zoom in';
+  zoomIn.setAttribute('aria-label', 'Zoom in');
+  const fit = document.createElement('button');
+  fit.type = 'button';
+  fit.className = 'wide';
+  fit.textContent = 'Fit';
+  fit.title = 'Fit graph to view';
+  zoomOut.addEventListener('click', () => {
+    if (!dotNetwork) return;
+    const scale = Math.max(0.1, dotNetwork.getScale() * 0.8);
+    dotNetwork.moveTo({
+      position: dotNetwork.getViewPosition(),
+      scale,
+      animation: { duration: 180, easingFunction: 'easeInOutQuad' },
+    });
+  });
+  zoomIn.addEventListener('click', () => {
+    if (!dotNetwork) return;
+    const scale = Math.min(4, dotNetwork.getScale() * 1.25);
+    dotNetwork.moveTo({
+      position: dotNetwork.getViewPosition(),
+      scale,
+      animation: { duration: 180, easingFunction: 'easeInOutQuad' },
+    });
+  });
+  fit.addEventListener('click', () => {
+    if (!dotNetwork) return;
+    dotPersist = null;
+    dotNetwork.fit({
+      maxZoomLevel: 4,
+      animation: { duration: 300, easingFunction: 'easeInOutQuad' },
+    });
+  });
+  nav.append(zoomOut, zoomIn, fit);
+
+  toolbar.append(layoutControl, search, nav);
+
+  dotCurrent.layoutSelect = layoutSelect;
+  dotCurrent.searchInput = searchInput;
+  dotCurrent.searchResults = searchResults;
+  dotCurrent.searchItems = dotSearchData(graph);
+  dotCurrent.searchMatches = [];
+  dotCurrent.searchActive = -1;
+
+  searchInput.addEventListener('input', renderDotSearchResults);
+  searchInput.addEventListener('focus', () => {
+    if (searchInput.value.trim()) renderDotSearchResults();
+  });
+  searchInput.addEventListener('blur', () => {
+    window.setTimeout(() => {
+      if (!dotCurrent || !dotCurrent.searchResults) return;
+      if (!dotCurrent.searchResults.contains(document.activeElement)) {
+        dotCurrent.searchResults.hidden = true;
+      }
+    }, 120);
+  });
+  searchInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!searchResults.hidden) {
+        searchResults.hidden = true;
+      } else {
+        searchInput.value = '';
+      }
+      return;
+    }
+    if (!dotCurrent.searchMatches.length) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      dotCurrent.searchActive =
+        (dotCurrent.searchActive + 1) % dotCurrent.searchMatches.length;
+      updateDotSearchActive();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      dotCurrent.searchActive =
+        (dotCurrent.searchActive - 1 + dotCurrent.searchMatches.length) %
+        dotCurrent.searchMatches.length;
+      updateDotSearchActive();
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      const item = dotCurrent.searchMatches[dotCurrent.searchActive];
+      if (item) chooseDotSearchResult(item);
+    }
+  });
+}
+
 function showDotError(host, error, source) {
   host.classList.remove('loading', 'rendered');
   host.classList.add('error');
@@ -3486,18 +4149,41 @@ function showDotError(host, error, source) {
   host.append(title, detail, pre);
 }
 
+async function buildDotStaticSvg(source) {
+  const viz = await ensureViz();
+  const engine = dotEngine(source);
+  const result = viz.render(source, dotRenderOptions(engine));
+  if (result.status !== 'success') {
+    const details = (result.errors || [])
+      .map((item) => item && item.message)
+      .filter(Boolean)
+      .join('\n');
+    throw new Error(details || 'Invalid DOT source');
+  }
+  const svg = window.DOMPurify.sanitize(result.output, DOT_SANITIZE_CONFIG);
+  if (!svg) throw new Error('Graphviz returned an empty diagram');
+  return svg;
+}
+
 async function renderDotPreview(source, token) {
   state.taskMap = [];
+  cleanupDotNetwork();
+  dotCurrent = null;
+  const resetView = state.resetScroll;
+  if (resetView) dotPersist = null;
   const previousTop = dom.previewPane.scrollTop;
   const previousLeft = dom.previewPane.scrollLeft;
+
   const view = document.createElement('div');
   view.className = 'dot-view';
-  const graph = document.createElement('div');
-  graph.className = 'dot-graph loading';
-  graph.textContent = 'Rendering graph…';
-  const note = document.createElement('p');
-  note.className = 'dot-note';
-  view.append(graph, note);
+  const toolbar = document.createElement('div');
+  toolbar.className = 'dot-toolbar';
+  const canvas = document.createElement('div');
+  canvas.className = 'dot-canvas loading';
+  canvas.textContent = 'Building graph…';
+  const status = document.createElement('div');
+  status.className = 'dot-status';
+  view.append(toolbar, canvas, status);
   dom.preview.replaceChildren(view);
 
   if (state.resetScroll) {
@@ -3516,45 +4202,52 @@ async function renderDotPreview(source, token) {
 
   const text = source == null ? '' : source;
   if (!text.trim()) {
-    graph.classList.remove('loading');
-    graph.classList.add('empty');
-    graph.textContent = 'This DOT file is empty.';
-    note.hidden = true;
+    canvas.classList.remove('loading');
+    canvas.classList.add('empty');
+    canvas.textContent = 'This DOT file is empty.';
     updateStats();
     return;
   }
 
   const engine = dotEngine(text);
   try {
-    const viz = await ensureViz();
+    const [viz] = await Promise.all([ensureViz(), ensureVis()]);
     if (token !== state.renderToken) return;
-    const key = engine + '\u0000' + text;
-    let svg = dotCache.get(key);
-    if (!svg) {
-      const result = viz.render(text, dotRenderOptions(engine));
-      if (result.status !== 'success') {
-        const details = (result.errors || [])
-          .map((item) => item && item.message)
-          .filter(Boolean)
-          .join('\n');
-        throw new Error(details || 'Invalid DOT source');
-      }
-      svg = window.DOMPurify.sanitize(result.output, DOT_SANITIZE_CONFIG);
-      if (!svg) throw new Error('Graphviz returned an empty diagram');
-      if (dotCache.size > 20) dotCache.clear();
-      dotCache.set(key, svg);
+    const result = viz.render(text, { format: 'json0', engine });
+    if (result.status !== 'success') {
+      const details = (result.errors || [])
+        .map((item) => item && item.message)
+        .filter(Boolean)
+        .join('\n');
+      throw new Error(details || 'Invalid DOT source');
+    }
+    const graph = dotGraphFromJson(JSON.parse(result.output));
+    graph.engine = engine;
+    if (!graph.nodes.length) {
+      canvas.classList.remove('loading');
+      canvas.classList.add('empty');
+      canvas.textContent = 'This DOT file has no nodes.';
+      updateStats();
+      return;
     }
     if (token !== state.renderToken) return;
-    graph.classList.remove('loading');
-    graph.classList.add('rendered');
-    graph.innerHTML = svg;
-    note.textContent =
-      'Rendered with Graphviz (' + engine + ') · click the graph to zoom';
+    dotCurrent = {
+      graph,
+      toolbar,
+      canvas,
+      status,
+      layout: dotLayoutChoice,
+    };
+    buildDotToolbar();
+    mountDotNetwork();
     updateStats();
   } catch (error) {
     if (token !== state.renderToken) return;
-    showDotError(graph, error, text);
-    note.textContent = 'Graphviz could not render this DOT source';
+    cleanupDotNetwork();
+    dotCurrent = null;
+    toolbar.replaceChildren();
+    showDotError(canvas, error, text);
+    status.textContent = '';
     updateStats();
   }
 }
@@ -3708,6 +4401,10 @@ function setDocumentKind(kind) {
   const isCsv = next === 'csv';
   const isTodo = next === 'todo';
   const isDot = next === 'dot';
+  if (!isDot) {
+    cleanupDotNetwork();
+    dotCurrent = null;
+  }
   state.csvStats = null;
   state.csvSort = null;
   state.csvActiveColumn = null;
@@ -4101,16 +4798,6 @@ function handlePreviewClick(event) {
       } else {
         native.send('open-external', { uri: url.href });
       }
-    }
-    return;
-  }
-
-  const dotGraph = event.target.closest('#preview .dot-graph');
-  if (dotGraph && !dotGraph.classList.contains('error') && !dotGraph.classList.contains('empty')) {
-    const svg = dotGraph.querySelector('svg');
-    if (svg) {
-      event.preventDefault();
-      openViewer(svg);
     }
     return;
   }
@@ -5939,6 +6626,25 @@ window.mdtool = {
       showToast('There is no document to export', 'error');
       return;
     }
+    if (state.kind === 'dot') {
+      try {
+        const svg = await buildDotStaticSvg(editor.getValue());
+        native.send('export-data', {
+          html:
+            '<div class="dot-view"><div class="dot-graph">' +
+            svg +
+            '</div></div>',
+          title: state.docName || 'Untitled',
+          hasMath: false,
+          hasCode: false,
+          theme: state.theme,
+          sourcePath: state.docPath || '',
+        });
+      } catch (e) {
+        showToast('Export failed: ' + e.message, 'error');
+      }
+      return;
+    }
     try {
       await renderPreview(true, { keepScroll: true });
       const codeNodes = Array.from(dom.preview.querySelectorAll('pre > code'))
@@ -5985,10 +6691,6 @@ window.mdtool = {
         input.removeAttribute('title');
       });
       clone.querySelectorAll('.csv-chart').forEach((button) => button.remove());
-      clone.querySelectorAll('.dot-note').forEach((note) => note.remove());
-      clone.querySelectorAll('.dot-graph').forEach((graph) => {
-        graph.classList.remove('loading', 'empty');
-      });
       clone.querySelectorAll('.csv-table th').forEach((th) => {
         const label = th.querySelector('.csv-sort-label');
         if (label) th.textContent = label.textContent;
@@ -6242,6 +6944,8 @@ function boot() {
     parseTodoTask,
     serializeTodoTask,
     parseTodoSource,
+    get dotNetwork() { return dotNetwork; },
+    get dotCurrent() { return dotCurrent; },
   };
 }
 

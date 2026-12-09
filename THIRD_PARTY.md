@@ -11,6 +11,7 @@ texts are collected in `assets/vendor/licenses/`.
 | [Mermaid](https://github.com/mermaid-js/mermaid) | 11.4.1 | MIT | <https://github.com/mermaid-js/mermaid> |
 | [Viz.js](https://github.com/mdaines/viz-js) | 3.31.0 | MIT | <https://github.com/mdaines/viz-js> |
 | [Graphviz](https://graphviz.org/) | 16.1.0 | EPL-2.0 | <https://gitlab.com/graphviz/graphviz> |
+| [vis-network](https://visjs.github.io/vis-network/) | 10.1.6 | Apache-2.0 OR MIT | <https://github.com/visjs/vis-network> |
 | [KaTeX](https://katex.org/) | 0.16.11 | MIT | <https://github.com/KaTeX/KaTeX> |
 | [CodeMirror](https://codemirror.net/5/) | 5.65.16 | MIT | <https://github.com/codemirror/codemirror5> |
 | [highlight.js](https://highlightjs.org/) | 11.10.0 | BSD-3-Clause | <https://github.com/highlightjs/highlight.js> |
@@ -30,6 +31,9 @@ texts are collected in `assets/vendor/licenses/`.
   Graphviz. The Graphviz object code is distributed under the Eclipse Public
   License 2.0; the bundled build also contains Expat under the MIT license.
   See `graphviz-LICENSE.txt` and `vizjs-LICENSE.txt`.
+- **vis-network** is dual-licensed under Apache-2.0 or MIT. Its standalone
+  bundle also contains vis-data, Hammer.js and other upstream dependencies
+  under their respective licenses.
 - The KaTeX stylesheet references the vendored font files. The HTML exporter
   embeds the woff2 files as data URIs; the upstream license terms still apply.
 - The application icons (the Linux `assets/icon.svg` and the macOS-style

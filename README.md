@@ -3,7 +3,7 @@
 A small, fast, **native** Markdown, CSV, **todo.txt** and **Graphviz DOT**
 reader and editor for **Linux and macOS**, written in **Rust**. The window is
 GTK 3 + WebKit2GTK on Linux and AppKit + WKWebView on macOS. Rendering is
-powered by bundled Mermaid, Graphviz, KaTeX, marked and CodeMirror — no
+powered by bundled Mermaid, Graphviz/Vis.js, KaTeX, marked and CodeMirror — no
 Electron, no Node runtime, no network access required.
 
 ![ESP in split view](docs/screenshot.png)
@@ -45,11 +45,12 @@ Electron, no Node runtime, no network access required.
   Filter by open/done/all, search, and sort by file order, priority, due date,
   age or alphabetically. Completed tasks stay in the file and are styled as
   done instead of disappearing.
-- **Graphviz DOT** files (`.dot`, `.gv`) render as SVG with the vendored
-  Graphviz WebAssembly build. The graph is scaled to the pane, clicking it
-  opens the zoom/pan viewer, and the `layout=` graph attribute selects the
-  Graphviz engine (`dot`, `neato`, `fdp`, `sfdp`, `twopi`, `circo`, `osage`
-  or `patchwork`). Invalid DOT shows the Graphviz error and the source.
+- **Graphviz DOT** files (`.dot`, `.gv`) open in an interactive Vis.js
+  network. Drag to pan, scroll or use the toolbar to zoom and fit, switch
+  between Graphviz, hierarchical, force-directed and circular layouts, and
+  search for a node or edge to focus it. The `layout=` attribute selects the
+  Graphviz engine used by the Graphviz layout. Invalid DOT shows the Graphviz
+  error and the source.
 - Light and dark reading themes, 60–300 % zoom.
 
 **Editing**
@@ -147,15 +148,21 @@ trash button, and `Ctrl+Z` / `⌘Z` brings it back.
 
 ## Graphviz DOT
 
-`.dot` and `.gv` files are rendered with the bundled Graphviz WebAssembly
-build. The preview is a normal live pane: editing the DOT source updates the
-graph, clicking the diagram opens the zoom/pan viewer, and **Export as HTML**
-embeds the rendered SVG.
+`.dot` and `.gv` files are rendered as an interactive graph in the preview
+pane. Graphviz parses the source and provides the default layout; Vis.js
+handles drawing, dragging, selection and zooming.
 
-- The `layout=` graph attribute chooses the engine. Common values are `dot`,
-  `neato`, `fdp`, `sfdp`, `twopi`, `circo`, `osage` and `patchwork`.
-- Graphviz defaults are preserved. The app supplies a white background and a
-  sans-serif font so diagrams remain readable in both light and dark themes.
+- **Layouts:** choose Graphviz, hierarchical, force-directed or circular from
+  the toolbar. The Graphviz option honours the `layout=` attribute
+  (`dot`, `neato`, `fdp`, `sfdp`, `twopi`, `circo`, `osage` or `patchwork`).
+- **Navigation:** drag to pan, scroll to zoom, and use the toolbar's zoom
+  in/out and **Fit** buttons.
+- **Search:** the search field matches node labels, node IDs, edge labels and
+  both endpoints. Selecting a result highlights it and moves the view to the
+  node or edge.
+- Graphviz defaults are preserved. The canvas is white so diagrams remain
+  readable in both light and dark themes.
+- **Export as HTML** embeds a static Graphviz SVG of the graph.
 - Invalid DOT keeps the source visible under a Graphviz error message.
 
 ## Requirements
@@ -393,7 +400,7 @@ assets/
   icon.svg         Linux application artwork
   icon.icns        macOS bundle icon (Dock/Finder)
   icon-1024.png    macOS icon at 1024×1024
-  vendor/          marked, DOMPurify, Mermaid, Graphviz/Viz.js, KaTeX, CodeMirror, highlight.js
+  vendor/          marked, DOMPurify, Mermaid, Graphviz/Viz.js, Vis.js, KaTeX, CodeMirror, highlight.js
 examples/
   demo.md          Markdown feature tour
   people.csv       CSV table demo
