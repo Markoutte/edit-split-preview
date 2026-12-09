@@ -10,6 +10,7 @@
 
 mod exporter;
 mod files;
+mod session;
 
 #[cfg(target_os = "linux")]
 mod theme;
@@ -102,6 +103,7 @@ fn main() -> glib::ExitCode {
                 }
             }
             app.set_accels_for_action("win.fullscreen", &["F11"]);
+            app.set_accels_for_action("win.new-tab", &["<Primary>t"]);
         });
     }
 
@@ -109,7 +111,7 @@ fn main() -> glib::ExitCode {
         let current = current.clone();
         let assets = assets.clone();
         app.connect_activate(move |app| {
-            let win = ensure_window(app, &current, &assets, debug);
+            let win = ensure_window(app, &current, &assets, debug, true);
             win.borrow().window.present();
         });
     }
@@ -118,7 +120,7 @@ fn main() -> glib::ExitCode {
         let current = current.clone();
         let assets = assets.clone();
         app.connect_open(move |app, files, _hint| {
-            let win = ensure_window(app, &current, &assets, debug);
+            let win = ensure_window(app, &current, &assets, debug, false);
             win.borrow().window.present();
             match files.first().and_then(|file| file.path()) {
                 Some(path) => window::Window::open_path(&win, path),
@@ -136,11 +138,12 @@ fn ensure_window(
     current: &std::rc::Rc<std::cell::RefCell<Option<window::SharedWindow>>>,
     assets: &std::path::Path,
     debug: bool,
+    restore_session: bool,
 ) -> window::SharedWindow {
     if let Some(win) = current.borrow().as_ref() {
         return win.clone();
     }
-    let win = window::Window::new(app, assets, debug);
+    let win = window::Window::new(app, assets, debug, restore_session);
     *current.borrow_mut() = Some(win.clone());
 
     let app = app.clone();

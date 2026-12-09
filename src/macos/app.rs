@@ -13,6 +13,7 @@ use crate::exporter::build_export;
 use crate::files;
 use crate::macos::backend;
 use crate::macos::recents;
+use crate::session;
 use crate::{APP_NAME, VERSION};
 
 /// There is a single window on macOS; every document is a tab inside it.
@@ -70,6 +71,7 @@ pub struct App {
     tabs: Vec<Tab>,
     active: u64,
     next_tab: u64,
+    session_ready: bool,
 
     mode: String,
     theme: String,
@@ -103,6 +105,7 @@ impl App {
             tabs: Vec::new(),
             active: 0,
             next_tab: 1,
+            session_ready: false,
             mode: "split".to_string(),
             theme: "light".to_string(),
             system_theme: "light".to_string(),
@@ -147,10 +150,16 @@ impl App {
         self.add_tab(None, true);
         self.update_chrome();
 
-        let paths = std::mem::take(&mut self.cli_paths);
-        for path in paths {
-            self.open_path(PathBuf::from(path));
+        let cli_paths = std::mem::take(&mut self.cli_paths);
+        if cli_paths.is_empty() {
+            self.restore_session();
+        } else {
+            for path in cli_paths {
+                self.open_path(PathBuf::from(path));
+            }
         }
+        self.session_ready = true;
+        self.save_session();
         backend::present(self.win);
 
         if self.smoke {
@@ -295,6 +304,7 @@ impl App {
         if activate {
             self.select_tab(id);
         }
+        self.save_session();
         id
     }
 
@@ -309,6 +319,7 @@ impl App {
         if self.tab(id).map(|tab| tab.ready).unwrap_or(false) {
             backend::tab_focus(self.win, id);
         }
+        self.save_session();
     }
 
     fn top_inset(&self) -> f64 {
@@ -443,6 +454,7 @@ impl App {
         if self.active != 0 {
             backend::tab_focus(self.win, self.active);
         }
+        self.save_session();
     }
 
     // ------------------------------------------------------------------
@@ -552,6 +564,65 @@ impl App {
         }
     }
 
+    fn new_welcome_tab(&mut self) {
+        if self.busy() {
+            return;
+        }
+        if let Some(id) = self
+            .tabs
+            .iter()
+            .find(|tab| !tab.has_doc && tab.path.is_none())
+            .map(|tab| tab.id)
+        {
+            self.select_tab(id);
+            return;
+        }
+        self.add_tab(None, true);
+    }
+
+    fn restore_session(&mut self) {
+        let restored = session::load();
+        if restored.paths.is_empty() {
+            return;
+        }
+        for path in &restored.paths {
+            self.open_path(path.clone());
+        }
+        let ids: Vec<u64> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.path.is_some())
+            .map(|tab| tab.id)
+            .collect();
+        if let Some(id) = ids.get(restored.active) {
+            self.select_tab(*id);
+        }
+    }
+
+    fn save_session(&self) {
+        if !self.session_ready {
+            return;
+        }
+        let active_position = self
+            .tabs
+            .iter()
+            .position(|tab| tab.id == self.active)
+            .unwrap_or(0);
+        let active = self
+            .tabs
+            .iter()
+            .take(active_position.saturating_add(1))
+            .filter(|tab| tab.path.is_some())
+            .count()
+            .saturating_sub(1);
+        let paths = self
+            .tabs
+            .iter()
+            .filter_map(|tab| tab.path.clone())
+            .collect::<Vec<_>>();
+        session::save(&paths, active);
+    }
+
     fn assign_path(&mut self, id: u64, path: PathBuf) {
         let ready = match self.tab_mut(id) {
             Some(tab) => {
@@ -572,6 +643,7 @@ impl App {
         if ready {
             self.load_path(id, &path);
         }
+        self.save_session();
     }
 
     fn assign_empty(&mut self, id: u64) {
@@ -837,6 +909,7 @@ impl App {
         }
         self.watch_tab(id, Some(path));
         recents::add(path);
+        self.save_session();
 
         let name = path
             .file_name()
@@ -1508,6 +1581,7 @@ impl App {
             "save-as-request" => self.request_save_tab(id, true, None),
             "open-request" => self.ask_open(),
             "new-request" => self.new_document(),
+            "new-tab-request" => self.new_welcome_tab(),
             "reload-request" => self.reload_tab(id, true),
             "close-request" => {
                 if self.tabs.len() > 1 {
@@ -1551,6 +1625,7 @@ impl App {
         }
         match command {
             backend::CMD_NEW => self.new_document(),
+            backend::CMD_NEW_TAB => self.new_welcome_tab(),
             backend::CMD_OPEN => self.ask_open(),
             backend::CMD_SAVE => self.request_save(false, None),
             backend::CMD_SAVE_AS => self.request_save(true, None),

@@ -67,6 +67,11 @@ required.
   document the window keeps its simple single-pane design; the tab strip
   appears as soon as a second document is open. Each tab has its own editor,
   preview, dirty state, save state and file monitor.
+- A **New tab** button and **File → New Tab** (<kbd>Ctrl</kbd> <kbd>T</kbd>)
+  open the welcome screen with its file chooser and recent-file list.
+- The last open file tabs and the active tab are remembered and reopened on
+  the next launch. Missing files are skipped and a launch with an explicit
+  file argument opens that file instead of the saved session.
 - Native open/save dialogs, Save As, and a proper discard/save prompt when
   closing a tab or a window with unsaved changes. Closing the window with
   several modified tabs offers **Save All**.
@@ -90,11 +95,11 @@ required.
   strip at the very top; once several documents are open the strip is above a
   compact 32 pt header, and its opaque fill flows into the header's gradient.
   With one document the header itself fills the title area. The header carries
-  icon-only Open and Save buttons, the centered view switch and the theme
-  toggle; it fades from the surface colour to clear so Markdown content scrolls
-  underneath it. CSV documents keep the header solid and dock their sticky
-  table header directly below it. Linux keeps its centered view switch and
-  window chips.
+  icon-only New tab, Open and Save buttons, the centered view switch and the
+  theme toggle; it fades from the surface colour to clear so Markdown content
+  scrolls underneath it. CSV documents keep the header solid and dock their
+  sticky table header directly below it. Linux keeps its centered view switch
+  and window chips.
 - Native menus, About panel and file choosers on both platforms. The macOS
   bundle registers Markdown, CSV, TSV and plain-text documents with Finder.
 - Follows the system light/dark theme by default; on macOS, appearance changes
@@ -256,6 +261,7 @@ automatically. Fullscreen is <kbd>F11</kbd> on Linux and <kbd>F11</kbd> or
 | Save | <kbd>Ctrl</kbd> <kbd>S</kbd> |
 | Save as | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>S</kbd> |
 | New document | <kbd>Ctrl</kbd> <kbd>N</kbd> |
+| New tab (welcome screen) | <kbd>Ctrl</kbd> <kbd>T</kbd> |
 | Reload from disk | <kbd>Ctrl</kbd> <kbd>R</kbd> |
 | Close tab / close window | <kbd>Ctrl</kbd> <kbd>W</kbd> (closes the window when one tab remains) |
 | Quit | <kbd>Ctrl</kbd> <kbd>Q</kbd> |
@@ -343,6 +349,7 @@ launches.
 src/
   main.rs          CLI, asset discovery, per-platform entry point
   files.rs         decoding, atomic writes, line endings, URI helpers (shared)
+  session.rs       last-open-tab session store (shared)
   exporter.rs      self-contained HTML export (shared)
   window.rs        Linux shell: GTK window, tab strip, dialogs, bridge
   theme.rs         Linux: flat header-bar colours for light and dark themes

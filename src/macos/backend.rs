@@ -29,6 +29,7 @@ pub const CMD_UNDO: c_int = 19;
 pub const CMD_REDO: c_int = 20;
 pub const CMD_SELECT_ALL: c_int = 21;
 pub const CMD_SYSTEM_THEME: c_int = 22;
+pub const CMD_NEW_TAB: c_int = 23;
 
 extern "C" {
     fn mdv_run_app(debug: c_int);

@@ -5801,6 +5801,7 @@ function setupKeyboard() {
       }
       if (lower === 'o') { event.preventDefault(); native.send('open-request'); return; }
       if (lower === 'n') { event.preventDefault(); native.send('new-request'); return; }
+      if (lower === 't') { event.preventDefault(); native.send('new-tab-request'); return; }
       if (lower === 'r') { event.preventDefault(); native.send('reload-request'); return; }
       if (lower === 'w' || lower === 'q') {
         event.preventDefault();

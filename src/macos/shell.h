@@ -38,6 +38,7 @@ enum {
     MDV_CMD_REDO,
     MDV_CMD_SELECT_ALL,
     MDV_CMD_SYSTEM_THEME,
+    MDV_CMD_NEW_TAB,
 };
 
 /* ------------------------------------------------------------------------- *

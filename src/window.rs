@@ -19,6 +19,7 @@ use webkit2gtk::{
 
 use crate::exporter::build_export;
 use crate::files;
+use crate::session;
 use crate::theme;
 use crate::{APP_NAME, VERSION};
 
@@ -64,6 +65,7 @@ pub struct Window {
 
     tabs: Vec<Tab>,
     next_tab_id: u64,
+    session_ready: bool,
 
     assets: PathBuf,
     index_uri: String,
@@ -82,7 +84,12 @@ pub struct Window {
 }
 
 impl Window {
-    pub fn new(app: &gtk::Application, assets: &Path, debug: bool) -> SharedWindow {
+    pub fn new(
+        app: &gtk::Application,
+        assets: &Path,
+        debug: bool,
+        restore_session: bool,
+    ) -> SharedWindow {
         let system_theme = detect_system_theme();
         let window = gtk::ApplicationWindow::new(app);
         window.set_default_size(1180, 800);
@@ -102,6 +109,8 @@ impl Window {
         header.set_show_close_button(false);
         header.style_context().add_class("flat-header");
 
+        let new_tab_button = header_button("tab-new-symbolic", "New tab (Ctrl+T)");
+        header.pack_start(&new_tab_button);
         let open_button = header_button("document-open-symbolic", "Open file (Ctrl+O)");
         header.pack_start(&open_button);
         let save_button = header_button("document-save-symbolic", "Save (Ctrl+S)");
@@ -192,6 +201,7 @@ impl Window {
             css_provider,
             tabs: Vec::new(),
             next_tab_id: 1,
+            session_ready: false,
             assets: assets.to_path_buf(),
             index_uri,
             debug,
@@ -207,6 +217,14 @@ impl Window {
             syncing_modes: false,
         }));
 
+        {
+            let weak = Rc::downgrade(&shared);
+            new_tab_button.connect_clicked(move |_| {
+                if let Some(win) = weak.upgrade() {
+                    Window::new_welcome_tab(&win);
+                }
+            });
+        }
         {
             let weak = Rc::downgrade(&shared);
             open_button.connect_clicked(move |_| {
@@ -285,6 +303,7 @@ impl Window {
             let weak = Rc::downgrade(&shared);
             notebook.connect_switch_page(move |_, _, _| {
                 if let Some(win) = weak.upgrade() {
+                    Window::save_session(&win);
                     let weak = Rc::downgrade(&win);
                     glib::idle_add_local_once(move || {
                         if let Some(win) = weak.upgrade() {
@@ -318,7 +337,22 @@ impl Window {
         Window::create_actions(&shared);
         Window::build_menu(&shared);
         window.add(&notebook);
-        Window::add_tab(&shared, None, true);
+
+        let restored = if restore_session {
+            session::load()
+        } else {
+            session::Session::default()
+        };
+        if restored.paths.is_empty() {
+            Window::add_tab(&shared, None, true);
+        } else {
+            for path in &restored.paths {
+                Window::add_tab(&shared, Some(PendingDoc::Path(path.clone())), false);
+            }
+            let active = restored.active.min(restored.paths.len().saturating_sub(1));
+            notebook.set_current_page(Some(active as u32));
+        }
+
         Window::apply_chrome_theme(&shared);
         Window::sync_mode_buttons(&shared, "split");
         Window::update_title(&shared);
@@ -328,8 +362,35 @@ impl Window {
         window.show_all();
         Window::update_tab_bar(&shared);
         Window::focus_active(&shared);
+        shared.borrow_mut().session_ready = true;
+        Window::save_session(&shared);
 
         shared
+    }
+
+    /// Remember the ordered document tabs and the active one for the next run.
+    fn save_session(win: &SharedWindow) {
+        if !win.borrow().session_ready {
+            return;
+        }
+        let (paths, active) = {
+            let state = win.borrow();
+            let current = state.notebook.current_page().unwrap_or(0) as usize;
+            let active = state
+                .tabs
+                .iter()
+                .take(current.saturating_add(1))
+                .filter(|tab| tab.path.is_some())
+                .count()
+                .saturating_sub(1);
+            let paths = state
+                .tabs
+                .iter()
+                .filter_map(|tab| tab.path.clone())
+                .collect::<Vec<_>>();
+            (paths, active)
+        };
+        session::save(&paths, active);
     }
 
     // ------------------------------------------------------------------
@@ -485,6 +546,7 @@ impl Window {
         if activate {
             Window::on_tab_activated(win);
         }
+        Window::save_session(win);
         id
     }
 
@@ -727,6 +789,7 @@ impl Window {
         Window::update_chrome_state(win);
         Window::sync_mode_buttons(win, &mode);
         Window::sync_theme_button(win, &theme);
+        Window::save_session(win);
         let weak = Rc::downgrade(win);
         glib::idle_add_local_once(move || {
             if let Some(win) = weak.upgrade() {
@@ -808,8 +871,9 @@ impl Window {
     // Actions, header and menu
     // ------------------------------------------------------------------
     fn create_actions(win: &SharedWindow) {
-        let specs: [(&'static str, ActionCallback); 10] = [
+        let specs: [(&'static str, ActionCallback); 11] = [
             ("new", Window::action_new),
+            ("new-tab", Window::action_new_tab),
             ("open", Window::action_open),
             ("save", Window::action_save),
             ("save-as", Window::action_save_as),
@@ -860,6 +924,7 @@ impl Window {
             content.pack_start(&separator, false, false, 0);
         };
 
+        add_item("New Tab", "new-tab");
         add_item("New Document", "new");
         add_item("Open…", "open");
         add_item("Save", "save");
@@ -879,6 +944,9 @@ impl Window {
 
     fn action_new(win: &SharedWindow) {
         Window::new_document(win);
+    }
+    fn action_new_tab(win: &SharedWindow) {
+        Window::new_welcome_tab(win);
     }
     fn action_open(win: &SharedWindow) {
         Window::ask_open(win);
@@ -1280,6 +1348,26 @@ impl Window {
         }
     }
 
+    fn new_welcome_tab(win: &SharedWindow) {
+        if Window::busy_state(&win.borrow()) {
+            return;
+        }
+        let existing = {
+            let state = win.borrow();
+            state
+                .tabs
+                .iter()
+                .position(|tab| !tab.has_doc && tab.path.is_none())
+        };
+        if let Some(index) = existing {
+            let notebook = win.borrow().notebook.clone();
+            notebook.set_current_page(Some(index as u32));
+            Window::on_tab_activated(win);
+            return;
+        }
+        Window::add_tab(win, None, true);
+    }
+
     fn assign_path(win: &SharedWindow, id: u64, path: PathBuf) {
         let (ready, active) = {
             let mut state = win.borrow_mut();
@@ -1302,6 +1390,7 @@ impl Window {
         if ready {
             Window::load_path(win, id, &path);
         }
+        Window::save_session(win);
     }
 
     fn assign_empty(win: &SharedWindow, id: u64) {
@@ -1595,6 +1684,7 @@ impl Window {
         }
         Window::watch_tab(win, id, Some(path));
         Window::add_recent(path);
+        Window::save_session(win);
 
         let name = path
             .file_name()
@@ -2332,6 +2422,7 @@ impl Window {
             "save-as-request" => Window::request_save_tab(win, id, true, None),
             "open-request" => Window::ask_open(win),
             "new-request" => Window::new_document(win),
+            "new-tab-request" => Window::new_welcome_tab(win),
             "reload-request" => Window::reload_tab(win, id, true),
             "close-request" => {
                 let count = win.borrow().tabs.len();

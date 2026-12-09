@@ -642,10 +642,11 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
 @property (nonatomic, strong) NSView *root;
 @property (nonatomic, strong) MDVBackgroundView *header;
 @property (nonatomic, strong) NSLayoutConstraint *headerTopConstraint;
-@property (nonatomic, strong) NSLayoutConstraint *openLeadingConstraint;
+@property (nonatomic, strong) NSLayoutConstraint *leadingConstraint;
 @property (nonatomic, strong) MDVBackgroundView *tabBar;
 @property (nonatomic, strong) NSStackView *tabStack;
 @property (nonatomic, strong) NSView *content;
+@property (nonatomic, strong) MDVFlatButton *newTabButton;
 @property (nonatomic, strong) MDVFlatButton *openButton;
 @property (nonatomic, strong) MDVFlatButton *saveButton;
 @property (nonatomic, strong) MDVFlatButton *themeButton;
@@ -728,6 +729,9 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
     [self.root addSubview:self.tabBar];
     [self.root addSubview:self.header];
 
+    self.newTabButton = [self makeIconButton:@"plus"
+                                    tooltip:@"New tab (⌘T)"
+                                     action:@selector(newTabClicked:)];
     self.openButton = [self makeIconButton:@"folder"
                                    tooltip:@"Open file (⌘O)"
                                     action:@selector(openClicked:)];
@@ -735,6 +739,7 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
                                    tooltip:@"Save (⌘S)"
                                     action:@selector(saveClicked:)];
     self.saveButton.enabled = NO;
+    [self.header addSubview:self.newTabButton];
     [self.header addSubview:self.openButton];
     [self.header addSubview:self.saveButton];
 
@@ -783,9 +788,9 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
     [self.header addSubview:self.themeButton];
 
     self.headerTopConstraint = [self.header.topAnchor constraintEqualToAnchor:self.root.topAnchor];
-    self.openLeadingConstraint =
-        [self.openButton.leadingAnchor constraintEqualToAnchor:self.header.leadingAnchor
-                                                     constant:MDV_TRAFFIC_INSET];
+    self.leadingConstraint =
+        [self.newTabButton.leadingAnchor constraintEqualToAnchor:self.header.leadingAnchor
+                                                       constant:MDV_TRAFFIC_INSET];
     [NSLayoutConstraint activateConstraints:@[
         self.headerTopConstraint,
         [self.header.leadingAnchor constraintEqualToAnchor:self.root.leadingAnchor],
@@ -802,7 +807,9 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
         [self.content.trailingAnchor constraintEqualToAnchor:self.root.trailingAnchor],
         [self.content.bottomAnchor constraintEqualToAnchor:self.root.bottomAnchor],
 
-        self.openLeadingConstraint,
+        self.leadingConstraint,
+        [self.newTabButton.centerYAnchor constraintEqualToAnchor:self.header.centerYAnchor],
+        [self.openButton.leadingAnchor constraintEqualToAnchor:self.newTabButton.trailingAnchor constant:2],
         [self.openButton.centerYAnchor constraintEqualToAnchor:self.header.centerYAnchor],
         [self.saveButton.leadingAnchor constraintEqualToAnchor:self.openButton.trailingAnchor constant:2],
         [self.saveButton.centerYAnchor constraintEqualToAnchor:self.header.centerYAnchor],
@@ -862,6 +869,10 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
 
 - (void)openClicked:(id)sender {
     mdv_rust_command(self.winId, 0, MDV_CMD_OPEN);
+}
+
+- (void)newTabClicked:(id)sender {
+    mdv_rust_command(self.winId, 0, MDV_CMD_NEW_TAB);
 }
 
 - (void)saveClicked:(id)sender {
@@ -973,7 +984,7 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
     // header moves below it, so the strip's opaque fill flows into the
     // header's gradient; with a single tab the header uses the title area.
     self.headerTopConstraint.constant = visible ? MDV_TAB_BAR_HEIGHT : 0;
-    self.openLeadingConstraint.constant = visible ? 14.0 : MDV_TRAFFIC_INSET;
+    self.leadingConstraint.constant = visible ? 14.0 : MDV_TRAFFIC_INSET;
     [self.header setNeedsDisplay:YES];
 }
 
@@ -1071,7 +1082,7 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
         button.disabledColor = disabled;
         [button applyColors];
     }
-    for (MDVFlatButton *button in @[ self.openButton, self.saveButton, self.themeButton ]) {
+    for (MDVFlatButton *button in @[ self.newTabButton, self.openButton, self.saveButton, self.themeButton ]) {
         button.foregroundColor = foreground;
         button.hoverColor = hover;
         button.disabledColor = disabled;
@@ -1210,6 +1221,7 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
     [mainMenu addItem:fileItem];
     NSMenu *fileMenu = [[NSMenu alloc] initWithTitle:@"File"];
     fileItem.submenu = fileMenu;
+    [self addRustItem:fileMenu title:@"New Tab" key:@"t" tag:MDV_CMD_NEW_TAB];
     [self addRustItem:fileMenu title:@"New" key:@"n" tag:MDV_CMD_NEW];
     [self addRustItem:fileMenu title:@"Open…" key:@"o" tag:MDV_CMD_OPEN];
     [fileMenu addItem:[NSMenuItem separatorItem]];
