@@ -49,6 +49,33 @@ pub fn document_kind(path: Option<&Path>) -> &'static str {
     }
 }
 
+/// Normalize a kind received from the web UI or a bridge message.
+pub fn document_kind_from_wire(kind: Option<&str>) -> &'static str {
+    match kind {
+        Some("csv") => "csv",
+        Some("todo") => "todo",
+        _ => "markdown",
+    }
+}
+
+/// Suggested file name for an untitled document of this kind.
+pub fn default_untitled_name(kind: &str) -> &'static str {
+    match kind {
+        "csv" => "Untitled.csv",
+        "todo" => "Untitled.todo.txt",
+        _ => "Untitled.md",
+    }
+}
+
+/// Extension used when a save dialog receives a name without one.
+pub fn default_extension(kind: &str) -> &'static str {
+    match kind {
+        "csv" => "csv",
+        "todo" => "todo.txt",
+        _ => "md",
+    }
+}
+
 fn home_dir() -> PathBuf {
     #[cfg(target_os = "linux")]
     {
@@ -266,6 +293,20 @@ mod tests {
         }
         assert_eq!(document_kind(Some(Path::new("/tmp/notes.txt"))), "markdown");
         assert_eq!(document_kind(Some(Path::new("/tmp/people.csv"))), "csv");
+    }
+
+    #[test]
+    fn untitled_names_follow_the_document_kind() {
+        assert_eq!(document_kind_from_wire(Some("csv")), "csv");
+        assert_eq!(document_kind_from_wire(Some("todo")), "todo");
+        assert_eq!(document_kind_from_wire(Some("markdown")), "markdown");
+        assert_eq!(document_kind_from_wire(None), "markdown");
+        assert_eq!(default_untitled_name("markdown"), "Untitled.md");
+        assert_eq!(default_untitled_name("csv"), "Untitled.csv");
+        assert_eq!(default_untitled_name("todo"), "Untitled.todo.txt");
+        assert_eq!(default_extension("markdown"), "md");
+        assert_eq!(default_extension("csv"), "csv");
+        assert_eq!(default_extension("todo"), "todo.txt");
     }
 
     #[test]

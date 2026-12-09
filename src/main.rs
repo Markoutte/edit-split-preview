@@ -104,6 +104,7 @@ fn main() -> glib::ExitCode {
             }
             app.set_accels_for_action("win.fullscreen", &["F11"]);
             app.set_accels_for_action("win.new-tab", &["<Primary>t"]);
+            app.set_accels_for_action("win.new", &["<Primary>n"]);
         });
     }
 

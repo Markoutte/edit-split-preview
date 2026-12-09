@@ -69,6 +69,8 @@ required.
   preview, dirty state, save state and file monitor.
 - A **New tab** button and **File → New Tab** (<kbd>Ctrl</kbd> <kbd>T</kbd>)
   open the welcome screen with its file chooser and recent-file list.
+- **New Document** (<kbd>Ctrl</kbd> <kbd>N</kbd>) asks whether to create a
+  Markdown, CSV or todo.txt document.
 - The last open file tabs and the active tab are remembered and reopened on
   the next launch. Missing files are skipped and a launch with an explicit
   file argument opens that file instead of the saved session.
@@ -260,7 +262,7 @@ automatically. Fullscreen is <kbd>F11</kbd> on Linux and <kbd>F11</kbd> or
 | Open | <kbd>Ctrl</kbd> <kbd>O</kbd> |
 | Save | <kbd>Ctrl</kbd> <kbd>S</kbd> |
 | Save as | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>S</kbd> |
-| New document | <kbd>Ctrl</kbd> <kbd>N</kbd> |
+| New document… (choose Markdown, CSV or Todo.txt) | <kbd>Ctrl</kbd> <kbd>N</kbd> |
 | New tab (welcome screen) | <kbd>Ctrl</kbd> <kbd>T</kbd> |
 | Reload from disk | <kbd>Ctrl</kbd> <kbd>R</kbd> |
 | Close tab / close window | <kbd>Ctrl</kbd> <kbd>W</kbd> (closes the window when one tab remains) |

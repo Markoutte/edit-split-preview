@@ -5187,6 +5187,7 @@ function closeOverlays() {
   const hadViewer = !dom.lightbox.hidden;
   dom.shortcuts.hidden = true;
   dom.lightbox.hidden = true;
+  closeNewDocumentPicker();
 
   if (hadViewer) {
     endViewerDrag(null);
@@ -5218,6 +5219,16 @@ function setupOverlays() {
   dom.preview.addEventListener('keydown', handleCsvFilterKeydown);
   dom.shortcuts.addEventListener('click', (event) => {
     if (event.target === dom.shortcuts) closeOverlays();
+  });
+  dom.newDocOverlay.addEventListener('click', (event) => {
+    if (event.target === dom.newDocOverlay) {
+      closeNewDocumentPicker();
+      return;
+    }
+    const option = event.target.closest('[data-new-kind]');
+    if (option) {
+      chooseNewDocument(option.getAttribute('data-new-kind'));
+    }
   });
   document.querySelectorAll('.overlay-close').forEach((btn) => {
     btn.addEventListener('click', (event) => {
@@ -5434,6 +5445,25 @@ function showWelcomeScreen() {
   if (dom.openWelcome) {
     setTimeout(() => { if (!state.hasDoc) dom.openWelcome.focus(); }, 30);
   }
+}
+
+function openNewDocumentPicker() {
+  if (!dom.newDocOverlay) return;
+  if (!dom.lightbox.hidden || !dom.shortcuts.hidden || (dom.chartOverlay && !dom.chartOverlay.hidden)) {
+    closeOverlays();
+  }
+  dom.newDocOverlay.hidden = false;
+  const first = dom.newDocOverlay.querySelector('.new-doc-option');
+  if (first) first.focus({ preventScroll: true });
+}
+
+function closeNewDocumentPicker() {
+  if (dom.newDocOverlay) dom.newDocOverlay.hidden = true;
+}
+
+function chooseNewDocument(kind) {
+  closeNewDocumentPicker();
+  native.send('new-request', { kind });
 }
 
 window.mdtool = {
@@ -5678,6 +5708,10 @@ window.mdtool = {
     openShortcuts();
   },
 
+  newDocumentPrompt() {
+    openNewDocumentPicker();
+  },
+
   showWelcome() {
     showWelcomeScreen();
   },
@@ -5826,7 +5860,7 @@ function setupKeyboard() {
         return;
       }
       if (lower === 'o') { event.preventDefault(); native.send('open-request'); return; }
-      if (lower === 'n') { event.preventDefault(); native.send('new-request'); return; }
+      if (lower === 'n') { event.preventDefault(); openNewDocumentPicker(); return; }
       if (lower === 't') { event.preventDefault(); native.send('new-tab-request'); return; }
       if (lower === 'r') { event.preventDefault(); native.send('reload-request'); return; }
       if (lower === 'w' || lower === 'q') {
@@ -5844,6 +5878,11 @@ function setupKeyboard() {
     }
 
     if (key === 'Escape') {
+      if (dom.newDocOverlay && !dom.newDocOverlay.hidden) {
+        event.preventDefault();
+        closeNewDocumentPicker();
+        return;
+      }
       if (!dom.csvPanel.hidden) {
         event.preventDefault();
         closeCsvPanel();
@@ -5895,6 +5934,7 @@ function cacheDom() {
   dom.viewerFit = document.getElementById('viewer-fit');
   dom.viewerClose = document.getElementById('viewer-close');
   dom.shortcuts = document.getElementById('shortcuts');
+  dom.newDocOverlay = document.getElementById('new-doc-overlay');
   dom.csvSettingsBtn = document.getElementById('csv-settings-btn');
   dom.csvFilterBtn = document.getElementById('csv-filter-btn');
   dom.csvFilterLabel = document.getElementById('csv-filter-label');

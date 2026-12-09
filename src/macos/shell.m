@@ -1222,7 +1222,7 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
     NSMenu *fileMenu = [[NSMenu alloc] initWithTitle:@"File"];
     fileItem.submenu = fileMenu;
     [self addRustItem:fileMenu title:@"New Tab" key:@"t" tag:MDV_CMD_NEW_TAB];
-    [self addRustItem:fileMenu title:@"New" key:@"n" tag:MDV_CMD_NEW];
+    [self addRustItem:fileMenu title:@"New Document…" key:@"n" tag:MDV_CMD_NEW];
     [self addRustItem:fileMenu title:@"Open…" key:@"o" tag:MDV_CMD_OPEN];
     [fileMenu addItem:[NSMenuItem separatorItem]];
     [self addRustItem:fileMenu title:@"Save" key:@"s" tag:MDV_CMD_SAVE];

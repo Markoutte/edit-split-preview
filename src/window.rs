@@ -30,7 +30,7 @@ type ActionCallback = fn(&SharedWindow);
 #[derive(Clone)]
 enum PendingDoc {
     Path(PathBuf),
-    Empty,
+    Empty(&'static str),
 }
 
 struct Tab {
@@ -42,6 +42,7 @@ struct Tab {
     initialized: bool,
     pending: Option<PendingDoc>,
     path: Option<PathBuf>,
+    untitled_kind: &'static str,
     saved_text: String,
     eol: String,
     dirty: bool,
@@ -430,7 +431,7 @@ impl Window {
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "Untitled".to_string())
         } else if tab.has_doc {
-            "Untitled".to_string()
+            files::default_untitled_name(tab.untitled_kind).to_string()
         } else {
             "Welcome".to_string()
         }
@@ -499,12 +500,13 @@ impl Window {
             id
         };
         let (label, title_label) = Window::build_tab_label(win, id);
-        let (path, has_doc, pending) = match pending {
+        let (path, has_doc, pending, untitled_kind) = match pending {
             Some(PendingDoc::Path(path)) => {
-                (Some(path.clone()), true, Some(PendingDoc::Path(path)))
+                let kind = files::document_kind(Some(&path));
+                (Some(path.clone()), true, Some(PendingDoc::Path(path)), kind)
             }
-            Some(PendingDoc::Empty) => (None, true, Some(PendingDoc::Empty)),
-            None => (None, false, None),
+            Some(PendingDoc::Empty(kind)) => (None, true, Some(PendingDoc::Empty(kind)), kind),
+            None => (None, false, None, "markdown"),
         };
 
         {
@@ -518,6 +520,7 @@ impl Window {
                 initialized: false,
                 pending,
                 path,
+                untitled_kind,
                 saved_text: String::new(),
                 eol: "\n".to_string(),
                 dirty: false,
@@ -598,7 +601,7 @@ impl Window {
                 Window::send_init_tab(&win, id);
                 match pending {
                     Some(PendingDoc::Path(path)) => Window::load_path(&win, id, &path),
-                    Some(PendingDoc::Empty) => Window::load_empty(&win, id),
+                    Some(PendingDoc::Empty(_)) => Window::load_empty(&win, id),
                     None => {}
                 }
                 if Window::active_id(&win) == Some(id) {
@@ -767,7 +770,12 @@ impl Window {
             };
             let tooltip = match &tab.path {
                 Some(path) => path.to_string_lossy().into_owned(),
-                None if tab.has_doc => "Unsaved document".to_string(),
+                None if tab.has_doc => match tab.untitled_kind {
+                    "csv" => "Unsaved CSV document",
+                    "todo" => "Unsaved todo.txt document",
+                    _ => "Unsaved Markdown document",
+                }
+                .to_string(),
                 None => "Welcome screen".to_string(),
             };
             (
@@ -925,7 +933,7 @@ impl Window {
         };
 
         add_item("New Tab", "new-tab");
-        add_item("New Document", "new");
+        add_item("New Document…", "new");
         add_item("Open…", "open");
         add_item("Save", "save");
         add_item("Save As…", "save-as");
@@ -943,7 +951,7 @@ impl Window {
     }
 
     fn action_new(win: &SharedWindow) {
-        Window::new_document(win);
+        Window::prompt_new_document(win);
     }
     fn action_new_tab(win: &SharedWindow) {
         Window::new_welcome_tab(win);
@@ -1249,6 +1257,10 @@ impl Window {
     // Document lifecycle
     // ------------------------------------------------------------------
     fn document_payload(tab: &Tab, text: &str, preserve: bool) -> Value {
+        let kind = match &tab.path {
+            Some(path) => files::document_kind(Some(path)),
+            None => tab.untitled_kind,
+        };
         let (name, base) = match &tab.path {
             Some(path) => (
                 path.file_name()
@@ -1256,7 +1268,10 @@ impl Window {
                     .unwrap_or_else(|| "Untitled".to_string()),
                 files::dir_uri(path),
             ),
-            None => ("Untitled".to_string(), files::cwd_uri()),
+            None => (
+                files::default_untitled_name(kind).to_string(),
+                files::cwd_uri(),
+            ),
         };
         json!({
             "path": tab.path.as_ref().map(|path| path.to_string_lossy().into_owned()),
@@ -1264,7 +1279,7 @@ impl Window {
             "baseHref": base,
             "content": text,
             "preserve": preserve,
-            "kind": files::document_kind(tab.path.as_deref()),
+            "kind": kind,
         })
     }
 
@@ -1324,7 +1339,7 @@ impl Window {
         }
     }
 
-    fn new_document(win: &SharedWindow) {
+    fn new_document(win: &SharedWindow, kind: &'static str) {
         if Window::busy_state(&win.borrow()) {
             return;
         }
@@ -1342,9 +1357,24 @@ impl Window {
             }
         };
         if let Some(id) = welcome {
-            Window::assign_empty(win, id);
+            Window::assign_empty(win, id, kind);
         } else {
-            Window::add_tab(win, Some(PendingDoc::Empty), true);
+            Window::add_tab(win, Some(PendingDoc::Empty(kind)), true);
+        }
+    }
+
+    fn prompt_new_document(win: &SharedWindow) {
+        if Window::busy_state(&win.borrow()) {
+            return;
+        }
+        let ready = Window::active_index(win)
+            .and_then(|index| win.borrow().tabs.get(index).map(|tab| tab.ready))
+            .unwrap_or(false);
+        if ready {
+            Window::js_call_active(win, "newDocumentPrompt", None);
+        } else {
+            // The page cannot show the chooser yet; create the default kind.
+            Window::new_document(win, "markdown");
         }
     }
 
@@ -1393,17 +1423,18 @@ impl Window {
         Window::save_session(win);
     }
 
-    fn assign_empty(win: &SharedWindow, id: u64) {
+    fn assign_empty(win: &SharedWindow, id: u64, kind: &'static str) {
         let (ready, active) = {
             let mut state = win.borrow_mut();
             let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == id) else {
                 return;
             };
             tab.path = None;
+            tab.untitled_kind = kind;
             tab.has_doc = true;
             tab.dirty = false;
             if !tab.ready {
-                tab.pending = Some(PendingDoc::Empty);
+                tab.pending = Some(PendingDoc::Empty(kind));
             }
             (tab.ready, state.notebook.current_page())
         };
@@ -1561,7 +1592,7 @@ impl Window {
     }
 
     fn ask_save_path(win: &SharedWindow, id: u64, text: String, rev: i64, then: SaveThen) {
-        let (window, current) = {
+        let (window, current, untitled_kind) = {
             let state = win.borrow();
             let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
                 if let Some(then) = then {
@@ -1569,7 +1600,7 @@ impl Window {
                 }
                 return;
             };
-            (state.window.clone(), tab.path.clone())
+            (state.window.clone(), tab.path.clone(), tab.untitled_kind)
         };
         let chooser = gtk::FileChooserNative::new(
             Some("Save File"),
@@ -1594,7 +1625,7 @@ impl Window {
                 if let Ok(cwd) = std::env::current_dir() {
                     chooser.set_current_folder(cwd);
                 }
-                chooser.set_current_name("Untitled.md");
+                chooser.set_current_name(files::default_untitled_name(untitled_kind));
             }
         }
         win.borrow_mut().dialog = Some(chooser.clone().upcast());
@@ -1625,7 +1656,7 @@ impl Window {
                     .find(|tab| tab.id == id)
                     .and_then(|tab| tab.path.as_ref())
                     .and_then(|current| current.extension().map(|ext| ext.to_os_string()))
-                    .unwrap_or_else(|| OsString::from("md"));
+                    .unwrap_or_else(|| OsString::from(files::default_extension(untitled_kind)));
                 path.set_extension(extension);
             }
             Window::write_and_finish(&win, id, &path, &text, rev, then.take());
@@ -2422,7 +2453,11 @@ impl Window {
             "save-request" => Window::request_save_tab(win, id, false, None),
             "save-as-request" => Window::request_save_tab(win, id, true, None),
             "open-request" => Window::ask_open(win),
-            "new-request" => Window::new_document(win),
+            "new-request" => {
+                let doc_kind =
+                    files::document_kind_from_wire(payload.get("kind").and_then(Value::as_str));
+                Window::new_document(win, doc_kind);
+            }
             "new-tab-request" => Window::new_welcome_tab(win),
             "reload-request" => Window::reload_tab(win, id, true),
             "close-request" => {

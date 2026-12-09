@@ -27,7 +27,7 @@ const TAB_BAR_HEIGHT: f64 = 32.0;
 #[derive(Clone)]
 enum PendingDoc {
     Path(PathBuf),
-    Empty,
+    Empty(&'static str),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,6 +58,7 @@ struct Tab {
     ready: bool,
     pending: Option<PendingDoc>,
     path: Option<PathBuf>,
+    untitled_kind: &'static str,
     saved_text: String,
     eol: String,
     dirty: bool,
@@ -266,7 +267,7 @@ impl App {
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "Untitled".to_string())
         } else if tab.has_doc {
-            "Untitled".to_string()
+            files::default_untitled_name(tab.untitled_kind).to_string()
         } else {
             "Welcome".to_string()
         }
@@ -276,12 +277,13 @@ impl App {
         let id = self.next_tab;
         self.next_tab += 1;
 
-        let (path, has_doc, pending) = match pending {
+        let (path, has_doc, pending, untitled_kind) = match pending {
             Some(PendingDoc::Path(path)) => {
-                (Some(path.clone()), true, Some(PendingDoc::Path(path)))
+                let kind = files::document_kind(Some(&path));
+                (Some(path.clone()), true, Some(PendingDoc::Path(path)), kind)
             }
-            Some(PendingDoc::Empty) => (None, true, Some(PendingDoc::Empty)),
-            None => (None, false, None),
+            Some(PendingDoc::Empty(kind)) => (None, true, Some(PendingDoc::Empty(kind)), kind),
+            None => (None, false, None, "markdown"),
         };
 
         self.tabs.push(Tab {
@@ -289,6 +291,7 @@ impl App {
             ready: false,
             pending,
             path,
+            untitled_kind,
             saved_text: String::new(),
             eol: "\n".to_string(),
             dirty: false,
@@ -351,7 +354,12 @@ impl App {
         let name = Self::tab_name(tab);
         let tooltip = match &tab.path {
             Some(path) => path.to_string_lossy().into_owned(),
-            None if tab.has_doc => "Unsaved document".to_string(),
+            None if tab.has_doc => match tab.untitled_kind {
+                "csv" => "Unsaved CSV document",
+                "todo" => "Unsaved todo.txt document",
+                _ => "Unsaved Markdown document",
+            }
+            .to_string(),
             None => "Welcome screen".to_string(),
         };
         let dirty = tab.dirty;
@@ -464,6 +472,10 @@ impl App {
     // Documents
     // ------------------------------------------------------------------
     fn document_payload(tab: &Tab, text: &str, preserve: bool) -> Value {
+        let kind = match &tab.path {
+            Some(path) => files::document_kind(Some(path)),
+            None => tab.untitled_kind,
+        };
         let (name, base) = match &tab.path {
             Some(path) => (
                 path.file_name()
@@ -471,7 +483,10 @@ impl App {
                     .unwrap_or_else(|| "Untitled".to_string()),
                 files::dir_uri(path),
             ),
-            None => ("Untitled".to_string(), files::cwd_uri()),
+            None => (
+                files::default_untitled_name(kind).to_string(),
+                files::cwd_uri(),
+            ),
         };
         json!({
             "path": tab.path.as_ref().map(|path| path.to_string_lossy().into_owned()),
@@ -479,7 +494,7 @@ impl App {
             "baseHref": base,
             "content": text,
             "preserve": preserve,
-            "kind": files::document_kind(tab.path.as_deref()),
+            "kind": kind,
         })
     }
 
@@ -546,7 +561,7 @@ impl App {
         }
     }
 
-    fn new_document(&mut self) {
+    fn new_document(&mut self, kind: &'static str) {
         if self.busy() {
             return;
         }
@@ -561,9 +576,22 @@ impl App {
             None
         };
         if let Some(id) = welcome {
-            self.assign_empty(id);
+            self.assign_empty(id, kind);
         } else {
-            self.add_tab(Some(PendingDoc::Empty), true);
+            self.add_tab(Some(PendingDoc::Empty(kind)), true);
+        }
+    }
+
+    fn prompt_new_document(&mut self) {
+        if self.busy() {
+            return;
+        }
+        let ready = self.active_tab().map(|tab| tab.ready).unwrap_or(false);
+        if ready {
+            self.js_call_active("newDocumentPrompt", None);
+        } else {
+            // The page cannot show the chooser yet; create the default kind.
+            self.new_document("markdown");
         }
     }
 
@@ -649,14 +677,15 @@ impl App {
         self.save_session();
     }
 
-    fn assign_empty(&mut self, id: u64) {
+    fn assign_empty(&mut self, id: u64, kind: &'static str) {
         let ready = match self.tab_mut(id) {
             Some(tab) => {
                 tab.path = None;
+                tab.untitled_kind = kind;
                 tab.has_doc = true;
                 tab.dirty = false;
                 if !tab.ready {
-                    tab.pending = Some(PendingDoc::Empty);
+                    tab.pending = Some(PendingDoc::Empty(kind));
                 }
                 tab.ready
             }
@@ -755,7 +784,7 @@ impl App {
         self.send_init_tab(id);
         match pending {
             Some(PendingDoc::Path(path)) => self.load_path(id, &path),
-            Some(PendingDoc::Empty) => self.load_empty(id),
+            Some(PendingDoc::Empty(_)) => self.load_empty(id),
             None => {}
         }
         if self.active == id {
@@ -833,6 +862,7 @@ impl App {
             return;
         };
         let current = tab.path.clone();
+        let untitled_kind = tab.untitled_kind;
         let dir = current
             .as_ref()
             .and_then(|path| path.parent())
@@ -843,12 +873,12 @@ impl App {
             .as_ref()
             .and_then(|path| path.file_name())
             .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Untitled.md".to_string());
+            .unwrap_or_else(|| files::default_untitled_name(untitled_kind).to_string());
         let extension = current
             .as_ref()
             .and_then(|path| path.extension())
             .map(|ext| ext.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "md".to_string());
+            .unwrap_or_else(|| files::default_extension(untitled_kind).to_string());
         let chosen_extension = extension.clone();
 
         let request = self.new_request();
@@ -1584,7 +1614,11 @@ impl App {
             "save-request" => self.request_save_tab(id, false, None),
             "save-as-request" => self.request_save_tab(id, true, None),
             "open-request" => self.ask_open(),
-            "new-request" => self.new_document(),
+            "new-request" => {
+                let doc_kind =
+                    files::document_kind_from_wire(payload.get("kind").and_then(Value::as_str));
+                self.new_document(doc_kind);
+            }
             "new-tab-request" => self.new_welcome_tab(),
             "reload-request" => self.reload_tab(id, true),
             "close-request" => {
@@ -1628,7 +1662,7 @@ impl App {
             return;
         }
         match command {
-            backend::CMD_NEW => self.new_document(),
+            backend::CMD_NEW => self.prompt_new_document(),
             backend::CMD_NEW_TAB => self.new_welcome_tab(),
             backend::CMD_OPEN => self.ask_open(),
             backend::CMD_SAVE => self.request_save(false, None),
