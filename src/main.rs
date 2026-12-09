@@ -1,4 +1,4 @@
-//! Markdown Viewer — a fast native Markdown, CSV and todo.txt reader and editor.
+//! ESP — a fast native Markdown, CSV and todo.txt reader and editor.
 //!
 //! Two native shells share the same offline web renderer and file handling:
 //!
@@ -25,7 +25,7 @@ use std::path::PathBuf;
 #[cfg(target_os = "linux")]
 use gtk::prelude::*;
 
-pub const APP_NAME: &str = "Markdown Viewer";
+pub const APP_NAME: &str = "ESP";
 pub const APP_ID: &str = "io.mdtool.MarkdownViewer";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

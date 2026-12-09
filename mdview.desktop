@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Markdown Viewer
+Name=ESP
 GenericName=Markdown, CSV and Todo Editor
 Comment=Read and edit Markdown, CSV and todo.txt with live previews
 Exec=mdview %F

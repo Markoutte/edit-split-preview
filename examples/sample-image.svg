@@ -4,7 +4,7 @@
   <circle cx="90" cy="220" r="150" fill="#ffffff" opacity="0.05"/>
   <rect x="52" y="46" width="76" height="76" rx="16" fill="#ffffff" opacity="0.16"/>
   <text x="90" y="101" font-family="Ubuntu Sans, Noto Sans, sans-serif" font-size="48" font-weight="700" fill="#ffffff" text-anchor="middle">M↓</text>
-  <text x="152" y="86" font-family="Ubuntu Sans, Noto Sans, sans-serif" font-size="27" font-weight="700" fill="#ffffff">Markdown Viewer</text>
+  <text x="152" y="86" font-family="Ubuntu Sans, Noto Sans, sans-serif" font-size="27" font-weight="700" fill="#ffffff">ESP</text>
   <text x="152" y="118" font-family="Ubuntu Sans, Noto Sans, sans-serif" font-size="15" fill="#e3f0ff">Native · fast · offline</text>
   <text x="152" y="142" font-family="Ubuntu Sans, Noto Sans, sans-serif" font-size="13" fill="#cbe2ff">Mermaid · KaTeX · split preview</text>
 </svg>

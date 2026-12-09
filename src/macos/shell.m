@@ -1,5 +1,5 @@
 /*
- * macOS shell for Markdown Viewer: AppKit window + WKWebView tabs.
+ * macOS shell for ESP: AppKit window + WKWebView tabs.
  *
  * The Rust side (src/macos/) owns documents, dirty state and the save pipeline.
  * This file owns the native chrome: a flat header, a tab strip, the menu bar,
@@ -687,7 +687,7 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
                                               styleMask:mask
                                                 backing:NSBackingStoreBuffered
                                                   defer:NO];
-    self.window.title = @"Markdown Viewer";
+    self.window.title = @"ESP";
     self.window.titleVisibility = NSWindowTitleHidden;
     self.window.titlebarAppearsTransparent = YES;
     if (@available(macOS 11.0, *)) {
@@ -1200,7 +1200,7 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
     [mainMenu addItem:appItem];
     NSMenu *appMenu = [[NSMenu alloc] init];
     appItem.submenu = appMenu;
-    [self addRustItem:appMenu title:@"About Markdown Viewer" key:@"" tag:MDV_CMD_ABOUT];
+    [self addRustItem:appMenu title:@"About ESP" key:@"" tag:MDV_CMD_ABOUT];
     [appMenu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *servicesItem = [[NSMenuItem alloc] initWithTitle:@"Services" action:nil keyEquivalent:@""];
     NSMenu *servicesMenu = [[NSMenu alloc] init];
@@ -1208,14 +1208,14 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
     [appMenu addItem:servicesItem];
     NSApp.servicesMenu = servicesMenu;
     [appMenu addItem:[NSMenuItem separatorItem]];
-    [appMenu addItemWithTitle:@"Hide Markdown Viewer" action:@selector(hide:) keyEquivalent:@"h"];
+    [appMenu addItemWithTitle:@"Hide ESP" action:@selector(hide:) keyEquivalent:@"h"];
     NSMenuItem *hideOthers = [appMenu addItemWithTitle:@"Hide Others"
                                                 action:@selector(hideOtherApplications:)
                                          keyEquivalent:@"h"];
     hideOthers.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
     [appMenu addItemWithTitle:@"Show All" action:@selector(unhideAllApplications:) keyEquivalent:@""];
     [appMenu addItem:[NSMenuItem separatorItem]];
-    [appMenu addItemWithTitle:@"Quit Markdown Viewer" action:@selector(terminate:) keyEquivalent:@"q"];
+    [appMenu addItemWithTitle:@"Quit ESP" action:@selector(terminate:) keyEquivalent:@"q"];
 
     NSMenuItem *fileItem = [[NSMenuItem alloc] init];
     [mainMenu addItem:fileItem];
@@ -1540,7 +1540,7 @@ void mdv_window_close(uint64_t win) {
 
 void mdv_window_set_title(uint64_t win, const char *title) {
     MDVWindow *window = MDVWindowFor(win);
-    window.window.title = MDVString(title) ?: @"Markdown Viewer";
+    window.window.title = MDVString(title) ?: @"ESP";
 }
 
 void mdv_window_toggle_fullscreen(uint64_t win) {
@@ -1749,7 +1749,7 @@ void mdv_dialog_alert(uint64_t win, const char *title, const char *detail) {
 
 void mdv_show_about(const char *version) {
     NSDictionary *options = @{
-        NSAboutPanelOptionApplicationName : @"Markdown Viewer",
+        NSAboutPanelOptionApplicationName : @"ESP",
         NSAboutPanelOptionApplicationVersion : MDVString(version) ?: @"",
         NSAboutPanelOptionCredits : [[NSAttributedString alloc]
             initWithString:@"A fast, native Markdown, CSV and todo.txt reader and editor with live "

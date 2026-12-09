@@ -2,7 +2,8 @@
 //!
 //! Linux uses the desktop's recent-files store through `GtkRecentManager`.
 //! macOS has no equivalent public per-user API that is useful here, so the
-//! list lives in `~/Library/Application Support/Markdown Viewer/recents.json`.
+//! list lives in the existing `~/Library/Application Support/Markdown Viewer/`
+//! folder (the legacy name is kept so recent files survive the app rename).
 
 use std::fs;
 use std::path::{Path, PathBuf};

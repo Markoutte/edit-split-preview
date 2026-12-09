@@ -1,4 +1,4 @@
-/* Markdown Viewer — renderer / editor frontend.
+/* ESP — renderer / editor frontend.
  * Runs inside WebKit2GTK on Linux and WKWebView on macOS. The native shell owns
  * files, dialogs and the window and talks to this page over the bridge.
  */

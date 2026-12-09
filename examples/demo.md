@@ -1,9 +1,9 @@
 ---
-title: Markdown Viewer demo
+title: ESP demo
 description: A tour of what this little viewer can do
 ---
 
-# Markdown Viewer
+# ESP
 
 A small, native Markdown reader and editor. Everything below is rendered live
 in the split preview — including **diagrams**, **math**, tables, task lists and
@@ -75,7 +75,7 @@ flowchart LR
 ```mermaid
 sequenceDiagram
     participant U as You
-    participant A as Markdown Viewer
+    participant A as ESP
     participant D as Disk
     U->>A: Ctrl+S
     A->>D: Write UTF-8 atomically
@@ -116,7 +116,7 @@ console.log(notes.map((note) => note.title).join(", "));
 Relative paths work, too. Click the image — or any Mermaid diagram — to open
 it in the zoomable, pannable viewer:
 
-![Markdown Viewer mark](sample-image.svg)
+![ESP mark](sample-image.svg)
 
 ## Details
 

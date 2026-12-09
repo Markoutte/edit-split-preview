@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install Markdown Viewer for the current user (no root required).
+# Install ESP for the current user (no root required).
 set -euo pipefail
 
 if [[ "$(uname -s)" != "Linux" ]]; then
@@ -32,7 +32,7 @@ if ! pkg-config --exists gtk+-3.0 webkit2gtk-4.1; then
   exit 1
 fi
 
-echo "Building Markdown Viewer…"
+echo "Building ESP…"
 (cd "$here" && cargo build --release)
 
 mkdir -p "$bindir" "$appsdir" "$icondir" "$datadir"
@@ -49,7 +49,7 @@ cp "$here/assets/icon.svg" "$icondir/io.mdtool.MarkdownViewer.svg"
 cat > "$appsdir/mdview.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=Markdown Viewer
+Name=ESP
 GenericName=Markdown, CSV and Todo Editor
 Comment=Read and edit Markdown, CSV and todo.txt with live previews
 Exec="$bindir/mdview" %F
@@ -71,7 +71,7 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -f -t "$prefix/share/icons/hicolor" >/dev/null 2>&1 || true
 fi
 
-echo "Installed Markdown Viewer"
+echo "Installed ESP"
 echo "  launcher: $bindir/mdview"
 echo "  assets:   $datadir/assets"
 echo "  desktop:  $appsdir/mdview.desktop"

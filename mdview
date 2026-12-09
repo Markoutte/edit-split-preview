@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Launch Markdown Viewer from a source checkout.
+# Launch ESP from a source checkout.
 set -euo pipefail
 
 script="${BASH_SOURCE[0]}"

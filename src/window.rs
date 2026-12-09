@@ -936,7 +936,7 @@ impl Window {
         add_item("Fullscreen", "fullscreen");
         add_item("Keyboard Shortcuts", "shortcuts");
         add_separator();
-        add_item("About Markdown Viewer", "about");
+        add_item("About ESP", "about");
         content.show_all();
 
         win.borrow().menu_button.set_popover(Some(&popover));
@@ -997,7 +997,7 @@ impl Window {
              Mermaid diagrams, LaTeX math, CSV tables and a split preview.",
         ));
         dialog.set_license_type(gtk::License::MitX11);
-        dialog.set_authors(&["Markdown Viewer contributors"]);
+        dialog.set_authors(&["ESP contributors"]);
         match gdk_pixbuf::Pixbuf::from_file_at_scale(assets.join("icon.svg"), 96, 96, true) {
             Ok(logo) => dialog.set_logo(Some(&logo)),
             Err(_) => dialog.set_logo_icon_name(Some("accessories-text-editor")),

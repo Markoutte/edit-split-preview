@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Build and install Markdown Viewer as a macOS application bundle.
+# Build and install ESP as a macOS application bundle.
 #
-# The bundle goes to $PREFIX/Applications/Markdown Viewer.app (default
+# The bundle goes to $PREFIX/Applications/ESP.app (default
 # ~/Applications) and a `mdview` launcher is linked into $PREFIX/bin, so no
 # root access is required. Use PREFIX=/Applications to install system-wide.
 set -euo pipefail
@@ -13,7 +13,7 @@ fi
 
 here="$(cd -- "$(dirname -- "$0")" && pwd -P)"
 prefix="${PREFIX:-$HOME}"
-app="$prefix/Applications/Markdown Viewer.app"
+app="$prefix/Applications/ESP.app"
 bindir="$prefix/bin"
 
 if ! command -v cargo >/dev/null 2>&1; then
@@ -32,7 +32,7 @@ if [[ -z "$version" ]]; then
   version="0.0.0"
 fi
 
-echo "Building Markdown Viewer…"
+echo "Building ESP…"
 (cd "$here" && cargo build --release)
 
 echo "Creating $app"
@@ -57,9 +57,9 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>Markdown Viewer</string>
+    <string>ESP</string>
     <key>CFBundleDisplayName</key>
-    <string>Markdown Viewer</string>
+    <string>ESP</string>
     <key>CFBundleIdentifier</key>
     <string>io.mdtool.MarkdownViewer</string>
     <key>CFBundleVersion</key>
@@ -210,7 +210,7 @@ if [[ -x "$lsregister" ]]; then
   "$lsregister" -f "$app" >/dev/null 2>&1 || true
 fi
 
-echo "Installed Markdown Viewer"
+echo "Installed ESP"
 echo "  app:      $app"
 echo "  launcher: $bindir/mdview"
 echo

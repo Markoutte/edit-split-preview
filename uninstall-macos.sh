@@ -8,7 +8,7 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 prefix="${PREFIX:-$HOME}"
-app="$prefix/Applications/Markdown Viewer.app"
+app="$prefix/Applications/ESP.app"
 bindir="$prefix/bin"
 
 if [[ -z "$app" || "$app" != *.app ]]; then
@@ -19,7 +19,7 @@ fi
 # Only remove the CLI link when it is the symlink this installer created.
 if [[ -L "$bindir/mdview" ]]; then
   target="$(readlink "$bindir/mdview" || true)"
-  if [[ "$target" == *"Markdown Viewer.app/Contents/MacOS/mdview" ]]; then
+  if [[ "$target" == *"ESP.app/Contents/MacOS/mdview" ]]; then
     rm -f "$bindir/mdview"
   fi
 fi
@@ -31,4 +31,4 @@ if [[ -x "$lsregister" && ! -d "$app" ]]; then
   "$lsregister" -u "$app" >/dev/null 2>&1 || true
 fi
 
-echo "Markdown Viewer removed from $prefix"
+echo "ESP removed from $prefix"

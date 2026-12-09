@@ -28,6 +28,8 @@ fn home_dir() -> Option<PathBuf> {
 fn store_path() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
+        // Keep the legacy support-folder name so existing sessions survive
+        // the application rename.
         Some(home_dir()?.join("Library/Application Support/Markdown Viewer/session.json"))
     }
     #[cfg(not(target_os = "macos"))]

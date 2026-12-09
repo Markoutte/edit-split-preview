@@ -1,5 +1,5 @@
 /*
- * macOS shell for Markdown Viewer.
+ * macOS shell for ESP.
  *
  * AppKit owns the window, the flat header, the tab strip, the menu bar and the
  * file panels. All document state (tabs, dirty flags, save pipeline, bridge

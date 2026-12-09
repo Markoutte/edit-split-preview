@@ -170,7 +170,7 @@ pub fn build_export(
         "<head>".to_string(),
         r#"<meta charset="utf-8">"#.to_string(),
         r#"<meta name="viewport" content="width=device-width, initial-scale=1">"#.to_string(),
-        r#"<meta name="generator" content="Markdown Viewer">"#.to_string(),
+        r#"<meta name="generator" content="ESP">"#.to_string(),
         format!("<title>{safe_title}</title>"),
         "<style>".to_string(),
         styles.join("\n"),

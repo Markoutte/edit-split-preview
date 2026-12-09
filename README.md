@@ -1,4 +1,4 @@
-# Markdown Viewer
+# ESP
 
 A small, fast, **native** Markdown, CSV and **todo.txt** reader and editor for
 **Linux and macOS**, written in **Rust**. The window is GTK 3 + WebKit2GTK on
@@ -6,7 +6,7 @@ Linux and AppKit + WKWebView on macOS. Rendering is powered by bundled Mermaid,
 KaTeX, marked and CodeMirror — no Electron, no Node runtime, no network access
 required.
 
-![Markdown Viewer in split view](docs/screenshot.png)
+![ESP in split view](docs/screenshot.png)
 
 ## Features
 
@@ -217,7 +217,7 @@ copies the web assets to `~/.local/share/markdown-viewer/assets`, and adds a
 desktop entry and icon. It does not need root. Use
 `PREFIX=/some/prefix ./install.sh` to install elsewhere.
 
-To make Markdown Viewer the default handler for Markdown and CSV files:
+To make ESP the default handler for Markdown and CSV files:
 
 ```bash
 xdg-mime default mdview.desktop text/markdown
@@ -231,11 +231,11 @@ Remove it with `./uninstall.sh`.
 
 ```bash
 ./install-macos.sh
-open -a "Markdown Viewer"
+open -a "ESP"
 ```
 
 This builds the release binary and creates
-`~/Applications/Markdown Viewer.app` with the web assets, the app icon and a
+`~/Applications/ESP.app` with the web assets, the app icon and a
 generated `Info.plist`; it also links `~/bin/mdview` and registers the bundle
 with Launch Services. It does not need root. Use
 `PREFIX=/Applications ./install-macos.sh` to install system-wide, or
@@ -418,9 +418,10 @@ third-party library and uses the same document, save and undo pipeline.
 - On macOS the commands live in the standard menu bar instead of an in-window
   hamburger menu, the window is title-less and the document name appears in the
   tab strip once more than one document is open (the window title is still set
-  for Mission Control and the Dock), and recent documents are stored in
-  `~/Library/Application Support/Markdown Viewer/recents.json` rather than in
-  the desktop's recent-files list.
+  for Mission Control and the Dock), and recent documents are stored in the
+  legacy `~/Library/Application Support/Markdown Viewer/recents.json` store
+  rather than in the desktop's recent-files list. The legacy folder name is
+  kept so existing recents and the last session survive the rename.
 - macOS applies App Transport Security to the web view. The installed bundle
   declares the exceptions needed for `http` images; when running straight from
   a checkout, remote images should use `https`.

@@ -1,6 +1,6 @@
 # Third-party components
 
-Markdown Viewer owes a lot to these projects. Their distributions are vendored
+ESP owes a lot to these projects. Their distributions are vendored
 under `assets/vendor/` and are unmodified upstream builds. Upstream license
 texts are collected in `assets/vendor/licenses/`.
 
