@@ -1964,14 +1964,19 @@ function makeTodoTagChip(line, token) {
   const kind = todoTokenKind(token);
   const chip = document.createElement('span');
   chip.className = 'todo-chip todo-' + kind + '-chip';
+  const colon = token.indexOf(':');
+  const dateValue = kind === 'key' && colon > 0 ? token.slice(colon + 1) : '';
+  const isDateTag = TODO_ISO_DATE_RE.test(dateValue);
   const label = document.createElement('button');
   label.type = 'button';
   label.className = 'todo-chip-label';
-  label.setAttribute('data-todo-action', 'edit-tag');
+  label.setAttribute('data-todo-action', isDateTag ? 'pick-date' : 'edit-tag');
   label.setAttribute('data-todo-token', token);
-  label.title = 'Click to edit';
+  label.title = isDateTag
+    ? 'Choose ' + token.slice(0, colon) + ' date \u00b7 Shift-click to edit tag'
+    : 'Click to edit';
+  if (isDateTag) label.classList.add('todo-chip-date-value');
   if (kind === 'key') {
-    const colon = token.indexOf(':');
     const key = document.createElement('span');
     key.className = 'todo-key';
     key.textContent = token.slice(0, colon + 1);
@@ -1979,11 +1984,10 @@ function makeTodoTagChip(line, token) {
     value.className = 'todo-value';
     value.textContent = token.slice(colon + 1);
     label.append(key, value);
-    const due = token.match(/^due:(\d{4}-\d{2}-\d{2})$/i);
-    if (due) {
+    if (/^due:/i.test(token)) {
       const today = todoToday();
-      if (due[1] < today) chip.classList.add('todo-overdue');
-      else if (due[1] === today) chip.classList.add('todo-due-today');
+      if (dateValue < today) chip.classList.add('todo-overdue');
+      else if (dateValue === today) chip.classList.add('todo-due-today');
     }
   } else {
     label.textContent = token;
@@ -2669,16 +2673,26 @@ function todoDateToIso(date) {
   return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate());
 }
 
-function applyTodoDate(line, field, value) {
+function applyTodoDate(line, field, value, token) {
   let droppedCreation = false;
   updateTodoLine(line, (task) => {
-    if (field === 'completionDate' && !value && task.creationDate) {
-      // A completed line with a single date is ambiguous in todo.txt, so
-      // removing the completion date also drops the creation date.
-      task.creationDate = null;
-      droppedCreation = true;
+    if (field === 'creationDate' || field === 'completionDate') {
+      if (field === 'completionDate' && !value && task.creationDate) {
+        // A completed line with a single date is ambiguous in todo.txt, so
+        // removing the completion date also drops the creation date.
+        task.creationDate = null;
+        droppedCreation = true;
+      }
+      task[field] = value || null;
+      return;
     }
-    task[field] = value || null;
+    const colon = (token || '').indexOf(':');
+    if (colon <= 0) return;
+    replaceTodoMeta(
+      task,
+      token,
+      value ? token.slice(0, colon + 1) + value : ''
+    );
   });
   if (droppedCreation) {
     showToast(
@@ -2697,17 +2711,21 @@ function closeTodoDatePicker(restoreFocus) {
   todoDatePicker = null;
   if (picker.cleanup) picker.cleanup();
   picker.element.remove();
-  if (picker.anchor && picker.anchor.isConnected) {
-    picker.anchor.classList.remove('is-picking');
-    if (restoreFocus) picker.anchor.focus({ preventScroll: true });
+  if (picker.highlight && picker.highlight.isConnected) {
+    picker.highlight.classList.remove('is-picking');
+  }
+  if (picker.anchor && picker.anchor.isConnected && restoreFocus) {
+    picker.anchor.focus({ preventScroll: true });
   }
 }
 
-function openTodoDatePicker(anchor, line, field, current) {
+function openTodoDatePicker(anchor, line, field, current, token) {
+  const tagToken = token || null;
   if (
     todoDatePicker &&
     todoDatePicker.anchor === anchor &&
-    todoDatePicker.field === field
+    todoDatePicker.field === field &&
+    todoDatePicker.token === tagToken
   ) {
     closeTodoDatePicker(true);
     return;
@@ -2770,7 +2788,8 @@ function openTodoDatePicker(anchor, line, field, current) {
   const clearButton = document.createElement('button');
   clearButton.type = 'button';
   clearButton.className = 'todo-date-clear';
-  clearButton.textContent = 'Clear';
+  clearButton.textContent = tagToken ? 'Remove' : 'Clear';
+  clearButton.title = tagToken ? 'Remove this date tag' : 'Remove date';
   clearButton.setAttribute('data-date-preset', 'clear');
   clearButton.disabled = !selected;
   foot.append(todayButton, clearButton);
@@ -2819,7 +2838,7 @@ function openTodoDatePicker(anchor, line, field, current) {
 
   const choose = (value) => {
     closeTodoDatePicker(false);
-    applyTodoDate(line, field, value);
+    applyTodoDate(line, field, value, tagToken);
   };
 
   const onClick = (event) => {
@@ -2901,7 +2920,8 @@ function openTodoDatePicker(anchor, line, field, current) {
 
   element.addEventListener('click', onClick);
   grid.addEventListener('keydown', onKeyDown);
-  anchor.classList.add('is-picking');
+  const highlight = anchor.closest('.todo-chip') || anchor;
+  highlight.classList.add('is-picking');
   document.body.appendChild(element);
 
   const position = () => {
@@ -2934,7 +2954,7 @@ function openTodoDatePicker(anchor, line, field, current) {
     grid.querySelector('.is-today') ||
     grid.querySelector('.todo-date-day');
   if (initialFocus) initialFocus.focus({ preventScroll: true });
-  todoDatePicker = { element, anchor, field, cleanup };
+  todoDatePicker = { element, anchor, highlight, field, token: tagToken, cleanup };
   setTimeout(() => {
     if (!todoDatePicker || todoDatePicker.element !== element) return;
     document.addEventListener('mousedown', onOutside, true);
@@ -2994,6 +3014,16 @@ function handleTodoPreviewClick(event) {
       line,
       actionElement.getAttribute('data-todo-token') || ''
     );
+  } else if (action === 'pick-date') {
+    const token = actionElement.getAttribute('data-todo-token') || '';
+    const colon = token.indexOf(':');
+    const value = colon > 0 ? token.slice(colon + 1) : '';
+    if (!TODO_ISO_DATE_RE.test(value)) return false;
+    if (event.shiftKey || event.altKey) {
+      beginTodoTagEdit(actionElement, line, token);
+    } else {
+      openTodoDatePicker(actionElement, line, 'meta', value, token);
+    }
   } else if (action === 'remove-tag') {
     const token = actionElement.getAttribute('data-todo-token') || '';
     updateTodoLine(line, (task) => replaceTodoMeta(task, token, ''));

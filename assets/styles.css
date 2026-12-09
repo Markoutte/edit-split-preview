@@ -1701,10 +1701,18 @@ body.mode-preview.document-todo #preview {
 .todo-chip-add:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 .todo-date-chip.is-picking,
-.todo-date-chip.is-picking:hover {
+.todo-chip.is-picking,
+.todo-chip.is-picking:hover {
   border-color: var(--accent);
   color: var(--accent);
   box-shadow: 0 0 0 2px var(--selection);
+}
+
+.todo-chip-date-value { cursor: pointer; }
+.todo-chip-date-value:hover .todo-value {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .todo-tag-editor {

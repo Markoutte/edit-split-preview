@@ -54,8 +54,10 @@ required.
 - Markdown shortcuts for bold, italic and links.
 - Add tasks directly in the todo.txt preview. Click a task's text, priority,
   dates or any `+project` / `@context` / `key:value` chip to change it, or use
-  the **+ tag** button and the delete button on each row. Date labels open a
-  small floating calendar with month navigation, **Today** and **Clear**.
+  the **+ tag** button and the delete button on each row. Date labels and
+  date-valued tags such as `due:2026-12-12` open a small floating calendar with
+  month navigation, **Today** and **Clear/Remove**. Shift-click a date tag to
+  edit its raw text instead.
 - CSV/TSV files are edited as raw text with wrapping off; the table preview
   updates live. Word counts become row/column counts.
 - Live word/line count, cursor position and dirty-state indicator.
@@ -117,7 +119,8 @@ open as a live todo.txt task list. The rules follow the
   completion date, so `x 2026-12-09 2026-12-01 Call Mom` keeps both dates.
 - `+Project`, `@context` and `key:value` metadata can appear anywhere after
   the dates. Every `key:value` pair is shown as a chip; `due:YYYY-MM-DD` is
-  highlighted when it is overdue or due today.
+  highlighted when it is overdue or due today. Clicking any date-valued tag
+  opens the floating calendar and updates that tag.
 - Completing a task stamps today's date and keeps its priority in the
   recommended `pri:A` form. Un-completing it restores `(A)`.
 - New tasks get a creation date by default; the **Today** checkbox next to the
