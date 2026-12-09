@@ -28,8 +28,38 @@ gtk = "0.18"
 javascriptcore-rs = { version = "1.1", features = ["v2_38"] }
 webkit2gtk = { version = "2.0", features = ["v2_40"] }
 
+# Windows shell: Win32 window + WebView2 (Edge Chromium) in Rust.
+# `webview2-com` bundles the WebView2 loader; only the runtime is required.
+[target.'cfg(target_os = "windows")'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
+    "Win32_System_DataExchange",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 # macOS has no Rust crates to link: the AppKit/WKWebView shell lives in
 # src/macos/shell.m and is compiled by build.rs with the system clang.
+
+[target.'cfg(target_os = "windows")'.build-dependencies]
+embed-resource = "3"
 
 [build-dependencies]
 cc = "1"

@@ -1,10 +1,11 @@
 # ESP
 
 A small, fast, **native** Markdown, CSV, **todo.txt** and **Graphviz DOT**
-reader and editor for **Linux and macOS**, written in **Rust**. The window is
-GTK 3 + WebKit2GTK on Linux and AppKit + WKWebView on macOS. Rendering is
-powered by bundled Mermaid, Graphviz/Vis.js, KaTeX, marked and CodeMirror — no
-Electron, no Node runtime, no network access required.
+reader and editor for **Linux, macOS and Windows**, written in **Rust**. The
+window is GTK 3 + WebKit2GTK on Linux, AppKit + WKWebView on macOS, and
+Win32 + WebView2 on Windows. Rendering is powered by bundled Mermaid,
+Graphviz/Vis.js, KaTeX, marked and CodeMirror — no Electron, no Node runtime, no
+network access required.
 
 ![ESP in split view](docs/screenshot.png)
 
@@ -100,7 +101,7 @@ Electron, no Node runtime, no network access required.
 ![Markdown and CSV documents open in tabs](docs/tabs.png)
 
 **Native shell**
-- Flat, title-less header integrated with the document surface on both
+- Flat, title-less header integrated with the document surface on all three
   platforms. On macOS the native traffic lights sit over a custom opaque tab
   strip at the very top; once several documents are open the strip is above a
   compact 32 pt header, and its opaque fill flows into the header's gradient.
@@ -110,15 +111,26 @@ Electron, no Node runtime, no network access required.
   scrolls underneath it. CSV documents keep the header solid and dock their
   sticky table header directly below it. Linux keeps its centered view switch
   and window chips.
-- Native menus, About panel and file choosers on both platforms. The macOS
-  bundle registers Markdown, CSV, TSV and plain-text documents with Finder.
-- Follows the system light/dark theme by default; on macOS, appearance changes
-  while the app is running are applied immediately. Choosing a theme explicitly
-  is remembered and overrides the system; **View → Use System Appearance** on
-  macOS returns to following it.
+- Windows is a title-less Win32 window with native resize borders, rounded
+  corners, Snap and per-monitor DPI. The header, tab strip and window controls
+  are drawn by the shared web UI, so content scrolls under the fading header on
+  Windows too; drag the header or the tab strip to move the window, and
+  double-click it to maximise. Minimise/maximise/close use the native DWM
+  behaviour of a standard window. A `⋯` button opens a native menu for
+  **Reload**, **Export as HTML**, **Keyboard shortcuts** and **About**.
+- Native menus, About panel and file choosers on all platforms. The macOS
+  bundle registers Markdown, CSV, TSV and plain-text documents with Finder; the
+  Windows installer registers them under **Open with** (and can become the
+  default handler with `-SetDefault`).
+- Follows the system light/dark theme by default; on macOS and Windows,
+  appearance changes while the app is running are applied immediately. Choosing
+  a theme explicitly is remembered and overrides the system; **View → Use
+  System Appearance** on macOS returns to following it.
 - Keyboard-first, but everything important has a button or a menu item.
 
 ![Custom tabs above the gradient title bar](docs/macos.png)
+
+![ESP on Windows: title-less window, tabs and fading header](docs/windows.png)
 
 ## Todo.txt
 
@@ -193,6 +205,20 @@ Tested with Rust 1.100, GTK 3.24 and WebKitGTK 2.52 on Ubuntu 26.04.
 
 Built with Xcode 27 and Rust 1.94 on macOS 27.
 
+### Windows
+
+- Windows 10 or Windows 11 (64-bit)
+- **Microsoft Edge WebView2 Runtime** — included with Windows 11 and most
+  Windows 10 installs. If it is missing, the app says so at startup and the
+  installer warns; get it from
+  <https://go.microsoft.com/fwlink/p/?LinkId=2124703>.
+- Rust and the **Visual Studio Build Tools** with the "Desktop development with
+  C++" workload (for `link.exe` and `rc.exe`). No Windows SDK setup beyond the
+  default installation is needed: the WebView2 loader is linked statically by
+  the `webview2-com` crate.
+
+Built with Rust 1.100 and WebView2 Runtime 158 on Windows 11.
+
 There are no npm/pip dependencies. All web libraries and fonts are vendored in
 `assets/vendor/`.
 
@@ -218,10 +244,27 @@ You can also build and run it directly with Cargo:
 cargo run --release -- examples/demo.md
 ```
 
+On Windows, run the same commands from PowerShell:
+
+```powershell
+cargo run --release -- examples\demo.md
+cargo run --release -- examples\people.csv
+.\install.cmd                      # build and install for the current user
+```
+
 On macOS, `MDVIEW_SMOKE=1 ./target/release/mdview examples/demo.md` boots the
 whole UI, prints a JSON summary of the loaded page and exits. It is useful as a
 GUI smoke test on a build machine; `MDVIEW_SMOKE=close` and `MDVIEW_SMOKE=quit`
 exercise the window-close and application-quit paths instead.
+
+On Windows the same smoke test works from PowerShell with a terminal build
+(`cargo run`); a release build is a GUI subsystem executable, so build with
+`cargo build` (debug) when you want the JSON on the console:
+
+```powershell
+$env:MDVIEW_SMOKE = "1"
+cargo run -- examples\demo.md
+```
 
 `examples/demo.md` tours the Markdown rendering features;
 `examples/people.csv` shows the CSV table and its settings panel. Open
@@ -283,12 +326,55 @@ Finder's **Get Info → Open With → Change All…** if you want that.
 
 Remove it with `./uninstall-macos.sh`.
 
+### Windows
+
+```powershell
+.\install.cmd
+```
+
+or, without changing the PowerShell execution policy:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+The installer builds the release binary, installs it and the web assets to
+`%LOCALAPPDATA%\Programs\ESP`, adds an **ESP** Start Menu shortcut, and
+registers ESP under **Open with** for Markdown, CSV, TSV, todo.txt and
+Graphviz files. It does not need administrator rights. Use
+`-Prefix "D:\Apps\ESP"` to install elsewhere, `-NoBuild` to reuse an existing
+release binary, and `-SetDefault` to also become the default handler for those
+file types.
+
+Remove it with `.\uninstall.cmd`. Your documents and the WebView2 profile are
+left untouched.
+
+The installed app keeps its session, recent files and WebView2 profile under
+`%LOCALAPPDATA%\ESP` (falling back to `%APPDATA%\ESP`, `%TEMP%\ESP` or an
+`ESP-data` folder next to the executable if that location is not writable). Set
+`MDVIEW_DATA_DIR` to a folder to make the installation portable (all state,
+including the web view profile, then lives in that folder).
+
+Running the release executable straight out of a sandboxed workspace can give
+the process a low integrity level. Windows then blocks writes outside that
+workspace, including `%LOCALAPPDATA%` and your documents, so ESP falls back to a
+data folder next to the executable. Install it with `install.cmd` to run from a
+normal folder with full access.
+
+If the window opens but documents do not appear, check `mdview-startup.log`
+next to the executable (or `%TEMP%\ESP-startup.log`); it records the chosen data
+folder and any WebView2 error. `MDVIEW_DEBUG=1` also writes verbose shell
+diagnostics to `<data folder>\mdview.log`.
+
 ## Keyboard shortcuts
 
 On macOS use <kbd>⌘</kbd> wherever <kbd>Ctrl</kbd> is listed; the in-app
 shortcut sheet (<kbd>?</kbd>) and the menus show the platform's modifier
-automatically. Fullscreen is <kbd>F11</kbd> on Linux and <kbd>F11</kbd> or
-<kbd>⌃</kbd><kbd>⌘</kbd><kbd>F</kbd> on macOS.
+automatically. Fullscreen is <kbd>F11</kbd> on Linux and Windows, and
+<kbd>F11</kbd> or <kbd>⌃</kbd><kbd>⌘</kbd><kbd>F</kbd> on macOS. On Windows the
+window is title-less: drag the header or the tab strip to move it,
+double-click that area to maximise, and use <kbd>Alt</kbd> <kbd>F4</kbd> to
+close it.
 
 | Action | Shortcut |
 | --- | --- |
@@ -388,21 +474,34 @@ src/
   exporter.rs      self-contained HTML export (shared)
   window.rs        Linux shell: GTK window, tab strip, dialogs, bridge
   theme.rs         Linux: flat header-bar colours for light and dark themes
+  desktop/
+    app.rs         macOS + Windows: tabs, save pipeline, bridge protocol, export
+    mod.rs         the shared document model entry point
   macos/
     shell.m        macOS shell: AppKit window, WKWebView tabs, menu bar, panels
     shell.h        the C interface between shell.m and Rust
     mod.rs         Rust callbacks from shell.m and thread-local app state
-    app.rs         macOS: tabs, save pipeline, bridge protocol, export
     backend.rs     C bindings to shell.m
     recents.rs     recent documents (Application Support store)
+  windows/
+    shell.rs       Windows shell: Win32 window, WebView2 controllers, DWM, drag
+    backend.rs     the shared model's calls into the Windows shell
+    dialogs.rs     IFileOpenDialog / IFileSaveDialog / TaskDialog
+    watch.rs       ReadDirectoryChangesW file watchers
+    recents.rs     recent documents (%APPDATA%\ESP)
+    mod.rs         Rust callbacks from the shell and thread-local app state
 assets/
-  index.html       UI shell
-  styles.css       themes and typography
+  index.html       UI shell (including the Windows header, tabs and window controls)
+  styles.css       themes, typography and the Windows chrome
   app.js           editor, Markdown preview, CSV/todo.txt viewers and settings
   export.css       export-only layout overrides
   icon.svg         Linux application artwork
   icon.icns        macOS bundle icon (Dock/Finder)
   icon-1024.png    macOS icon at 1024×1024
+  icon.ico         Windows icon (exe, taskbar, Alt-Tab)
+  windows/
+    app.rc         icon + manifest resources compiled by build.rs
+    app.manifest   common controls v6, per-monitor DPI, long paths
   vendor/          marked, DOMPurify, Mermaid, Graphviz/Viz.js, Vis.js, KaTeX, CodeMirror, highlight.js
 examples/
   demo.md          Markdown feature tour
@@ -412,15 +511,21 @@ examples/
   graph.dot        Graphviz graph demo
 tools/
   make-macos-icon.py  regenerates the macOS Dock icon (Pillow + numpy)
+  make-windows-icon.py regenerates assets/icon.ico from icon-1024.png
+  screenshot.ps1      captures the app window for UI checks
+  click.ps1           clicks/drags inside the app window for UI checks
+install.ps1 / install.cmd         Windows installer (per user, no admin)
+uninstall.ps1 / uninstall.cmd     Windows uninstaller
 ```
 
-The two shells are independent but share the same web UI and the same
-file/export helpers. Linux lives in `src/window.rs` and `src/theme.rs`; macOS is
-split between `src/macos/app.rs` (documents, dirty state, save pipeline, bridge
-protocol) and `src/macos/shell.m` (AppKit and WKWebView). Both expose the same
-`window.mdtool` JavaScript API and receive the same bridge messages, so
-`assets/app.js` is platform-neutral — it only reads a `platform` hint from
-`init()` to show <kbd>⌘</kbd> instead of <kbd>Ctrl</kbd>.
+The three shells are independent but share the same web UI and the same
+file/export helpers. Linux lives in `src/window.rs` and `src/theme.rs`; macOS
+and Windows share the document model in `src/desktop/app.rs` and differ only in
+their native shell (`src/macos/shell.m` for AppKit, `src/windows/shell.rs` for
+Win32/WebView2). All shells expose the same `window.mdtool` JavaScript API and
+receive the same bridge messages, so `assets/app.js` is platform-neutral — it
+reads a `platform` hint from `init()` to show <kbd>⌘</kbd> instead of
+<kbd>Ctrl</kbd> and to draw the Windows header and tab strip.
 
 On macOS the web view fills the whole window. The custom tab strip is opaque and
 sits at the very top, above the flat header; the header begins with the same
@@ -430,13 +535,23 @@ and `setTopInset` tell the web UI how much chrome to reserve at the top of each
 scroll pane, so the document starts below the controls but scrolls behind the
 fading header.
 
+Windows works the same way, except that the chrome is HTML: the Win32 window is
+title-less (a thin native resize border, no caption) with one WebView2
+controller per tab, and the page draws the tab strip, header and window
+controls. Empty header space is a native drag region, and the resize border is
+handled by `DefWindowProc`, so Snap, maximise and resize behave like any other
+window. Native `IFileOpenDialog`/`IFileSaveDialog` panels, themed task dialogs,
+system light/dark mode, per-monitor DPI and `ReadDirectoryChangesW` file
+watching are provided by `src/windows/`.
+
 Rust owns files, paths, native dialogs and the window. JavaScript owns the
 editor text and rendering. They communicate through WebKit's script message
-handler (`window.webkit.messageHandlers.bridge`) and a small
+handler (`window.webkit.messageHandlers.bridge`) on macOS and Linux, and
+through WebView2's `window.chrome.webview.postMessage` on Windows, plus a small
 `window.mdtool` API for receiving documents and commands. No local HTTP server
-is used; the UI is loaded over `file://`. On macOS the WKWebView is granted
-read access to local files so relative images work; navigation away from the UI
-shell is intercepted by the navigation delegate and handed back to Rust.
+is used; the UI is loaded over `file://`. Both macOS and Windows grant the web
+view access to local files so relative images work; navigation away from the UI
+shell is intercepted and handed back to Rust.
 
 Heavy libraries are loaded lazily: Mermaid, KaTeX and highlight.js are only
 fetched when a document needs them. Mermaid output is cached by source and
@@ -447,10 +562,15 @@ third-party library and uses the same document, save and undo pipeline.
 
 ## Limitations
 
-- Supported platforms are Linux (GTK 3 + WebKit2GTK) and macOS 11+
-  (AppKit + WKWebView). Windows is not supported.
-- Tabs share one window on both platforms; there is no tab detaching or tab
+- Supported platforms are Linux (GTK 3 + WebKit2GTK), macOS 11+
+  (AppKit + WKWebView) and Windows 10/11 (Win32 + WebView2).
+- Tabs share one window on all platforms; there is no tab detaching or tab
   reordering. The macOS tab strip is custom, not native window tabbing.
+- On Windows the window is title-less and the chrome is drawn by the page, so
+  there is no native menu bar or window menu; everything is reachable from the
+  header buttons and keyboard shortcuts. The Snap Layouts flyout does not
+  appear when hovering the custom maximise button (`Win` + arrow keys and
+  double-click still snap and maximise). There is no jump list or MICA.
 - On macOS the commands live in the standard menu bar instead of an in-window
   hamburger menu, the window is title-less and the document name appears in the
   tab strip once more than one document is open (the window title is still set
@@ -463,7 +583,7 @@ third-party library and uses the same document, save and undo pipeline.
   a checkout, remote images should use `https`.
 - No in-app find/replace yet.
 - Export is HTML; there is no PDF/print pipeline.
-- Remote images are loaded by WebKit and remain remote in exports.
+- Remote images are loaded by the web view and remain remote in exports.
 - Very large documents are still re-rendered after edits (debounced), so
   multi-megabyte files may feel heavier than small notes.
 - CSV previews are limited to 2,000 data rows / 200 columns; the raw file is

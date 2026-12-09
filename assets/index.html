@@ -23,6 +23,53 @@
 <body class="empty booting">
 <div id="app" class="mode-split">
 
+  <!-- Windows chrome: title-less header drawn by the page so document content
+       can scroll underneath a translucent header. Hidden on macOS and Linux. -->
+  <header id="chrome" hidden>
+    <div id="chrome-tabbar" class="chrome-row chrome-tabbar" hidden>
+      <div id="chrome-tabs" class="chrome-tabs" role="tablist" aria-label="Open documents"></div>
+    </div>
+    <div id="chrome-titlebar" class="chrome-row chrome-titlebar">
+      <div class="chrome-actions">
+        <button class="chrome-btn" type="button" data-command="23" title="New tab (Ctrl+T)" aria-label="New tab">
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2.6v6.8M2.6 6h6.8"/></svg>
+        </button>
+        <button class="chrome-btn" type="button" data-command="2" title="Open file (Ctrl+O)" aria-label="Open file">
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1.7 9.3V3.2c0-.28.22-.5.5-.5h2.3l1 1.2h4.3c.28 0 .5.22.5.5v4.9c0 .28-.22.5-.5.5H2.2c-.28 0-.5-.22-.5-.5Z"/></svg>
+        </button>
+        <button class="chrome-btn" id="chrome-save" type="button" data-command="3" title="Save (Ctrl+S)" aria-label="Save" disabled>
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.9v5.2M6 7.1 3.9 5M6 7.1 8.1 5M1.7 9.6h8.6"/></svg>
+        </button>
+      </div>
+      <div id="chrome-mode" class="chrome-mode" role="group" aria-label="View mode" hidden>
+        <button type="button" class="chrome-mode-btn" data-mode="edit">Edit</button>
+        <button type="button" class="chrome-mode-btn" data-mode="split">Split</button>
+        <button type="button" class="chrome-mode-btn" data-mode="preview">Preview</button>
+      </div>
+      <div class="chrome-actions chrome-actions-end">
+        <button class="chrome-btn" id="chrome-theme" type="button" data-command="15" title="Toggle light / dark theme (Ctrl+Shift+D)" aria-label="Toggle theme">
+          <svg class="chrome-icon-moon" viewBox="0 0 12 12" aria-hidden="true"><path d="M9.7 7.7A4.2 4.2 0 0 1 4.3 2.3 4.2 4.2 0 1 0 9.7 7.7Z"/></svg>
+          <svg class="chrome-icon-sun" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="2.1"/><path d="M6 1.2v1.1M6 9.7v1.1M1.2 6h1.1M9.7 6h1.1M2.6 2.6l.8.8M8.6 8.6l.8.8M9.4 2.6l-.8.8M3.4 8.6l-.8.8"/></svg>
+        </button>
+        <button class="chrome-btn" id="chrome-menu" type="button" data-menu="true" title="More actions" aria-label="More actions">
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 6h.01M6 6h.01M9 6h.01"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="chrome-window" role="group" aria-label="Window controls">
+      <button class="chrome-win-btn" type="button" data-window="minimize" title="Minimize" aria-label="Minimize">
+        <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5.5h6"/></svg>
+      </button>
+      <button class="chrome-win-btn" id="chrome-maximize" type="button" data-window="toggle-maximize" title="Maximize" aria-label="Maximize">
+        <svg class="chrome-icon-max" viewBox="0 0 10 10" aria-hidden="true"><rect x="2.2" y="2.2" width="5.6" height="5.6" rx="0.6"/></svg>
+        <svg class="chrome-icon-restore" viewBox="0 0 10 10" aria-hidden="true"><rect x="1.9" y="3.3" width="4.6" height="4.6" rx="0.5"/><path d="M3.7 2.1h4.2v4.2"/></svg>
+      </button>
+      <button class="chrome-win-btn chrome-close" type="button" data-window="close" title="Close" aria-label="Close">
+        <svg viewBox="0 0 10 10" aria-hidden="true"><path d="m2.4 2.4 5.2 5.2M7.6 2.4 2.4 7.6"/></svg>
+      </button>
+    </div>
+  </header>
+
   <section id="welcome" aria-label="Welcome">
     <div class="welcome-inner">
       <div class="welcome-mark" aria-hidden="true">

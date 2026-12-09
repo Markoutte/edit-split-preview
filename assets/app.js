@@ -9,9 +9,17 @@
  * ------------------------------------------------------------------ */
 const native = {
   send(type, data) {
+    const message = Object.assign({ type }, data || {});
+    // WebView2 (Windows) exposes postMessage; WKWebView/WebKitGTK use the
+    // script message handler. Both carry the same JSON object.
+    const webview = window.chrome && window.chrome.webview;
+    if (webview && typeof webview.postMessage === 'function') {
+      webview.postMessage(message);
+      return;
+    }
     const handlers = window.webkit && window.webkit.messageHandlers;
     if (handlers && handlers.bridge) {
-      handlers.bridge.postMessage(Object.assign({ type }, data || {}));
+      handlers.bridge.postMessage(message);
     }
   },
 };
@@ -127,6 +135,10 @@ function isMacPlatform() {
   return document.documentElement.dataset.platform === 'mac';
 }
 
+function isWindowsPlatform() {
+  return document.documentElement.dataset.platform === 'windows';
+}
+
 function modLabel() {
   return isMacPlatform() ? '⌘' : 'Ctrl';
 }
@@ -155,6 +167,203 @@ function localizePlatformLabels() {
     if (parent && parent.closest('.CodeMirror, #preview, #viewer-content')) return;
     node.nodeValue = platformLabel(value);
   });
+}
+
+/* ------------------------------------------------------------------ *
+ * Windows chrome (header, tab strip, window controls)
+ * ------------------------------------------------------------------ */
+// On Windows the native window has no title bar. The page draws the chrome and
+// the shared document model pushes its state here, so content can scroll under
+// the translucent header.
+const chromeState = {
+  tabs: [],
+  active: 0,
+  mode: 'split',
+  kind: 'markdown',
+  hasDoc: false,
+  hasPath: false,
+  maximized: false,
+};
+let chromeBound = false;
+
+function chromeElement(id) {
+  return document.getElementById(id);
+}
+
+function modeCommand(mode) {
+  if (mode === 'edit') return 12;
+  if (mode === 'preview') return 14;
+  return 13;
+}
+
+// Rebuild the tab strip only when its content changed; rebuilding on every
+// state push would drop focus and scroll position.
+function renderChromeTabs() {
+  const host = chromeElement('chrome-tabs');
+  const bar = chromeElement('chrome-tabbar');
+  if (!host || !bar) return;
+
+  const visible = chromeState.tabs.length > 1;
+  bar.hidden = !visible;
+  if (!visible) {
+    host.textContent = '';
+    host.dataset.signature = '';
+    return;
+  }
+
+  const signature =
+    chromeState.tabs
+      .map((tab) => `${tab.id}:${tab.title}:${tab.dirty ? 1 : 0}`)
+      .join('|') +
+    '#' +
+    chromeState.active;
+  if (host.dataset.signature === signature) return;
+  host.dataset.signature = signature;
+  host.textContent = '';
+
+  for (const tab of chromeState.tabs) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'chrome-tab';
+    button.dataset.tab = String(tab.id);
+    button.setAttribute('role', 'tab');
+    button.setAttribute('aria-selected', String(tab.id === chromeState.active));
+    button.title = tab.tooltip || tab.title;
+
+    const title = document.createElement('span');
+    title.className = 'chrome-tab-title';
+    title.textContent = (tab.dirty ? '• ' : '') + tab.title;
+    button.appendChild(title);
+
+    const close = document.createElement('span');
+    close.className = 'chrome-tab-close';
+    close.setAttribute('role', 'button');
+    close.setAttribute('aria-label', `Close ${tab.title}`);
+    close.innerHTML =
+      '<svg viewBox="0 0 8 8" aria-hidden="true"><path d="m1.6 1.6 4.8 4.8M6.4 1.6 1.6 6.4"/></svg>';
+    button.appendChild(close);
+    host.appendChild(button);
+  }
+
+  const active = host.querySelector('.chrome-tab[aria-selected="true"]');
+  if (active && active.scrollIntoView) {
+    active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+}
+
+function renderChrome() {
+  const chrome = chromeElement('chrome');
+  if (!chrome) return;
+  if (!isWindowsPlatform()) {
+    chrome.hidden = true;
+    return;
+  }
+  chrome.hidden = false;
+  chrome.classList.toggle('chrome-maximized', chromeState.maximized);
+  chrome.classList.toggle('chrome-solid', chromeState.kind === 'csv');
+
+  const mode = chromeElement('chrome-mode');
+  if (mode) mode.hidden = !chromeState.hasDoc;
+  document.querySelectorAll('.chrome-mode-btn').forEach((button) => {
+    button.setAttribute('aria-pressed', String(button.dataset.mode === chromeState.mode));
+    button.disabled = !chromeState.hasDoc;
+  });
+
+  const save = chromeElement('chrome-save');
+  if (save) save.disabled = !chromeState.hasDoc;
+
+  renderChromeTabs();
+}
+
+function applyChromeState(data) {
+  chromeState.tabs = Array.isArray(data.tabs) ? data.tabs : [];
+  chromeState.active = Number(data.active) || 0;
+  chromeState.mode = ['edit', 'split', 'preview'].includes(data.mode) ? data.mode : 'split';
+  chromeState.kind = data.kind || 'markdown';
+  chromeState.hasDoc = data.hasDoc === true;
+  chromeState.hasPath = data.hasPath === true;
+  chromeState.maximized = data.maximized === true;
+  if (Number.isFinite(Number(data.inset))) applyTopInset(Number(data.inset));
+  renderChrome();
+}
+
+function setupChrome() {
+  const chrome = chromeElement('chrome');
+  if (!chrome || !isWindowsPlatform() || chromeBound) return;
+  chromeBound = true;
+
+  chrome.addEventListener('click', (event) => {
+    const close = event.target.closest('.chrome-tab-close');
+    const tab = event.target.closest('.chrome-tab');
+    if (close && tab) {
+      event.stopPropagation();
+      native.send('close-tab', { tab: Number(tab.dataset.tab) });
+      return;
+    }
+    if (tab) {
+      native.send('select-tab', { tab: Number(tab.dataset.tab) });
+      return;
+    }
+    const modeButton = event.target.closest('.chrome-mode-btn');
+    if (modeButton) {
+      native.send('command', { command: modeCommand(modeButton.dataset.mode) });
+      return;
+    }
+    if (event.target.closest('[data-menu]')) {
+      native.send('window', { action: 'menu' });
+      return;
+    }
+    const commandButton = event.target.closest('[data-command]');
+    if (commandButton) {
+      native.send('command', { command: Number(commandButton.dataset.command) });
+      return;
+    }
+    const windowButton = event.target.closest('[data-window]');
+    if (windowButton) {
+      native.send('window', { action: windowButton.dataset.window });
+    }
+  });
+
+  chrome.addEventListener('auxclick', (event) => {
+    if (event.button !== 1) return;
+    const tab = event.target.closest('.chrome-tab');
+    if (!tab) return;
+    event.preventDefault();
+    native.send('close-tab', { tab: Number(tab.dataset.tab) });
+  });
+
+  // Dragging the window is a native move loop started by the shell. Empty
+  // header space and the tab strip are draggable; controls and tabs are not.
+  const interactive = 'button, [role="button"], .chrome-tab, .chrome-mode, input';
+  chrome.addEventListener('mousedown', (event) => {
+    if (event.button !== 0) return;
+    if (event.target.closest(interactive)) return;
+    if (!event.target.closest('.chrome-row')) return;
+    event.preventDefault();
+    native.send('window', { action: 'drag' });
+  });
+
+  chrome.addEventListener('dblclick', (event) => {
+    if (event.target.closest(interactive)) return;
+    if (!event.target.closest('.chrome-row')) return;
+    event.preventDefault();
+    native.send('window', { action: 'toggle-maximize' });
+  });
+
+  const tabs = chromeElement('chrome-tabs');
+  if (tabs) {
+    tabs.addEventListener(
+      'wheel',
+      (event) => {
+        if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+        tabs.scrollLeft += event.deltaY;
+        event.preventDefault();
+      },
+      { passive: false }
+    );
+  }
+
+  renderChrome();
 }
 
 /* ------------------------------------------------------------------ *
@@ -6460,8 +6669,9 @@ window.mdtool = {
       bootRevealTimer = null;
     }
     document.documentElement.dataset.platform =
-      data.platform === 'macos' ? 'mac' : 'linux';
+      data.platform === 'macos' ? 'mac' : data.platform === 'windows' ? 'windows' : 'linux';
     localizePlatformLabels();
+    setupChrome();
     applyTopInset(data.topInset);
     state.systemTheme = data.systemTheme === 'dark' ? 'dark' : 'light';
     state.cwdHref = data.cwdHref || '';
@@ -6492,7 +6702,17 @@ window.mdtool = {
     renderRecents(data.recents || []);
     sendUiState();
     sendZoomState();
+    renderChrome();
     if (data.welcome !== false) showWelcomeScreen();
+  },
+
+  setUiState(payload) {
+    applyChromeState(payload || {});
+  },
+
+  setMaximized(value) {
+    chromeState.maximized = value === true;
+    renderChrome();
   },
 
   loadDocument(doc) {
@@ -6870,6 +7090,19 @@ function setupKeyboard() {
     const mod = event.ctrlKey || event.metaKey;
     const key = event.key;
 
+    if (isWindowsPlatform()) {
+      if (event.altKey && key === 'F4') {
+        event.preventDefault();
+        native.send('window', { action: 'close' });
+        return;
+      }
+      if (key === 'F11' && !mod && !event.altKey) {
+        event.preventDefault();
+        native.send('command', { command: 7 });
+        return;
+      }
+    }
+
     if (mod && !event.altKey) {
       const lower = key.toLowerCase();
       if (lower === 's') {
@@ -7012,6 +7245,7 @@ function boot() {
   setupDivider();
   setupOverlays();
   setupKeyboard();
+  setupChrome();
   setupCsvSettings();
   setupCsvChart();
   setupCsvFilters();

@@ -1,16 +1,22 @@
 //! ESP — a fast native Markdown, CSV, todo.txt and Graphviz DOT reader and editor.
 //!
-//! Two native shells share the same offline web renderer and file handling:
+//! Three native shells share the same offline web renderer and file handling:
 //!
-//! - Linux: GTK 3 + WebKit2GTK (`src/main.rs` below, `src/window.rs`)
+//! - Linux: GTK 3 + WebKit2GTK (`src/window.rs`)
 //! - macOS: AppKit + WKWebView (`src/macos/`, written in Objective-C)
+//! - Windows: Win32 + WebView2 (`src/windows/`, written in Rust)
 //!
-//! Rendering uses the vendored marked, DOMPurify, KaTeX and Mermaid bundles
-//! (fully offline).
+//! macOS and Windows share the document model in `src/desktop/`. Rendering uses
+//! the vendored marked, DOMPurify, KaTeX and Mermaid bundles (fully offline).
+
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod exporter;
 mod files;
 mod session;
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod desktop;
 
 #[cfg(target_os = "linux")]
 mod theme;
@@ -19,6 +25,9 @@ mod window;
 
 #[cfg(target_os = "macos")]
 mod macos;
+
+#[cfg(target_os = "windows")]
+mod windows;
 
 use std::path::PathBuf;
 
@@ -165,4 +174,17 @@ fn main() {
         .filter(|arg| !arg.starts_with('-') && !arg.is_empty())
         .collect();
     macos::main(paths);
+}
+
+#[cfg(target_os = "windows")]
+fn main() {
+    let mut args: Vec<String> = std::env::args().collect();
+    if handle_cli(&args) {
+        return;
+    }
+    let paths: Vec<String> = args
+        .drain(1..)
+        .filter(|arg| !arg.starts_with('-') && !arg.is_empty())
+        .collect();
+    windows::main(paths);
 }

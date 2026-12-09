@@ -2,17 +2,19 @@
 //!
 //! `shell.m` owns the native window and web views and calls back into these
 //! functions; the document model, save pipeline and WebKit bridge protocol are
-//! the same as the Linux shell's in `src/window.rs`.
+//! shared with the Windows shell in `src/desktop/`.
 
-mod app;
-mod backend;
-mod recents;
+pub(crate) mod backend;
+pub(crate) mod recents;
 
 use std::cell::RefCell;
 use std::ffi::CStr;
 use std::os::raw::c_char;
 
-use app::App;
+use crate::desktop::App;
+
+/// Platform name reported to the web UI (`init({platform})`).
+pub(crate) const PLATFORM: &str = "macos";
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };

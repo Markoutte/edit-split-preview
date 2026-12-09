@@ -93,11 +93,112 @@ fn home_dir() -> PathBuf {
     {
         glib::home_dir()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .or_else(|| {
+                let drive = std::env::var_os("HOMEDRIVE")?;
+                let path = std::env::var_os("HOMEPATH")?;
+                Some(PathBuf::from(drive).join(path))
+            })
+            .unwrap_or_default()
+    }
+    #[cfg(all(not(target_os = "linux"), not(windows)))]
     {
         std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_default()
+    }
+}
+
+/// Writable per-user data directory used for the session, the recent list and
+/// the WebView2 profile on Windows. `MDVIEW_DATA_DIR` overrides it, which makes
+/// a portable install possible (point it at the folder next to the executable).
+pub fn data_dir_override() -> Option<PathBuf> {
+    std::env::var_os("MDVIEW_DATA_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Pick the first writable data directory.
+///
+/// `%LOCALAPPDATA%` is the normal choice, but it can be unavailable (restricted
+/// profiles, controlled folder access, or a low-integrity process started from
+/// a sandboxed workspace). Falling back to roaming AppData, then the temp
+/// folder, then a folder beside the executable keeps the app usable instead of
+/// failing later with an opaque WebView2 error.
+#[cfg(windows)]
+pub fn app_data_dir() -> Option<PathBuf> {
+    static RESOLVED: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    RESOLVED.get_or_init(resolve_app_data_dir).clone()
+}
+
+#[cfg(windows)]
+fn resolve_app_data_dir() -> Option<PathBuf> {
+    let preferred = std::env::var_os("LOCALAPPDATA")
+        .filter(|value| !value.is_empty())
+        .map(|value| PathBuf::from(value).join("ESP"));
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = data_dir_override() {
+        candidates.push(dir);
+    }
+    if let Some(dir) = &preferred {
+        candidates.push(dir.clone());
+    }
+    if let Some(value) = std::env::var_os("APPDATA").filter(|value| !value.is_empty()) {
+        candidates.push(PathBuf::from(value).join("ESP"));
+    }
+    candidates.push(std::env::temp_dir().join("ESP"));
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("ESP-data"));
+        }
+    }
+
+    for dir in candidates {
+        if directory_is_writable(&dir) {
+            if preferred.as_deref() != Some(dir.as_path()) {
+                crate::windows::shell::startup_log(&format!(
+                    "using data folder {} (default location unavailable)",
+                    dir.display()
+                ));
+            }
+            return Some(dir);
+        }
+    }
+    crate::windows::shell::startup_log("no writable data folder found");
+    None
+}
+
+#[cfg(windows)]
+fn directory_is_writable(dir: &Path) -> bool {
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(format!(".mdview-write-{}", std::process::id()));
+    let ok = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&probe)
+        .is_ok();
+    let _ = std::fs::remove_file(&probe);
+    ok
+}
+
+/// Windows returns `\\?\` verbatim paths from `canonicalize` and sometimes from
+/// `absolute`. Strip the prefix so file URIs, titles and the session store show
+/// ordinary paths.
+#[cfg(windows)]
+fn strip_verbatim(value: &str) -> String {
+    if let Some(rest) = value.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = value.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        value.to_string()
     }
 }
 
@@ -109,7 +210,15 @@ pub fn normalize_path(value: &str) -> PathBuf {
     } else {
         PathBuf::from(value)
     };
-    std::path::absolute(&expanded).unwrap_or(expanded)
+    let absolute = std::path::absolute(&expanded).unwrap_or(expanded);
+    #[cfg(windows)]
+    {
+        return PathBuf::from(strip_verbatim(&absolute.to_string_lossy()));
+    }
+    #[cfg(not(windows))]
+    {
+        absolute
+    }
 }
 
 fn decode_bytes(data: &[u8]) -> (String, bool) {
@@ -177,7 +286,11 @@ pub fn file_uri(path: &Path) -> String {
     {
         gio::File::for_path(path).uri().to_string()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        windows_file_uri(path)
+    }
+    #[cfg(all(not(target_os = "linux"), not(windows)))]
     {
         // RFC 8089 file URI. Encoding every byte outside the unreserved set is
         // always valid, even when the result is more conservative than gio's.
@@ -193,6 +306,38 @@ pub fn file_uri(path: &Path) -> String {
         }
         uri
     }
+}
+
+/// RFC 8089 URI for a Windows path: `C:\notes\a b.md` becomes
+/// `file:///C:/notes/a%20b.md`, and a UNC share keeps its server name.
+#[cfg(windows)]
+fn windows_file_uri(path: &Path) -> String {
+    fn encode(out: &mut String, value: &str, keep_colon: bool) {
+        for byte in value.bytes() {
+            let unreserved = matches!(
+                byte,
+                b'/' | b'-' | b'.' | b'_' | b'~' | b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9'
+            );
+            if unreserved || (keep_colon && byte == b':') {
+                out.push(byte as char);
+            } else {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        }
+    }
+
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = strip_verbatim(&absolute.to_string_lossy()).replace('\\', "/");
+    let mut uri = String::new();
+    if let Some(share) = text.strip_prefix("//") {
+        // \\server\share\file -> file://server/share/file
+        uri.push_str("file://");
+        encode(&mut uri, share, false);
+    } else {
+        uri.push_str("file:///");
+        encode(&mut uri, text.trim_start_matches('/'), true);
+    }
+    uri
 }
 
 /// Return a trailing-slash file URI for the directory containing `path`.
@@ -246,7 +391,25 @@ pub fn uri_to_path(value: &str) -> Option<PathBuf> {
         {
             return gio::File::for_uri(value).path();
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            let rest = value.strip_prefix("file://").unwrap_or("");
+            let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+            let decoded = percent_decode(rest);
+            let path = if let Some(share) = decoded.strip_prefix("//") {
+                format!(r"\\{}", share.replace('/', r"\"))
+            } else if decoded.len() >= 3
+                && decoded.starts_with('/')
+                && decoded.as_bytes()[2] == b':'
+            {
+                // file:///C:/notes/a.md -> C:\notes\a.md
+                decoded[1..].replace('/', r"\")
+            } else {
+                decoded.replace('/', r"\")
+            };
+            return Some(PathBuf::from(path));
+        }
+        #[cfg(all(not(target_os = "linux"), not(windows)))]
         {
             let rest = value.strip_prefix("file://").unwrap_or("");
             let rest = rest.strip_prefix("localhost").unwrap_or(rest);
@@ -268,20 +431,28 @@ mod tests {
 
     #[test]
     fn file_uris_round_trip() {
-        for path in [
-            Path::new("/tmp/plain.md"),
-            Path::new("/tmp/with space/notes & ideas.md"),
-            Path::new("/tmp/with space/файл (draft).csv"),
+        let directory = tempfile::tempdir().unwrap();
+        for name in [
+            "plain.md",
+            "with space/notes & ideas.md",
+            "with space/файл (draft).csv",
         ] {
-            let uri = file_uri(path);
+            let path = directory.path().join(name);
+            let uri = file_uri(&path);
             assert!(uri.starts_with("file:///"), "unexpected URI: {uri}");
-            assert_eq!(uri_to_path(&uri).as_deref(), Some(path), "URI: {uri}");
+            assert_eq!(
+                uri_to_path(&uri),
+                std::path::absolute(&path).ok(),
+                "URI: {uri}"
+            );
         }
     }
 
     #[test]
     fn dir_and_cwd_uris_end_with_slash() {
-        let uri = dir_uri(Path::new("/tmp/folder/notes.md"));
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("folder/notes.md");
+        let uri = dir_uri(&path);
         assert!(uri.ends_with("/folder/"), "unexpected URI: {uri}");
         assert!(cwd_uri().ends_with('/'));
     }

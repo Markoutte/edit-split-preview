@@ -1,2 +1,2 @@
-(B) Windows support
 (C) Round corners in Ubuntu
+(D) Windows: jump list and Snap Layouts flyout for the custom maximise button

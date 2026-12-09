@@ -1,4 +1,16 @@
 # Build artefacts
 /target/
 
+# Local test data, logs and scratch screenshots
+/.devdata*/
+/.install-test/
+/ESP-data/
+/mdview-startup.log
+/run-*.txt
+/smoke-*.txt
+/*-out.txt
+/*-err.txt
+/docs/_*.png
+*.log
+
 .DS_Store

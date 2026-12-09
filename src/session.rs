@@ -5,6 +5,7 @@
 //! are not restored. Missing or unsupported files are skipped.
 
 use std::collections::HashSet;
+#[cfg(not(target_os = "windows"))]
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,6 +22,7 @@ pub struct Session {
     pub active: usize,
 }
 
+#[cfg(not(target_os = "windows"))]
 fn home_dir() -> Option<PathBuf> {
     env::var_os("HOME").map(PathBuf::from)
 }
@@ -32,7 +34,11 @@ fn store_path() -> Option<PathBuf> {
         // the application rename.
         Some(home_dir()?.join("Library/Application Support/Markdown Viewer/session.json"))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        Some(files::app_data_dir()?.join("session.json"))
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         if let Some(dir) = env::var_os("XDG_STATE_HOME").filter(|value| !value.is_empty()) {
             return Some(PathBuf::from(dir).join("markdown-viewer/session.json"));

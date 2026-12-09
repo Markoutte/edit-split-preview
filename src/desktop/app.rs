@@ -1,8 +1,9 @@
-//! Document model, save pipeline and bridge protocol for the macOS shell.
+//! Document model, save pipeline and bridge protocol for the desktop shells.
 //!
-//! This mirrors `src/window.rs` (the GTK shell) but talks to AppKit through the
-//! small C interface in `backend.rs`. The browser side — the HTML shell, the
-//! editor and the preview — is exactly the same on both platforms.
+//! macOS (AppKit/WKWebView) and Windows (Win32/WebView2) share this module; each
+//! platform provides a `backend` module with the same functions and a `PLATFORM`
+//! name. Linux keeps its own GTK implementation in `src/window.rs`. The browser
+//! side — the HTML shell, the editor and the preview — is the same everywhere.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -11,16 +12,18 @@ use serde_json::{json, Value};
 
 use crate::exporter::build_export;
 use crate::files;
-use crate::macos::backend;
-use crate::macos::recents;
+#[cfg(target_os = "macos")]
+use crate::macos::{backend, recents, PLATFORM};
 use crate::session;
+#[cfg(target_os = "windows")]
+use crate::windows::{backend, recents, PLATFORM};
 use crate::{APP_NAME, VERSION};
 
-/// There is a single window on macOS; every document is a tab inside it.
+/// There is a single window; every document is a tab inside it.
 const WIN: u64 = 1;
 
-/// Native chrome heights, mirrored in shell.m and used to inset the web UI so
-/// its content starts below the overlaying title bar.
+/// Chrome heights, mirrored by the native shell and the web UI, used to inset
+/// the content so it starts below the overlaying title bar.
 const HEADER_HEIGHT: f64 = 32.0;
 const TAB_BAR_HEIGHT: f64 = 32.0;
 
@@ -232,10 +235,16 @@ impl App {
             Box::new(|_, value| match value {
                 Some(value) => {
                     println!("mdview smoke: {value}");
+                    #[cfg(target_os = "windows")]
+                    crate::windows::finish_smoke(0);
+                    #[cfg(not(target_os = "windows"))]
                     std::process::exit(0);
                 }
                 None => {
                     eprintln!("mdview smoke: could not evaluate the page");
+                    #[cfg(target_os = "windows")]
+                    crate::windows::finish_smoke(1);
+                    #[cfg(not(target_os = "windows"))]
                     std::process::exit(1);
                 }
             }),
@@ -345,6 +354,7 @@ impl App {
         for id in ids {
             self.js_call(id, "setTopInset", Some(json!({ "inset": inset })));
         }
+        self.sync_shell_ui();
     }
 
     fn update_tab_label(&mut self, id: u64) {
@@ -364,6 +374,7 @@ impl App {
         };
         let dirty = tab.dirty;
         backend::tab_update(self.win, id, &name, dirty, &tooltip);
+        self.sync_shell_ui();
     }
 
     fn update_title(&mut self) {
@@ -389,6 +400,7 @@ impl App {
             .unwrap_or(true);
         backend::window_set_header_transparent(self.win, transparent_header);
         self.update_title();
+        self.sync_shell_ui();
     }
 
     fn busy(&self) -> bool {
@@ -396,6 +408,59 @@ impl App {
             || self.closing
             || !self.path_callbacks.is_empty()
             || !self.confirm_callbacks.is_empty()
+    }
+
+    /// Push window-chrome state (tabs, active document, view mode, theme) to the
+    /// page. On Windows the tab strip, header and window controls are drawn by
+    /// the shared web UI so the document can scroll under the translucent
+    /// header; macOS keeps its native AppKit chrome.
+    fn sync_shell_ui(&mut self) {
+        #[cfg(target_os = "windows")]
+        {
+            let tabs: Vec<Value> = self
+                .tabs
+                .iter()
+                .map(|tab| {
+                    json!({
+                        "id": tab.id,
+                        "title": Self::tab_name(tab),
+                        "dirty": tab.dirty,
+                        "active": tab.id == self.active,
+                        "hasDoc": tab.has_doc,
+                        "tooltip": tab
+                            .path
+                            .as_ref()
+                            .map(|path| path.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                    })
+                })
+                .collect();
+            let (has_doc, has_path, dirty, kind) = match self.active_tab() {
+                Some(tab) => (
+                    tab.has_doc,
+                    tab.path.is_some(),
+                    tab.dirty,
+                    files::document_kind(tab.path.as_deref()),
+                ),
+                None => (false, false, false, "markdown"),
+            };
+            let payload = json!({
+                "tabs": tabs,
+                "active": self.active,
+                "mode": self.mode,
+                "theme": self.theme,
+                "hasDoc": has_doc,
+                "hasPath": has_path,
+                "dirty": dirty,
+                "kind": kind,
+                "inset": self.top_inset(),
+                "maximized": backend::window_is_maximized(self.win),
+            });
+            let ids: Vec<u64> = self.tabs.iter().map(|tab| tab.id).collect();
+            for id in ids {
+                self.js_call(id, "setUiState", Some(payload.clone()));
+            }
+        }
     }
 
     fn close_tab_by_id(&mut self, id: u64) {
@@ -790,6 +855,7 @@ impl App {
         if self.active == id {
             backend::tab_focus(self.win, id);
         }
+        self.sync_shell_ui();
     }
 
     pub fn on_tab_failed(&mut self, win: u64, id: u64, message: &str) {
@@ -1178,8 +1244,9 @@ impl App {
         self.request_close();
     }
 
-    /// Close after the current AppKit callback returns. Calling `close` from
-    /// inside `windowShouldClose:` would re-enter AppKit's close machinery.
+    /// Close after the current shell callback returns. Closing the window from
+    /// inside a native `should-close` callback would re-enter the shell's close
+    /// handling (AppKit) or destroy the window mid-message (Win32).
     fn close_window_soon(&mut self) {
         let request = self.new_request();
         self.timers.insert(
@@ -1480,6 +1547,7 @@ impl App {
                 self.js_call(id, "setViewMode", Some(json!({"mode": mode})));
             }
         }
+        self.sync_shell_ui();
     }
 
     fn apply_theme(&mut self, theme: &str, source: Option<u64>) {
@@ -1493,6 +1561,7 @@ impl App {
                 self.js_call(id, "setTheme", Some(json!({"theme": theme})));
             }
         }
+        self.sync_shell_ui();
     }
 
     fn apply_zoom(&mut self, level: f64, source: Option<u64>) {
@@ -1628,6 +1697,21 @@ impl App {
                     self.request_close();
                 }
             }
+            "select-tab" => {
+                if let Some(tab) = payload.get("tab").and_then(Value::as_u64) {
+                    self.select_tab(tab);
+                }
+            }
+            "close-tab" => {
+                if let Some(tab) = payload.get("tab").and_then(Value::as_u64) {
+                    self.close_tab_by_id(tab);
+                }
+            }
+            "command" => {
+                let command = payload.get("command").and_then(Value::as_i64).unwrap_or(0);
+                let tab = payload.get("tab").and_then(Value::as_u64).unwrap_or(0);
+                self.on_command(self.win, tab, command as i32);
+            }
             "quit-request" => {
                 if self.request_quit() == 1 {
                     backend::app_terminate();
@@ -1760,7 +1844,7 @@ impl App {
             "cwdHref": files::cwd_uri(),
             "recents": recents::entries(),
             "version": VERSION,
-            "platform": "macos",
+            "platform": PLATFORM,
             "topInset": self.top_inset(),
             "welcome": welcome,
         });
@@ -1813,12 +1897,22 @@ impl App {
     }
 }
 
-/// A sensible folder for a save panel: the working directory, except when the
-/// app was started by Finder (where the working directory is "/").
+/// A sensible folder for a save panel. On Windows a process started from
+/// Explorer inherits `System32` as its working directory, so the user profile
+/// is a better starting point.
 fn default_directory() -> Option<PathBuf> {
-    match std::env::current_dir() {
-        Ok(directory) if directory != Path::new("/") => Some(directory),
-        _ => std::env::var_os("HOME").map(PathBuf::from),
+    #[cfg(target_os = "windows")]
+    {
+        let home = std::env::var_os("USERPROFILE").map(PathBuf::from)?;
+        let documents = home.join("Documents");
+        Some(if documents.is_dir() { documents } else { home })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        match std::env::current_dir() {
+            Ok(directory) if directory != Path::new("/") => Some(directory),
+            _ => std::env::var_os("HOME").map(PathBuf::from),
+        }
     }
 }
 

@@ -1,0 +1,9 @@
+//! Windows resources: the application icon (Explorer, taskbar, Alt-Tab) and a
+//! manifest that opts into common controls v6, per-monitor DPI awareness and
+//! long paths. Paths are relative to the project root, which is the working
+//! directory while `build.rs` runs.
+
+#define RT_MANIFEST 24
+
+1 ICON "assets/icon.ico"
+1 RT_MANIFEST "assets/windows/app.manifest"
