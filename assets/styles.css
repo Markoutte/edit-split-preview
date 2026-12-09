@@ -1889,15 +1889,28 @@ html[data-theme="dark"] .todo-date-pop {
 }
 
 /* ---------- Graphviz DOT preview ---------- */
+body.document-dot #preview-pane {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
 body.document-dot #preview {
-  max-width: 1280px;
-  padding: 32px 32px 100px;
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: none;
+  min-height: 0;
+  margin: 0;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
 }
 body.mode-preview.document-dot #preview {
-  max-width: 1400px;
-  padding-top: 48px;
+  max-width: none;
+  padding: 10px 12px 12px;
 }
 .dot-view {
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2067,9 +2080,10 @@ body.mode-preview.document-dot #preview {
 }
 .dot-canvas {
   position: relative;
+  flex: 1 1 auto;
   width: 100%;
-  height: clamp(360px, 64vh, 760px);
-  min-height: 360px;
+  height: auto;
+  min-height: 0;
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -2146,8 +2160,7 @@ body.mode-preview.document-dot #preview {
 }
 
 @media (max-width: 620px) {
-  body.document-dot #preview { padding: 24px 16px 90px; }
-  .dot-canvas { height: 52vh; min-height: 300px; }
+  body.document-dot #preview { padding: 8px; }
   .dot-panel { right: 10px; bottom: 40px; }
 }
 
