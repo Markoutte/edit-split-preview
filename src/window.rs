@@ -925,7 +925,7 @@ impl Window {
         dialog.set_program_name(APP_NAME);
         dialog.set_version(Some(VERSION));
         dialog.set_comments(Some(
-            "A fast, native Markdown and CSV reader and editor with live \
+            "A fast, native Markdown, CSV and todo.txt reader and editor with live \
              Mermaid diagrams, LaTeX math, CSV tables and a split preview.",
         ));
         dialog.set_license_type(gtk::License::MitX11);
@@ -1482,7 +1482,7 @@ impl Window {
             (state.window.clone(), tab.path.clone())
         };
         let chooser = gtk::FileChooserNative::new(
-            Some("Save Markdown File"),
+            Some("Save File"),
             Some(&window),
             gtk::FileChooserAction::Save,
             Some("Save"),
@@ -2562,7 +2562,7 @@ fn window_chip(icon: &str, tooltip: &str, extra_class: Option<&str>) -> gtk::But
 
 fn install_filters(chooser: &impl IsA<gtk::FileChooser>) {
     let supported = gtk::FileFilter::new();
-    supported.set_name(Some("Markdown and CSV files"));
+    supported.set_name(Some("Markdown, CSV and Todo files"));
     for pattern in [
         "*.md",
         "*.markdown",
@@ -2573,6 +2573,10 @@ fn install_filters(chooser: &impl IsA<gtk::FileChooser>) {
         "*.csv",
         "*.tsv",
         "*.tab",
+        "*.todo",
+        "*.todotxt",
+        "todo.txt",
+        "*.todo.txt",
     ] {
         supported.add_pattern(pattern);
     }
@@ -2591,6 +2595,13 @@ fn install_filters(chooser: &impl IsA<gtk::FileChooser>) {
         csv_filter.add_pattern(pattern);
     }
     chooser.add_filter(csv_filter);
+
+    let todo_filter = gtk::FileFilter::new();
+    todo_filter.set_name(Some("Todo.txt files"));
+    for pattern in ["*.todo", "*.todotxt", "todo.txt", "*.todo.txt", "done.txt"] {
+        todo_filter.add_pattern(pattern);
+    }
+    chooser.add_filter(todo_filter);
 
     let everything = gtk::FileFilter::new();
     everything.set_name(Some("All files"));

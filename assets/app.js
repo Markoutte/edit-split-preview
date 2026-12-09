@@ -29,6 +29,7 @@ const STORE = {
   split: 'mdview.split',
   zoom: 'mdview.zoom',
   csv: 'mdview.csv',
+  todo: 'mdview.todo',
 };
 
 const CSV_DEFAULTS = Object.freeze({
@@ -43,6 +44,12 @@ const CSV_DEFAULTS = Object.freeze({
 
 const CSV_MAX_ROWS = 2000;
 const CSV_MAX_COLS = 200;
+const TODO_ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const TODO_DEFAULTS = Object.freeze({
+  filter: 'open',
+  sort: 'file',
+  addDate: true,
+});
 const CSV_NUMERIC_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
 const CSV_ISO_DATE_RE = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T ](\d{1,2})(?::(\d{1,2})(?::(\d{1,2})(?:\.(\d{1,3}))?)?)?\s*(Z|[+-]\d{2}:?\d{2})?)?$/i;
 const CSV_ALT_DATE_RE = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})(?:[T ](\d{1,2})(?::(\d{1,2})(?::(\d{1,2})(?:\.(\d{1,3}))?)?)?\s*(Z|[+-]\d{2}:?\d{2})?)?$/i;
@@ -181,6 +188,13 @@ const state = {
   pendingCsvFilterFocus: null,
   csvColumns: [],
   chartX: 'row',
+  todoSettings: null,
+  todoEntries: [],
+  todoDom: null,
+  todoDraft: '',
+  todoQuery: '',
+  todoSuppressRender: false,
+  todoFocusLine: null,
   mermaidTheme: null,
   resetScroll: true,
   pendingPreviewScroll: null,
@@ -1644,6 +1658,1147 @@ function renderCsvPreview(source) {
 }
 
 /* ------------------------------------------------------------------ *
+ * Todo.txt preview
+ * ------------------------------------------------------------------ */
+// One non-empty line is one task. Field edits are written back through a
+// canonical todo.txt serializer; free-form words keep their order.
+function loadTodoSettings() {
+  const fallback = Object.assign({}, TODO_DEFAULTS);
+  try {
+    const saved = JSON.parse(stored(STORE.todo, '{}')) || {};
+    return {
+      filter: ['open', 'done', 'all'].includes(saved.filter) ? saved.filter : fallback.filter,
+      sort: ['file', 'priority', 'due', 'newest', 'oldest', 'alpha'].includes(saved.sort)
+        ? saved.sort
+        : fallback.sort,
+      addDate: saved.addDate === undefined ? fallback.addDate : !!saved.addDate,
+    };
+  } catch (e) {
+    return fallback;
+  }
+}
+
+function todoSettings() {
+  if (!state.todoSettings) state.todoSettings = loadTodoSettings();
+  return state.todoSettings;
+}
+
+function saveTodoSettings() {
+  if (state.todoSettings) store(STORE.todo, JSON.stringify(state.todoSettings));
+}
+
+function todoToday() {
+  const now = new Date();
+  const pad = (value) => String(value).padStart(2, '0');
+  return now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
+}
+
+function isTodoMetaToken(token) {
+  if (token.length > 1 && (token[0] === '+' || token[0] === '@')) return true;
+  const colon = token.indexOf(':');
+  if (colon <= 0 || colon === token.length - 1) return false;
+  const key = token.slice(0, colon);
+  const value = token.slice(colon + 1);
+  // A URL is technically key:value, but it is text, not task metadata.
+  if (/^(?:https?|ftp|file|mailto|ssh|tel)$/i.test(key) && value.startsWith('//')) {
+    return false;
+  }
+  return true;
+}
+
+function todoTokenKind(token) {
+  if (token[0] === '+') return 'project';
+  if (token[0] === '@') return 'context';
+  return 'key';
+}
+
+function parseTodoTask(raw) {
+  if (raw == null) return null;
+  const line = String(raw).replace(/\r$/, '');
+  let rest = line.trim();
+  if (!rest) return null;
+
+  let completed = false;
+  let completionDate = null;
+  let priority = null;
+  let creationDate = null;
+
+  if (/^x(?:\s|$)/.test(rest)) {
+    completed = true;
+    rest = rest.slice(1).trimStart();
+    const match = rest.match(/^(\d{4}-\d{2}-\d{2})(?=\s|$)/);
+    if (match) {
+      completionDate = match[1];
+      rest = rest.slice(match[0].length).trimStart();
+    }
+  }
+
+  let match = rest.match(/^\(([A-Z])\)(?=\s|$)/);
+  if (match) {
+    priority = match[1];
+    rest = rest.slice(match[0].length).trimStart();
+  }
+
+  if (completed && !priority) {
+    // todo.txt recommends preserving priority on completion as `pri:A`.
+    // Accept it anywhere in the line, including before the creation date.
+    const pri = rest.match(/(?:^|\s)pri:([A-Z])(?=\s|$)/);
+    if (pri) {
+      priority = pri[1];
+      rest = (rest.slice(0, pri.index) + rest.slice(pri.index + pri[0].length)).trim();
+    }
+  }
+
+  match = rest.match(/^(\d{4}-\d{2}-\d{2})(?=\s|$)/);
+  if (match) {
+    creationDate = match[1];
+    rest = rest.slice(match[0].length).trimStart();
+  }
+
+  const tokens = rest.split(/\s+/).filter(Boolean);
+
+  const meta = [];
+  const text = [];
+  tokens.forEach((token) => {
+    if (isTodoMetaToken(token)) {
+      if (!meta.includes(token)) meta.push(token);
+    } else {
+      text.push(token);
+    }
+  });
+
+  return {
+    completed,
+    completionDate,
+    priority,
+    creationDate,
+    text: text.join(' '),
+    meta,
+    raw: line,
+  };
+}
+
+function todoBuildDescription(task) {
+  return [task.text, ...task.meta].filter(Boolean).join(' ').trim();
+}
+
+function serializeTodoTask(task) {
+  const parts = [];
+  if (task.completed) {
+    parts.push('x');
+    if (task.completionDate) parts.push(task.completionDate);
+    if (task.creationDate) parts.push(task.creationDate);
+    const description = todoBuildDescription(task);
+    if (description) parts.push(description);
+    // Keep priorities in the recommended key:value form, after the dates.
+    if (task.priority) parts.push('pri:' + task.priority);
+  } else {
+    if (task.priority) parts.push('(' + task.priority + ')');
+    if (task.creationDate) parts.push(task.creationDate);
+    const description = todoBuildDescription(task);
+    if (description) parts.push(description);
+  }
+  return parts.join(' ');
+}
+
+function parseTodoSource(source) {
+  const lines = String(source == null ? '' : source).split('\n');
+  const entries = [];
+  lines.forEach((line, index) => {
+    const task = parseTodoTask(line);
+    if (task) entries.push({ line: index, raw: line, task });
+  });
+  return entries;
+}
+
+function todoDueDate(task) {
+  for (const token of task.meta) {
+    const match = token.match(/^due:(\d{4}-\d{2}-\d{2})$/i);
+    if (match) return match[1];
+  }
+  return null;
+}
+
+function todoSummary(entries) {
+  const today = todoToday();
+  let open = 0;
+  let done = 0;
+  let dueToday = 0;
+  let overdue = 0;
+  entries.forEach(({ task }) => {
+    if (task.completed) {
+      done++;
+      return;
+    }
+    open++;
+    const due = todoDueDate(task);
+    if (due === today) dueToday++;
+    else if (due && due < today) overdue++;
+  });
+  return { total: entries.length, open, done, dueToday, overdue };
+}
+
+function todoPriorityRank(task) {
+  return task.priority ? task.priority.charCodeAt(0) - 65 : 99;
+}
+
+function sortTodoEntries(entries, sort) {
+  const decorated = entries.map((entry, index) => ({ entry, index }));
+  decorated.sort((left, right) => {
+    const a = left.entry.task;
+    const b = right.entry.task;
+    if (sort === 'priority') {
+      const diff = todoPriorityRank(a) - todoPriorityRank(b);
+      if (diff) return diff;
+    } else if (sort === 'due') {
+      const da = todoDueDate(a) || '9999-99-99';
+      const db = todoDueDate(b) || '9999-99-99';
+      if (da !== db) return da < db ? -1 : 1;
+      const diff = todoPriorityRank(a) - todoPriorityRank(b);
+      if (diff) return diff;
+    } else if (sort === 'newest' || sort === 'oldest') {
+      const da = a.creationDate || '';
+      const db = b.creationDate || '';
+      if (!da && db) return 1;
+      if (da && !db) return -1;
+      if (da !== db) {
+        const order = da < db ? -1 : 1;
+        return sort === 'newest' ? -order : order;
+      }
+    } else if (sort === 'alpha') {
+      const diff = a.text.localeCompare(b.text, undefined, { sensitivity: 'base' });
+      if (diff) return diff;
+    }
+    return left.index - right.index;
+  });
+  return decorated.map((item) => item.entry);
+}
+
+function todoEntryMatches(entry, filter, query) {
+  const task = entry.task;
+  if (filter === 'open' && task.completed) return false;
+  if (filter === 'done' && !task.completed) return false;
+  if (query && !entry.raw.toLowerCase().includes(query)) return false;
+  return true;
+}
+
+function makeTodoSvg(pathData, viewBox) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', viewBox || '0 0 16 16');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('fill', 'none');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', pathData);
+  path.setAttribute('stroke', 'currentColor');
+  path.setAttribute('stroke-width', '1.8');
+  path.setAttribute('stroke-linecap', 'round');
+  path.setAttribute('stroke-linejoin', 'round');
+  svg.appendChild(path);
+  return svg;
+}
+
+function autoSizeTodoTextarea(textarea) {
+  textarea.style.height = 'auto';
+  textarea.style.height = Math.max(20, textarea.scrollHeight) + 'px';
+}
+
+function resizeTodoTextareas() {
+  if (!dom.preview) return;
+  dom.preview.querySelectorAll('.todo-text').forEach(autoSizeTodoTextarea);
+}
+
+function focusTodoLine(line) {
+  if (!state.todoDom) return;
+  window.requestAnimationFrame(() => {
+    if (!state.todoDom) return;
+    const row = state.todoDom.list.querySelector(
+      '.todo-item[data-todo-line="' + line + '"]'
+    );
+    const target = row ? row.querySelector('.todo-check') : null;
+    if (target) target.focus({ preventScroll: true });
+    else if (state.todoDom.addInput) state.todoDom.addInput.focus({ preventScroll: true });
+  });
+}
+
+function scrollTodoLineIntoView(line) {
+  if (!state.todoDom) return;
+  window.requestAnimationFrame(() => {
+    if (!state.todoDom) return;
+    const row = state.todoDom.list.querySelector(
+      '.todo-item[data-todo-line="' + line + '"]'
+    );
+    if (row) row.scrollIntoView({ block: 'nearest' });
+  });
+}
+
+function makeTodoDateChip(line, field, label, value, ghost) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'todo-chip todo-date-chip' + (ghost ? ' todo-chip-add' : '');
+  button.setAttribute('data-todo-action', ghost ? 'add-date' : 'edit-date');
+  button.setAttribute('data-todo-field', field);
+  button.title = ghost
+    ? 'Add ' + label.toLowerCase() + ' date'
+    : 'Change ' + label.toLowerCase() + ' date';
+  button.setAttribute(
+    'aria-label',
+    ghost
+      ? 'Add ' + label.toLowerCase() + ' date'
+      : label + ' date ' + value + ', click to change'
+  );
+  if (ghost) {
+    const placeholder = document.createElement('span');
+    placeholder.className = 'todo-date-value';
+    placeholder.textContent = '+ ' + label.toLowerCase();
+    button.appendChild(placeholder);
+    return button;
+  }
+  const name = document.createElement('span');
+  name.className = 'todo-date-label';
+  name.textContent = label;
+  const date = document.createElement('span');
+  date.className = 'todo-date-value';
+  date.textContent = value;
+  button.append(name, date);
+  return button;
+}
+
+function makeTodoTagChip(line, token) {
+  const kind = todoTokenKind(token);
+  const chip = document.createElement('span');
+  chip.className = 'todo-chip todo-' + kind + '-chip';
+  const label = document.createElement('button');
+  label.type = 'button';
+  label.className = 'todo-chip-label';
+  label.setAttribute('data-todo-action', 'edit-tag');
+  label.setAttribute('data-todo-token', token);
+  label.title = 'Click to edit';
+  if (kind === 'key') {
+    const colon = token.indexOf(':');
+    const key = document.createElement('span');
+    key.className = 'todo-key';
+    key.textContent = token.slice(0, colon + 1);
+    const value = document.createElement('span');
+    value.className = 'todo-value';
+    value.textContent = token.slice(colon + 1);
+    label.append(key, value);
+    const due = token.match(/^due:(\d{4}-\d{2}-\d{2})$/i);
+    if (due) {
+      const today = todoToday();
+      if (due[1] < today) chip.classList.add('todo-overdue');
+      else if (due[1] === today) chip.classList.add('todo-due-today');
+    }
+  } else {
+    label.textContent = token;
+  }
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'todo-chip-remove';
+  remove.setAttribute('data-todo-action', 'remove-tag');
+  remove.setAttribute('data-todo-token', token);
+  remove.title = 'Remove ' + token;
+  remove.setAttribute('aria-label', 'Remove ' + token);
+  remove.textContent = '\u00d7';
+  chip.append(label, remove);
+  return chip;
+}
+
+function buildTodoHeader() {
+  const header = document.createElement('header');
+  header.className = 'todo-head';
+
+  const titleRow = document.createElement('div');
+  titleRow.className = 'todo-title-row';
+  const title = document.createElement('h1');
+  title.className = 'todo-title';
+  title.textContent = 'Todo.txt';
+  const summary = document.createElement('p');
+  summary.className = 'todo-summary';
+  titleRow.append(title, summary);
+
+  const toolbar = document.createElement('div');
+  toolbar.className = 'todo-toolbar';
+
+  const tabs = document.createElement('div');
+  tabs.className = 'todo-tabs';
+  tabs.setAttribute('role', 'tablist');
+  const tabButtons = {};
+  const tabCounts = {};
+  [
+    ['open', 'Open'],
+    ['done', 'Done'],
+    ['all', 'All'],
+  ].forEach(([value, label]) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'todo-tab';
+    button.setAttribute('role', 'tab');
+    button.setAttribute('data-todo-filter', value);
+    button.textContent = label;
+    const count = document.createElement('span');
+    count.className = 'todo-tab-count';
+    count.textContent = '0';
+    button.appendChild(count);
+    button.addEventListener('click', () => {
+      const settings = todoSettings();
+      settings.filter = value;
+      saveTodoSettings();
+      renderTodoList();
+    });
+    tabButtons[value] = button;
+    tabCounts[value] = count;
+    tabs.appendChild(button);
+  });
+
+  const tools = document.createElement('div');
+  tools.className = 'todo-tools';
+
+  const search = document.createElement('input');
+  search.type = 'search';
+  search.className = 'todo-search';
+  search.placeholder = 'Filter tasks\u2026';
+  search.value = state.todoQuery;
+  search.setAttribute('aria-label', 'Filter tasks');
+  search.autocomplete = 'off';
+  search.spellcheck = false;
+  search.addEventListener('input', () => {
+    state.todoQuery = search.value;
+    renderTodoList();
+  });
+
+  const sort = document.createElement('select');
+  sort.className = 'todo-sort';
+  sort.setAttribute('aria-label', 'Sort tasks');
+  [
+    ['file', 'File order'],
+    ['priority', 'Priority'],
+    ['due', 'Due date'],
+    ['newest', 'Newest first'],
+    ['oldest', 'Oldest first'],
+    ['alpha', 'A\u2013Z'],
+  ].forEach(([value, label]) => {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = label;
+    sort.appendChild(option);
+  });
+  sort.value = todoSettings().sort;
+  sort.addEventListener('change', () => {
+    todoSettings().sort = sort.value;
+    saveTodoSettings();
+    renderTodoList();
+  });
+
+  tools.append(search, sort);
+  toolbar.append(tabs, tools);
+  header.append(titleRow, toolbar);
+
+  state.todoDom = Object.assign(state.todoDom || {}, {
+    header,
+    summary,
+    tabs: tabButtons,
+    tabCounts,
+    search,
+    sort,
+  });
+  return header;
+}
+
+function buildTodoAddForm() {
+  const form = document.createElement('form');
+  form.className = 'todo-add';
+  form.setAttribute('autocomplete', 'off');
+
+  const plus = document.createElement('span');
+  plus.className = 'todo-add-plus';
+  plus.setAttribute('aria-hidden', 'true');
+  plus.textContent = '+';
+
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'todo-add-input';
+  input.placeholder = 'Add a task\u2026';
+  input.setAttribute('aria-label', 'New task');
+  input.autocomplete = 'off';
+  input.value = state.todoDraft;
+  input.addEventListener('input', () => {
+    state.todoDraft = input.value;
+    addButton.disabled = !input.value.trim();
+  });
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      input.value = '';
+      state.todoDraft = '';
+      addButton.disabled = true;
+    }
+  });
+
+  const dateLabel = document.createElement('label');
+  dateLabel.className = 'todo-add-date';
+  dateLabel.title = 'Add today\u2019s date to new tasks';
+  const dateCheck = document.createElement('input');
+  dateCheck.type = 'checkbox';
+  dateCheck.checked = !!todoSettings().addDate;
+  dateCheck.addEventListener('change', () => {
+    todoSettings().addDate = dateCheck.checked;
+    saveTodoSettings();
+  });
+  const dateText = document.createElement('span');
+  dateText.textContent = 'Today';
+  dateLabel.append(dateCheck, dateText);
+
+  const addButton = document.createElement('button');
+  addButton.type = 'submit';
+  addButton.className = 'todo-add-btn';
+  addButton.textContent = 'Add';
+  addButton.disabled = !input.value.trim();
+
+  form.append(plus, input, dateLabel, addButton);
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    addTodoTask();
+  });
+
+  state.todoDom = Object.assign(state.todoDom || {}, {
+    addForm: form,
+    addInput: input,
+    addDate: dateCheck,
+    addButton,
+  });
+  return form;
+}
+
+function renderTodoPreview(source) {
+  state.taskMap = [];
+  state.todoEntries = parseTodoSource(source);
+  state.todoDom = null;
+
+  const previousTop = dom.previewPane.scrollTop;
+  const previousLeft = dom.previewPane.scrollLeft;
+  const view = document.createElement('div');
+  view.className = 'todo-view';
+  view.append(buildTodoHeader(), buildTodoAddForm());
+
+  const hint = document.createElement('p');
+  hint.className = 'todo-hint';
+  hint.textContent =
+    'Type (A) for priority, +project, @context or key:value like due:2026-12-31. ' +
+    'Click a chip to change it.';
+  view.appendChild(hint);
+
+  const list = document.createElement('ul');
+  list.className = 'todo-list';
+  view.appendChild(list);
+  state.todoDom.list = list;
+
+  dom.preview.replaceChildren(view);
+
+  if (state.resetScroll) {
+    dom.previewPane.scrollTop = 0;
+    dom.previewPane.scrollLeft = 0;
+    state.resetScroll = false;
+    state.pendingPreviewScroll = null;
+  } else if (state.pendingPreviewScroll != null) {
+    dom.previewPane.scrollTop = state.pendingPreviewScroll;
+    dom.previewPane.scrollLeft = 0;
+    state.pendingPreviewScroll = null;
+  } else {
+    dom.previewPane.scrollTop = previousTop;
+    dom.previewPane.scrollLeft = previousLeft;
+  }
+
+  renderTodoList();
+  updateStats();
+}
+
+function renderTodoList() {
+  if (!state.todoDom || !state.todoDom.list) return;
+  const entries = state.todoEntries;
+  const stats = todoSummary(entries);
+
+  const settings = todoSettings();
+  Object.entries(state.todoDom.tabs).forEach(([key, button]) => {
+    button.classList.toggle('is-active', settings.filter === key);
+    button.setAttribute('aria-selected', String(settings.filter === key));
+  });
+  state.todoDom.tabCounts.open.textContent = String(stats.open);
+  state.todoDom.tabCounts.done.textContent = String(stats.done);
+  state.todoDom.tabCounts.all.textContent = String(stats.total);
+
+  const parts = [stats.open + ' open', stats.done + ' done'];
+  if (stats.overdue) parts.push(stats.overdue + ' overdue');
+  else if (stats.dueToday) parts.push(stats.dueToday + ' due today');
+  state.todoDom.summary.textContent = stats.total ? parts.join(' \u00b7 ') : 'No tasks yet';
+  state.todoDom.summary.classList.toggle('has-overdue', stats.overdue > 0);
+
+  const query = state.todoQuery.trim().toLowerCase();
+  const filtered = entries.filter((entry) =>
+    todoEntryMatches(entry, settings.filter, query)
+  );
+  const sorted = sortTodoEntries(filtered, settings.sort);
+
+  const fragment = document.createDocumentFragment();
+  if (!sorted.length) {
+    const empty = document.createElement('li');
+    empty.className = 'todo-empty';
+    empty.textContent = entries.length
+      ? 'No tasks match this view.'
+      : 'No tasks yet \u2014 add your first one above.';
+    fragment.appendChild(empty);
+  } else {
+    sorted.forEach((entry) => fragment.appendChild(makeTodoRow(entry)));
+  }
+  state.todoDom.list.replaceChildren(fragment);
+  state.todoDom.list.querySelectorAll('.todo-text').forEach(autoSizeTodoTextarea);
+
+  if (state.todoFocusLine != null) {
+    const line = state.todoFocusLine;
+    state.todoFocusLine = null;
+    focusTodoLine(line);
+  }
+}
+
+function makeTodoRow(entry) {
+  const task = entry.task;
+  const row = document.createElement('li');
+  row.className = 'todo-item' + (task.completed ? ' is-done' : '');
+  row.setAttribute('data-todo-line', String(entry.line));
+
+  const check = document.createElement('button');
+  check.type = 'button';
+  check.className = 'todo-check';
+  check.setAttribute('data-todo-action', 'toggle');
+  check.setAttribute('aria-pressed', String(task.completed));
+  check.setAttribute(
+    'aria-label',
+    task.completed ? 'Mark task incomplete' : 'Mark task complete'
+  );
+  check.title = task.completed ? 'Mark incomplete' : 'Mark complete';
+  check.appendChild(makeTodoSvg('M3.5 8.6 6.4 11.5 12.8 4.7', '0 0 16 16'));
+
+  const priority = document.createElement('select');
+  priority.className = 'todo-priority';
+  priority.setAttribute('data-todo-field', 'priority');
+  priority.setAttribute('aria-label', 'Priority');
+  priority.title = 'Priority';
+  const none = document.createElement('option');
+  none.value = '';
+  none.textContent = '\u2013';
+  priority.appendChild(none);
+  for (let code = 65; code <= 90; code++) {
+    const letter = String.fromCharCode(code);
+    const option = document.createElement('option');
+    option.value = letter;
+    option.textContent = letter;
+    priority.appendChild(option);
+  }
+  priority.value = task.priority || '';
+  if (task.priority) priority.classList.add('pri-' + task.priority);
+
+  const body = document.createElement('div');
+  body.className = 'todo-body';
+
+  const main = document.createElement('div');
+  main.className = 'todo-main';
+
+  const text = document.createElement('textarea');
+  text.className = 'todo-text';
+  text.rows = 1;
+  text.value = task.text;
+  text.placeholder = 'Task description';
+  text.setAttribute('aria-label', 'Task description');
+  text.spellcheck = true;
+  text.addEventListener('input', () => {
+    autoSizeTodoTextarea(text);
+    setTodoText(entry.line, task, text.value);
+  });
+  text.addEventListener('focus', () => cancelTodoTextCommit());
+  text.addEventListener('blur', () => scheduleTodoTextCommit());
+  text.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      text.blur();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      cancelTodoTextCommit();
+      if (text.value !== task.text) {
+        text.value = task.text;
+        autoSizeTodoTextarea(text);
+        setTodoText(entry.line, task, task.text);
+      }
+      text.blur();
+    }
+  });
+
+  const actions = document.createElement('div');
+  actions.className = 'todo-actions';
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'todo-icon-btn todo-delete';
+  remove.setAttribute('data-todo-action', 'delete');
+  remove.title = 'Delete task';
+  remove.setAttribute('aria-label', 'Delete task');
+  remove.appendChild(
+    makeTodoSvg(
+      'M3 4.5h10M6.2 4.5V3.4c0-.5.4-.9.9-.9h1.8c.5 0 .9.4.9.9v1.1M5 4.5l.6 8.1c0 .5.4.9.9.9h3c.5 0 .9-.4.9-.9L11 4.5M6.8 7v3.7M9.2 7v3.7',
+      '0 0 16 16'
+    )
+  );
+  actions.appendChild(remove);
+
+  main.append(text, actions);
+  body.appendChild(main);
+
+  const meta = document.createElement('div');
+  meta.className = 'todo-meta';
+  if (task.completed) {
+    meta.appendChild(
+      task.completionDate
+        ? makeTodoDateChip(entry.line, 'completionDate', 'Completed', task.completionDate, false)
+        : makeTodoDateChip(entry.line, 'completionDate', 'Completed', '', true)
+    );
+  }
+  if (task.creationDate) {
+    meta.appendChild(
+      makeTodoDateChip(entry.line, 'creationDate', 'Created', task.creationDate, false)
+    );
+  } else {
+    meta.appendChild(
+      makeTodoDateChip(entry.line, 'creationDate', 'Created', '', true)
+    );
+  }
+  task.meta.forEach((token) => meta.appendChild(makeTodoTagChip(entry.line, token)));
+
+  const addTag = document.createElement('button');
+  addTag.type = 'button';
+  addTag.className = 'todo-chip todo-chip-add';
+  addTag.setAttribute('data-todo-action', 'add-tag');
+  addTag.title = 'Add a project, context or key:value tag';
+  addTag.textContent = '+ tag';
+  meta.appendChild(addTag);
+  body.appendChild(meta);
+
+  row.append(check, priority, body);
+  return row;
+}
+
+function todoLineTask(line) {
+  if (!editor) return null;
+  const raw = editor.getLine(line);
+  if (raw == null) return null;
+  const task = parseTodoTask(raw);
+  return task ? { raw, task } : null;
+}
+
+function writeTodoLine(line, next) {
+  if (!editor) return false;
+  const raw = editor.getLine(line);
+  if (raw == null || raw === next) return false;
+  state.todoSuppressRender = true;
+  editor.replaceRange(next, { line, ch: 0 }, { line, ch: raw.length });
+  state.todoSuppressRender = false;
+  return true;
+}
+
+function updateTodoLine(line, mutate) {
+  const found = todoLineTask(line);
+  if (!found) return false;
+  mutate(found.task);
+  return writeTodoLine(line, serializeTodoTask(found.task));
+}
+
+function refreshTodoList() {
+  if (!editor || state.kind !== 'todo') return;
+  state.todoEntries = parseTodoSource(editor.getValue());
+  renderTodoList();
+  updateStats();
+}
+
+function setTodoText(line, snapshot, value) {
+  // Use the metadata captured when the row was rendered: typed text may
+  // contain brand-new `+project` / `@context` words that only become tags
+  // when editing finishes. Re-parsing on every keystroke would duplicate them.
+  const task = {
+    completed: snapshot.completed,
+    completionDate: snapshot.completionDate,
+    priority: snapshot.priority,
+    creationDate: snapshot.creationDate,
+    meta: snapshot.meta.slice(),
+    text: String(value == null ? '' : value).replace(/\s+/g, ' ').trim(),
+  };
+  writeTodoLine(line, serializeTodoTask(task));
+}
+
+let todoTextCommitTimer = null;
+function cancelTodoTextCommit() {
+  if (todoTextCommitTimer !== null) {
+    clearTimeout(todoTextCommitTimer);
+    todoTextCommitTimer = null;
+  }
+}
+
+function scheduleTodoTextCommit() {
+  cancelTodoTextCommit();
+  todoTextCommitTimer = setTimeout(() => {
+    todoTextCommitTimer = null;
+    if (state.kind !== 'todo' || !editor) return;
+    const active = document.activeElement;
+    const list = state.todoDom && state.todoDom.list;
+    if (active && list && list.contains(active)) {
+      // Focus already moved to another control on the list. Re-rendering now
+      // would destroy it; the next list refresh will pick up the chips.
+      state.todoEntries = parseTodoSource(editor.getValue());
+      updateStats();
+      return;
+    }
+    refreshTodoList();
+  }, 0);
+}
+
+function setTodoFilter(filter) {
+  const next = ['open', 'done', 'all'].includes(filter) ? filter : 'open';
+  todoSettings().filter = next;
+  saveTodoSettings();
+  renderTodoList();
+}
+
+function toggleTodoComplete(line) {
+  let completed = false;
+  updateTodoLine(line, (task) => {
+    if (task.completed) {
+      task.completed = false;
+      task.completionDate = null;
+    } else {
+      task.completed = true;
+      task.completionDate = todoToday();
+    }
+    completed = task.completed;
+  });
+  const filter = todoSettings().filter;
+  const disappears =
+    (filter === 'open' && completed) || (filter === 'done' && !completed);
+  let focusLine = line;
+  if (disappears) {
+    const row =
+      state.todoDom &&
+      state.todoDom.list.querySelector('.todo-item[data-todo-line="' + line + '"]');
+    const sibling =
+      row && (row.nextElementSibling || row.previousElementSibling);
+    focusLine =
+      sibling && sibling.classList.contains('todo-item')
+        ? Number(sibling.getAttribute('data-todo-line'))
+        : -1;
+  }
+  state.todoFocusLine = focusLine;
+  refreshTodoList();
+}
+
+function deleteTodoLine(line) {
+  if (!editor) return;
+  const lineCount = editor.lineCount();
+  state.todoSuppressRender = true;
+  if (lineCount <= 1) {
+    editor.replaceRange('', { line, ch: 0 }, { line, ch: (editor.getLine(line) || '').length });
+  } else if (line >= lineCount - 1) {
+    const previous = editor.getLine(line - 1) || '';
+    const current = editor.getLine(line) || '';
+    editor.replaceRange(
+      '',
+      { line: line - 1, ch: previous.length },
+      { line, ch: current.length }
+    );
+  } else {
+    editor.replaceRange('', { line, ch: 0 }, { line: line + 1, ch: 0 });
+  }
+  state.todoSuppressRender = false;
+  state.todoFocusLine = Math.max(0, line - (line >= lineCount - 1 && lineCount > 1 ? 1 : 0));
+  refreshTodoList();
+  showToast('Task deleted', '', 1500);
+}
+
+function appendTodoLine(lineText) {
+  if (!editor) return null;
+  const last = editor.lastLine();
+  const lastText = editor.getLine(last) || '';
+  const prefix = lastText.length ? '\n' : '';
+  state.todoSuppressRender = true;
+  editor.replaceRange(prefix + lineText, { line: last, ch: lastText.length });
+  state.todoSuppressRender = false;
+  return lastText.length ? last + 1 : last;
+}
+
+function addTodoTask() {
+  const input = state.todoDom && state.todoDom.addInput;
+  if (!input) return;
+  const raw = input.value.trim();
+  if (!raw) return;
+  const task = parseTodoTask(raw);
+  if (!task) return;
+  if (task.completed) {
+    if (!task.completionDate) task.completionDate = todoToday();
+  } else if (!task.creationDate && todoSettings().addDate) {
+    task.creationDate = todoToday();
+  }
+  const newLine = appendTodoLine(serializeTodoTask(task));
+  input.value = '';
+  state.todoDraft = '';
+  if (state.todoDom.addButton) state.todoDom.addButton.disabled = true;
+  if (todoSettings().filter === 'done') setTodoFilter('open');
+  refreshTodoList();
+  if (newLine != null) scrollTodoLineIntoView(newLine);
+  input.focus({ preventScroll: true });
+}
+
+function normalizeTodoTagInput(value) {
+  const words = String(value == null ? '' : value).trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return '';
+  const token = words[0];
+  if (token[0] === '+' || token[0] === '@') return token.length > 1 ? token : '';
+  if (/^(?:https?|ftp|file|mailto):/i.test(token)) return '';
+  if (/^[^\s:]+:[^\s]+$/.test(token)) return token;
+  return '@' + token;
+}
+
+function replaceTodoMeta(task, oldToken, newToken) {
+  const index = task.meta.indexOf(oldToken);
+  if (!newToken) {
+    if (index !== -1) task.meta.splice(index, 1);
+  } else if (index !== -1) {
+    const existing = task.meta.indexOf(newToken);
+    if (existing !== -1 && existing !== index) task.meta.splice(index, 1);
+    else task.meta[index] = newToken;
+  } else if (task.meta.indexOf(newToken) === -1) {
+    task.meta.push(newToken);
+  }
+}
+
+function beginTodoTagEdit(label, line, token) {
+  cancelTodoTextCommit();
+  const chip = label.closest('.todo-chip') || label;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'todo-tag-editor';
+  input.value = token;
+  input.setAttribute('aria-label', 'Edit tag');
+  input.autocomplete = 'off';
+  chip.replaceChildren(input);
+  input.focus();
+  input.select();
+
+  let finished = false;
+  const finish = (commit) => {
+    if (finished) return;
+    finished = true;
+    if (!commit) {
+      refreshTodoList();
+      return;
+    }
+    const next = normalizeTodoTagInput(input.value);
+    updateTodoLine(line, (task) => replaceTodoMeta(task, token, next));
+    state.todoFocusLine = line;
+    refreshTodoList();
+  };
+
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      finish(true);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      finish(false);
+    }
+  });
+  input.addEventListener('blur', () => finish(true));
+}
+
+function beginTodoAddTag(button, line) {
+  cancelTodoTextCommit();
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'todo-tag-editor';
+  input.placeholder = '+project  @context  key:value';
+  input.setAttribute('aria-label', 'New tag');
+  input.autocomplete = 'off';
+  button.replaceWith(input);
+  input.focus();
+
+  let finished = false;
+  const finish = (commit) => {
+    if (finished) return;
+    finished = true;
+    if (!commit) {
+      refreshTodoList();
+      return;
+    }
+    const token = normalizeTodoTagInput(input.value);
+    if (token) {
+      updateTodoLine(line, (task) => replaceTodoMeta(task, '', token));
+      state.todoFocusLine = line;
+    }
+    refreshTodoList();
+  };
+
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      finish(true);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      finish(false);
+    }
+  });
+  input.addEventListener('blur', () => finish(true));
+}
+
+function beginTodoDateEdit(chip, line, field, current) {
+  cancelTodoTextCommit();
+  const input = document.createElement('input');
+  input.type = 'date';
+  input.className = 'todo-date-editor';
+  input.value = current || '';
+  input.setAttribute('aria-label', 'Edit date');
+  chip.replaceWith(input);
+  input.focus();
+
+  let finished = false;
+  const finish = (commit) => {
+    if (finished) return;
+    finished = true;
+    if (!commit) {
+      refreshTodoList();
+      return;
+    }
+    const value = input.value;
+    if (value && !TODO_ISO_DATE_RE.test(value)) {
+      refreshTodoList();
+      return;
+    }
+    let droppedCreation = false;
+    updateTodoLine(line, (task) => {
+      if (field === 'completionDate' && !value && task.creationDate) {
+        // A completed line with a single date is ambiguous in todo.txt, so
+        // removing the completion date also drops the creation date.
+        task.creationDate = null;
+        droppedCreation = true;
+      }
+      task[field] = value || null;
+    });
+    if (droppedCreation) {
+      showToast(
+        'Created date was removed so the completed line stays unambiguous.',
+        '',
+        2600
+      );
+    }
+    state.todoFocusLine = line;
+    refreshTodoList();
+  };
+
+  input.addEventListener('change', () => finish(true));
+  input.addEventListener('blur', () => finish(true));
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      finish(true);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      finish(false);
+    }
+  });
+  try {
+    if (typeof input.showPicker === 'function') input.showPicker();
+  } catch (e) {}
+}
+
+function handleTodoMouseDown(event) {
+  if (state.kind !== 'todo') return;
+  if (!event.target.closest('.todo-view')) return;
+  // A pointer press is about to move focus. Normalize what is already in the
+  // editor, but keep the pending blur from rebuilding the list under the
+  // control the user is about to use.
+  cancelTodoTextCommit();
+  if (editor) state.todoEntries = parseTodoSource(editor.getValue());
+}
+
+function handleTodoPreviewClick(event) {
+  const actionElement = event.target.closest('[data-todo-action]');
+  if (!actionElement || !actionElement.closest('.todo-view')) return false;
+  const row = actionElement.closest('.todo-item');
+  if (!row) return false;
+  const line = Number(row.getAttribute('data-todo-line'));
+  if (!Number.isInteger(line)) return false;
+  const action = actionElement.getAttribute('data-todo-action');
+  cancelTodoTextCommit();
+
+  if (action === 'toggle') {
+    toggleTodoComplete(line);
+  } else if (action === 'delete') {
+    if (actionElement.getAttribute('data-confirm') !== '1') {
+      actionElement.setAttribute('data-confirm', '1');
+      actionElement.classList.add('confirm');
+      actionElement.title = 'Click again to delete';
+      window.setTimeout(() => {
+        if (!actionElement.isConnected) return;
+        actionElement.removeAttribute('data-confirm');
+        actionElement.classList.remove('confirm');
+        actionElement.title = 'Delete task';
+      }, 2500);
+      event.preventDefault();
+      return true;
+    }
+    deleteTodoLine(line);
+  } else if (action === 'edit-date' || action === 'add-date') {
+    const field = actionElement.getAttribute('data-todo-field');
+    if (field !== 'creationDate' && field !== 'completionDate') return false;
+    const found = todoLineTask(line);
+    if (!found) return false;
+    const current = found.task[field] || '';
+    beginTodoDateEdit(actionElement, line, field, current);
+  } else if (action === 'edit-tag') {
+    beginTodoTagEdit(
+      actionElement,
+      line,
+      actionElement.getAttribute('data-todo-token') || ''
+    );
+  } else if (action === 'remove-tag') {
+    const token = actionElement.getAttribute('data-todo-token') || '';
+    updateTodoLine(line, (task) => replaceTodoMeta(task, token, ''));
+    state.todoFocusLine = line;
+    refreshTodoList();
+  } else if (action === 'add-tag') {
+    beginTodoAddTag(actionElement, line);
+  } else {
+    return false;
+  }
+
+  event.preventDefault();
+  return true;
+}
+
+function handleTodoPreviewChange(event) {
+  const select = event.target.closest('.todo-priority');
+  if (select && select.closest('.todo-view')) {
+    const row = select.closest('.todo-item');
+    const line = Number(row && row.getAttribute('data-todo-line'));
+    if (!Number.isInteger(line)) return;
+    if (!/^[A-Z]?$/.test(select.value)) return;
+    cancelTodoTextCommit();
+    updateTodoLine(line, (task) => {
+      task.priority = select.value || null;
+    });
+    state.todoFocusLine = line;
+    refreshTodoList();
+    return;
+  }
+
+  const addDate = event.target.closest('.todo-add-date input');
+  if (addDate) {
+    todoSettings().addDate = addDate.checked;
+    saveTodoSettings();
+  }
+}
+
+/* ------------------------------------------------------------------ *
  * Preview rendering
  * ------------------------------------------------------------------ */
 const SANITIZE_CONFIG = {
@@ -1978,6 +3133,10 @@ let renderTimer = null;
 function scheduleRender(immediate) {
   if (!state.hasDoc) return;
   if (state.mode === 'edit') return;
+  if (state.kind === 'todo' && state.todoSuppressRender) {
+    clearTimeout(renderTimer);
+    return;
+  }
   clearTimeout(renderTimer);
   const delay = immediate ? 0 : 110;
   renderTimer = setTimeout(() => {
@@ -1995,6 +3154,11 @@ async function renderPreview(force, options) {
 
   if (state.kind === 'csv') {
     renderCsvPreview(source);
+    return;
+  }
+
+  if (state.kind === 'todo') {
+    renderTodoPreview(source);
     return;
   }
 
@@ -2053,6 +3217,15 @@ async function renderPreview(force, options) {
 let statsTimer = null;
 function updateStats() {
   if (!editor) return;
+  if (state.kind === 'todo') {
+    const stats = todoSummary(parseTodoSource(editor.getValue()));
+    let counts = formatCount(stats.open) + ' open · ' + formatCount(stats.done) + ' done';
+    if (stats.overdue) counts += ' · ' + formatCount(stats.overdue) + ' overdue';
+    else if (stats.dueToday) counts += ' · ' + formatCount(stats.dueToday) + ' due today';
+    dom.statusStats.textContent = counts;
+    dom.statusRead.textContent = 'Todo.txt';
+    return;
+  }
   if (state.kind === 'csv') {
     const stats = state.csvStats;
     const type = isTsvDocument() ? 'TSV' : 'CSV';
@@ -2095,9 +3268,10 @@ function updateStats() {
 }
 
 function setDocumentKind(kind) {
-  const next = kind === 'csv' ? 'csv' : 'markdown';
+  const next = kind === 'csv' ? 'csv' : kind === 'todo' ? 'todo' : 'markdown';
   state.kind = next;
   const isCsv = next === 'csv';
+  const isTodo = next === 'todo';
   state.csvStats = null;
   state.csvSort = null;
   state.csvActiveColumn = null;
@@ -2107,11 +3281,15 @@ function setDocumentKind(kind) {
   state.chartX = 'row';
   if (dom.chartOverlay && !dom.chartOverlay.hidden) closeCsvChart();
   document.body.classList.toggle('document-csv', isCsv);
+  document.body.classList.toggle('document-todo', isTodo);
 
   if (editor) {
-    editor.setOption('mode', isCsv ? null : MARKDOWN_MODE);
+    editor.setOption('mode', next === 'markdown' ? MARKDOWN_MODE : null);
     editor.setOption('lineWrapping', !isCsv);
-    editor.setOption('extraKeys', isCsv ? CSV_EXTRA_KEYS : MARKDOWN_EXTRA_KEYS);
+    editor.setOption(
+      'extraKeys',
+      isCsv ? CSV_EXTRA_KEYS : isTodo ? TODO_EXTRA_KEYS : MARKDOWN_EXTRA_KEYS
+    );
   }
 
   if (dom.csvSettingsBtn) dom.csvSettingsBtn.hidden = !isCsv;
@@ -2119,6 +3297,11 @@ function setDocumentKind(kind) {
   if (!isCsv) {
     closeCsvPanel();
     if (dom.previewPane) dom.previewPane.scrollLeft = 0;
+  }
+  if (!isTodo) {
+    state.todoEntries = [];
+    state.todoDom = null;
+    state.todoFocusLine = null;
   }
   updateStats();
 }
@@ -2245,6 +3428,11 @@ const CSV_EXTRA_KEYS = {
   'Shift-Tab': (cm) => cm.execCommand('indentLess'),
 };
 
+const TODO_EXTRA_KEYS = {
+  Tab: (cm) => cm.execCommand('indentMore'),
+  'Shift-Tab': (cm) => cm.execCommand('indentLess'),
+};
+
 function createEditor() {
   editor = CodeMirror(dom.editor, {
     value: '',
@@ -2315,6 +3503,7 @@ function setSplit(pct, persist) {
     store(STORE.split, state.split);
     if (editor) editor.refresh();
   }
+  if (state.kind === 'todo') resizeTodoTextareas();
 }
 
 function setupDivider() {
@@ -2441,6 +3630,10 @@ function resolveUrl(href) {
 }
 
 function handlePreviewClick(event) {
+  if (event.target.closest('.todo-view')) {
+    if (handleTodoPreviewClick(event)) return;
+  }
+
   const anchor = event.target.closest('a');
   if (anchor) {
     const href = anchor.getAttribute('href') || '';
@@ -2454,7 +3647,7 @@ function handlePreviewClick(event) {
     }
     if (url.protocol === 'file:') {
       const path = decodeURIComponent(url.pathname);
-      if (/\.(md|markdown|mdown|mkd|mdx|txt|csv|tsv|tab)$/i.test(path)) {
+      if (/\.(md|markdown|mdown|mkd|mdx|txt|csv|tsv|tab|todo|todotxt)$/i.test(path)) {
         native.send('open-path', { uri: url.href });
       } else {
         native.send('open-external', { uri: url.href });
@@ -3751,6 +4944,8 @@ function closeOverlays() {
 
 function setupOverlays() {
   dom.preview.addEventListener('click', handlePreviewClick);
+  dom.preview.addEventListener('change', handleTodoPreviewChange);
+  dom.preview.addEventListener('mousedown', handleTodoMouseDown);
   dom.preview.addEventListener('mousedown', handleCsvCellMouseDown);
   dom.preview.addEventListener('input', handleCsvFilterInput);
   dom.preview.addEventListener('keydown', handleCsvFilterKeydown);
@@ -4015,7 +5210,13 @@ window.mdtool = {
     state.docName = data.name || 'Untitled';
     state.baseHref = data.baseHref || state.cwdHref || '';
     dom.base.href = state.baseHref;
-    setDocumentKind(data.kind === 'csv' ? 'csv' : 'markdown');
+    const kind = data.kind === 'csv' ? 'csv' : data.kind === 'todo' ? 'todo' : 'markdown';
+    if (!preserve) state.todoDraft = '';
+    if (kind !== 'todo') {
+      state.todoQuery = '';
+      state.todoDom = null;
+    }
+    setDocumentKind(kind);
 
     document.body.classList.remove('empty');
     dom.welcome.hidden = true;
@@ -4071,7 +5272,8 @@ window.mdtool = {
     }
     state.pendingSave = null;
 
-    const nextKind = data.kind === 'csv' ? 'csv' : (data.kind === 'markdown' ? 'markdown' : state.kind);
+    const nextKind =
+      data.kind === 'csv' ? 'csv' : data.kind === 'todo' ? 'todo' : (data.kind === 'markdown' ? 'markdown' : state.kind);
     const kindChanged = nextKind !== state.kind;
 
     if (data.path) {
@@ -4220,6 +5422,30 @@ window.mdtool = {
       }
       const clone = dom.preview.cloneNode(true);
       clone.querySelectorAll('.copy-btn').forEach((button) => button.remove());
+      if (state.kind === 'todo') {
+        clone
+          .querySelectorAll('.todo-add, .todo-hint, .todo-tools, .todo-actions, .todo-chip-remove, .todo-chip-add')
+          .forEach((element) => element.remove());
+        clone.querySelectorAll('textarea.todo-text').forEach((textarea) => {
+          const value = document.createElement('div');
+          value.className = 'todo-text';
+          value.textContent = textarea.value;
+          textarea.replaceWith(value);
+        });
+        clone.querySelectorAll('select.todo-priority').forEach((select) => {
+          const badge = document.createElement('span');
+          badge.className =
+            'todo-priority' + (select.value ? ' pri-' + select.value : '');
+          badge.textContent = select.value || '\u2013';
+          select.replaceWith(badge);
+        });
+        clone.querySelectorAll('button.todo-check').forEach((button) => {
+          button.disabled = true;
+        });
+        clone.querySelectorAll('[data-todo-action]').forEach((element) => {
+          element.removeAttribute('data-todo-action');
+        });
+      }
       clone.querySelectorAll('input[type="checkbox"]').forEach((input) => {
         input.disabled = true;
         input.setAttribute('disabled', '');
@@ -4409,6 +5635,7 @@ function cacheDom() {
 function boot() {
   cacheDom();
   state.csvSettings = loadCsvSettings();
+  state.todoSettings = loadTodoSettings();
 
   state.theme = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
   state.mode = stored(STORE.mode, 'split');
@@ -4462,6 +5689,9 @@ function boot() {
     zoomViewer,
     setViewerScale,
     buildTaskMap,
+    parseTodoTask,
+    serializeTodoTask,
+    parseTodoSource,
   };
 }
 

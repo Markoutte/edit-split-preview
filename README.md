@@ -1,9 +1,9 @@
 # Markdown Viewer
 
-A small, fast, **native** Markdown and CSV reader and editor for **Linux and
-macOS**, written in **Rust**. The window is GTK 3 + WebKit2GTK on Linux and
-AppKit + WKWebView on macOS. Rendering is powered by bundled Mermaid, KaTeX,
-marked and CodeMirror — no Electron, no Node runtime, no network access
+A small, fast, **native** Markdown, CSV and **todo.txt** reader and editor for
+**Linux and macOS**, written in **Rust**. The window is GTK 3 + WebKit2GTK on
+Linux and AppKit + WKWebView on macOS. Rendering is powered by bundled Mermaid,
+KaTeX, marked and CodeMirror — no Electron, no Node runtime, no network access
 required.
 
 ![Markdown Viewer in split view](docs/screenshot.png)
@@ -39,6 +39,12 @@ required.
   quote character, first-row header, whitespace trimming, empty rows, row
   numbers and cell wrapping. Settings are remembered.
 - Front matter is hidden from the preview but preserved in the editor.
+- **Todo.txt** files get a dedicated task view. Priorities, completion state,
+  creation/completion dates, projects (`+Project`), contexts (`@context`) and
+  `key:value` metadata such as `due:2026-12-31` are parsed and shown as chips.
+  Filter by open/done/all, search, and sort by file order, priority, due date,
+  age or alphabetically. Completed tasks stay in the file and are styled as
+  done instead of disappearing.
 - Light and dark reading themes, 60–300 % zoom.
 
 **Editing**
@@ -46,6 +52,9 @@ required.
   matching, active-line highlight and undo/redo.
 - Continue bullet, ordered and task lists automatically with <kbd>Enter</kbd>.
 - Markdown shortcuts for bold, italic and links.
+- Add tasks directly in the todo.txt preview. Click a task's text, priority,
+  dates or any `+project` / `@context` / `key:value` chip to change it, or use
+  the **+ tag** button and the delete button on each row.
 - CSV/TSV files are edited as raw text with wrapping off; the table preview
   updates live. Word counts become row/column counts.
 - Live word/line count, cursor position and dirty-state indicator.
@@ -63,7 +72,9 @@ required.
 - Automatic reload when a file changes on disk while clean; a banner offers a
   reload when local edits would be lost.
 - Recent files, drag and drop, single-instance handling and opening files from
-  the file manager. Markdown, CSV and TSV files are supported.
+  the file manager. Markdown, CSV, TSV and todo.txt files are supported.
+  A file named `todo.txt`, `done.txt`, `*.todo.txt`, `*.todotxt` or `*.todo`
+  opens in the todo view; every other `.txt` file stays a Markdown document.
 - Export the rendered document as one portable HTML file. Local images and
   KaTeX fonts are embedded; remote images stay remote. CSV tables export as
   static HTML tables.
@@ -82,7 +93,7 @@ required.
   table header directly below it. Linux keeps its centered view switch and
   window chips.
 - Native menus, About panel and file choosers on both platforms. The macOS
-  bundle registers Markdown, CSV and TSV documents with Finder.
+  bundle registers Markdown, CSV, TSV and plain-text documents with Finder.
 - Follows the system light/dark theme by default; on macOS, appearance changes
   while the app is running are applied immediately. Choosing a theme explicitly
   is remembered and overrides the system; **View → Use System Appearance** on
@@ -90,6 +101,31 @@ required.
 - Keyboard-first, but everything important has a button or a menu item.
 
 ![Custom tabs above the gradient title bar](docs/macos.png)
+
+## Todo.txt
+
+Files named `todo.txt`, `done.txt`, `*.todo.txt`, `*.todotxt` or `*.todo`
+open as a live todo.txt task list. The rules follow the
+[todo.txt format](https://github.com/todotxt/todotxt):
+
+- One non-empty line is one task.
+- An optional priority is an uppercase letter in parentheses at the start:
+  `(A) Call Mom`.
+- An optional `YYYY-MM-DD` creation date comes next (or first when there is no
+  priority). Completed tasks start with a lowercase `x` and may carry a
+  completion date, so `x 2026-12-09 2026-12-01 Call Mom` keeps both dates.
+- `+Project`, `@context` and `key:value` metadata can appear anywhere after
+  the dates. Every `key:value` pair is shown as a chip; `due:YYYY-MM-DD` is
+  highlighted when it is overdue or due today.
+- Completing a task stamps today's date and keeps its priority in the
+  recommended `pri:A` form. Un-completing it restores `(A)`.
+- New tasks get a creation date by default; the **Today** checkbox next to the
+  add field turns that off.
+
+The todo view is an editing surface for the same plain text file: every change
+is written back to the editor and can be undone with the normal undo command.
+Adding a task appends a line; deleting a task asks for a second click on the
+trash button, and `Ctrl+Z` / `⌘Z` brings it back.
 
 ## Requirements
 
@@ -130,6 +166,7 @@ launcher works on Linux and macOS:
 ./mdview examples/demo.md     # Markdown feature tour
 ./mdview examples/people.csv  # CSV table preview
 ./mdview examples/sales.csv   # multi-column chart demo
+./mdview examples/todo.txt    # todo.txt task view
 ./mdview --version
 ```
 
@@ -147,7 +184,8 @@ exercise the window-close and application-quit paths instead.
 `examples/demo.md` tours the Markdown rendering features;
 `examples/people.csv` shows the CSV table and its settings panel. Open
 `examples/sales.csv`, click **date**, Ctrl-click **online** and **in_store**,
-then press **Chart** for a combined multi-series chart.
+then press **Chart** for a combined multi-series chart. `examples/todo.txt`
+shows priorities, projects, contexts, due dates and completed tasks.
 
 <details>
 <summary>First launch / welcome screen</summary>
@@ -194,10 +232,10 @@ with Launch Services. It does not need root. Use
 `PREFIX=/Applications ./install-macos.sh` to install system-wide, or
 `PREFIX=/some/prefix ./install-macos.sh` to install elsewhere.
 
-The bundle declares Markdown, CSV, TSV and plain-text documents, so Finder's
-**Open With** works immediately. macOS does not let an app force itself to be
-the default for a file type; use Finder's **Get Info → Open With → Change All…**
-if you want that.
+The bundle declares Markdown, CSV, TSV, plain-text and `.todo` documents, so
+Finder's **Open With** works immediately. macOS does not let an app force itself
+to be the default for a file type; use Finder's **Get Info → Open With → Change
+All…** if you want that.
 
 Remove it with `./uninstall-macos.sh`.
 
@@ -314,7 +352,7 @@ src/
 assets/
   index.html       UI shell
   styles.css       themes and typography
-  app.js           editor, Markdown preview, CSV parser/viewer and settings
+  app.js           editor, Markdown preview, CSV/todo.txt viewers and settings
   export.css       export-only layout overrides
   icon.svg         Linux application artwork
   icon.icns        macOS bundle icon (Dock/Finder)
@@ -324,6 +362,7 @@ examples/
   demo.md          Markdown feature tour
   people.csv       CSV table demo
   sales.csv        multi-column chart demo
+  todo.txt         todo.txt task view demo
 tools/
   make-macos-icon.py  regenerates the macOS Dock icon (Pillow + numpy)
 ```

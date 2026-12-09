@@ -794,7 +794,7 @@ impl App {
             dir_text.as_deref(),
             &name,
             &extension,
-            "Save Markdown File",
+            "Save File",
         );
     }
 

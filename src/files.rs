@@ -11,6 +11,10 @@ use gtk::gio::prelude::*;
 
 pub const MARKDOWN_EXTENSIONS: &[&str] = &[".md", ".markdown", ".mdown", ".mkd", ".mdx", ".txt"];
 pub const CSV_EXTENSIONS: &[&str] = &[".csv", ".tsv", ".tab"];
+/// Todo.txt has no registered extension. The conventional names are `todo.txt`
+/// (and its completed archive `done.txt`), plus the explicit `.todo.txt`,
+/// `.todotxt` and `.todo` spellings used by other clients.
+pub const TODO_EXTENSIONS: &[&str] = &[".todotxt", ".todo"];
 
 pub fn is_markdownish(path: &Path) -> bool {
     let name = path.to_string_lossy().to_lowercase();
@@ -22,12 +26,24 @@ pub fn is_csvish(path: &Path) -> bool {
     CSV_EXTENSIONS.iter().any(|ext| name.ends_with(ext))
 }
 
+pub fn is_todoish(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if name == "todo.txt" || name == "done.txt" || name.ends_with(".todo.txt") {
+        return true;
+    }
+    TODO_EXTENSIONS.iter().any(|ext| name.ends_with(ext))
+}
+
 pub fn is_supported(path: &Path) -> bool {
-    is_markdownish(path) || is_csvish(path)
+    is_markdownish(path) || is_csvish(path) || is_todoish(path)
 }
 
 pub fn document_kind(path: Option<&Path>) -> &'static str {
     match path {
+        Some(path) if is_todoish(path) => "todo",
         Some(path) if is_csvish(path) => "csv",
         _ => "markdown",
     }
@@ -229,6 +245,27 @@ mod tests {
         let uri = dir_uri(Path::new("/tmp/folder/notes.md"));
         assert!(uri.ends_with("/folder/"), "unexpected URI: {uri}");
         assert!(cwd_uri().ends_with('/'));
+    }
+
+    #[test]
+    fn todo_txt_names_are_recognized() {
+        for path in [
+            "/tmp/todo.txt",
+            "/tmp/TODO.txt",
+            "/tmp/work.todo.txt",
+            "/tmp/done.txt",
+            "/tmp/tasks.todotxt",
+            "/tmp/tasks.todo",
+        ] {
+            assert!(is_todoish(Path::new(path)), "not todoish: {path}");
+            assert_eq!(
+                document_kind(Some(Path::new(path))),
+                "todo",
+                "wrong kind: {path}"
+            );
+        }
+        assert_eq!(document_kind(Some(Path::new("/tmp/notes.txt"))), "markdown");
+        assert_eq!(document_kind(Some(Path::new("/tmp/people.csv"))), "csv");
     }
 
     #[test]

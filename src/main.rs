@@ -1,4 +1,4 @@
-//! Markdown Viewer — a fast native Markdown and CSV reader and editor.
+//! Markdown Viewer — a fast native Markdown, CSV and todo.txt reader and editor.
 //!
 //! Two native shells share the same offline web renderer and file handling:
 //!
@@ -69,7 +69,7 @@ fn handle_cli(args: &[String]) -> bool {
         return true;
     }
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        println!("mdview {VERSION}\n\nUsage: mdview [FILE]\n\nOpen a Markdown, CSV or TSV file.");
+        println!("mdview {VERSION}\n\nUsage: mdview [FILE]\n\nOpen a Markdown, CSV, TSV or todo.txt file.");
         return true;
     }
     false

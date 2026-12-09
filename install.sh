@@ -50,14 +50,14 @@ cat > "$appsdir/mdview.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=Markdown Viewer
-GenericName=Markdown and CSV Editor
-Comment=Read and edit Markdown and CSV with live previews
+GenericName=Markdown, CSV and Todo Editor
+Comment=Read and edit Markdown, CSV and todo.txt with live previews
 Exec="$bindir/mdview" %F
 TryExec=$bindir/mdview
 Icon=io.mdtool.MarkdownViewer
 Terminal=false
 Categories=Utility;TextEditor;
-Keywords=markdown;md;csv;tsv;table;notes;editor;preview;mermaid;latex;
+Keywords=markdown;md;csv;tsv;table;todo;todo.txt;notes;editor;preview;mermaid;latex;
 MimeType=text/markdown;text/x-markdown;text/csv;text/tab-separated-values;
 StartupNotify=true
 DESKTOP

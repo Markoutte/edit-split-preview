@@ -1740,7 +1740,7 @@ void mdv_show_about(const char *version) {
         NSAboutPanelOptionApplicationName : @"Markdown Viewer",
         NSAboutPanelOptionApplicationVersion : MDVString(version) ?: @"",
         NSAboutPanelOptionCredits : [[NSAttributedString alloc]
-            initWithString:@"A fast, native Markdown and CSV reader and editor with live "
+            initWithString:@"A fast, native Markdown, CSV and todo.txt reader and editor with live "
                              @"Mermaid diagrams, LaTeX math, CSV tables and a split preview.\n\n"
                              @"MIT licensed."],
     };

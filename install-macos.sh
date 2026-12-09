@@ -162,6 +162,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
             <key>CFBundleTypeExtensions</key>
             <array>
                 <string>txt</string>
+                <string>todo</string>
+                <string>todotxt</string>
             </array>
         </dict>
     </array>
