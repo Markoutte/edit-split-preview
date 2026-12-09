@@ -1,4 +1,4 @@
-//! ESP — a fast native Markdown, CSV and todo.txt reader and editor.
+//! ESP — a fast native Markdown, CSV, todo.txt and Graphviz DOT reader and editor.
 //!
 //! Two native shells share the same offline web renderer and file handling:
 //!
@@ -70,7 +70,7 @@ fn handle_cli(args: &[String]) -> bool {
         return true;
     }
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        println!("mdview {VERSION}\n\nUsage: mdview [FILE]\n\nOpen a Markdown, CSV, TSV or todo.txt file.");
+        println!("mdview {VERSION}\n\nUsage: mdview [FILE]\n\nOpen a Markdown, CSV, TSV, todo.txt or Graphviz DOT file.");
         return true;
     }
     false

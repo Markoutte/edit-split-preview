@@ -1,0 +1,22 @@
+digraph ESP {
+  graph [rankdir=LR bgcolor="white" pad="0.3" fontname="Noto Sans"];
+  node [
+    shape=box
+    style="rounded,filled"
+    color="#2b74cd"
+    fillcolor="#eef1f5"
+    fontcolor="#1b1f24"
+    fontname="Noto Sans"
+  ];
+  edge [color="#59626d" fontcolor="#59626d" fontname="Noto Sans"];
+
+  files [label="Files\nMarkdown · CSV\nTodo.txt · DOT"];
+  editor [label="Editor"];
+  preview [label="Preview"];
+  export [label="HTML export", shape=note];
+
+  files -> editor [label="open"];
+  editor -> files [label="save"];
+  editor -> preview [label="live"];
+  preview -> export [label="embed SVG"];
+}

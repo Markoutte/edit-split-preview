@@ -9,6 +9,8 @@ texts are collected in `assets/vendor/licenses/`.
 | [marked](https://github.com/markedjs/marked) | 12.0.2 | MIT | <https://github.com/markedjs/marked> |
 | [DOMPurify](https://github.com/cure53/DOMPurify) | 3.1.6 | MPL-2.0 OR Apache-2.0 | <https://github.com/cure53/DOMPurify> |
 | [Mermaid](https://github.com/mermaid-js/mermaid) | 11.4.1 | MIT | <https://github.com/mermaid-js/mermaid> |
+| [Viz.js](https://github.com/mdaines/viz-js) | 3.31.0 | MIT | <https://github.com/mdaines/viz-js> |
+| [Graphviz](https://graphviz.org/) | 16.1.0 | EPL-2.0 | <https://gitlab.com/graphviz/graphviz> |
 | [KaTeX](https://katex.org/) | 0.16.11 | MIT | <https://github.com/KaTeX/KaTeX> |
 | [CodeMirror](https://codemirror.net/5/) | 5.65.16 | MIT | <https://github.com/codemirror/codemirror5> |
 | [highlight.js](https://highlightjs.org/) | 11.10.0 | BSD-3-Clause | <https://github.com/highlightjs/highlight.js> |
@@ -24,6 +26,10 @@ texts are collected in `assets/vendor/licenses/`.
 - **Mermaid**'s DOMpurify and other transitive dependencies are bundled inside
   its official `mermaid.min.js` distribution and remain subject to their own
   licenses.
+- **Viz.js** is a MIT-licensed wrapper that embeds a WebAssembly build of
+  Graphviz. The Graphviz object code is distributed under the Eclipse Public
+  License 2.0; the bundled build also contains Expat under the MIT license.
+  See `graphviz-LICENSE.txt` and `vizjs-LICENSE.txt`.
 - The KaTeX stylesheet references the vendored font files. The HTML exporter
   embeds the woff2 files as data URIs; the upstream license terms still apply.
 - The application icons (the Linux `assets/icon.svg` and the macOS-style

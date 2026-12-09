@@ -33,9 +33,9 @@
         </svg>
       </div>
       <h1>ESP</h1>
-      <p class="welcome-sub">A fast, native place to read and edit Markdown, CSV and todo.txt —<br>with live diagrams, math, tables and split preview.</p>
+      <p class="welcome-sub">A fast, native place to read and edit Markdown, CSV, todo.txt and DOT —<br>with live diagrams, math, tables and split preview.</p>
       <button id="open-welcome" class="primary-btn" type="button">Open a file…</button>
-      <p class="welcome-drop">or drop a Markdown, CSV or todo.txt file anywhere</p>
+      <p class="welcome-drop">or drop a Markdown, CSV, todo.txt or DOT file anywhere</p>
 
       <div id="recents-block" class="recents" hidden>
         <h2>Recent</h2>
@@ -193,6 +193,14 @@
             <span>Tasks, priorities, projects and contexts</span>
           </span>
           <span class="new-doc-ext">.todo.txt</span>
+        </button>
+        <button type="button" class="new-doc-option" data-new-kind="dot">
+          <span class="new-doc-mark" aria-hidden="true">G</span>
+          <span class="new-doc-text">
+            <strong>Graphviz DOT</strong>
+            <span>Diagrams, flowcharts and dependency graphs</span>
+          </span>
+          <span class="new-doc-ext">.dot</span>
         </button>
       </div>
     </div>

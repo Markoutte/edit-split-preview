@@ -1001,7 +1001,7 @@ impl Window {
         dialog.set_program_name(APP_NAME);
         dialog.set_version(Some(VERSION));
         dialog.set_comments(Some(
-            "A fast, native Markdown, CSV and todo.txt reader and editor with live \
+            "A fast, native Markdown, CSV, todo.txt and Graphviz DOT reader and editor with live \
              Mermaid diagrams, LaTeX math, CSV tables and a split preview.",
         ));
         dialog.set_license_type(gtk::License::MitX11);
@@ -2697,7 +2697,7 @@ fn window_chip(icon: &str, tooltip: &str, extra_class: Option<&str>) -> gtk::But
 
 fn install_filters(chooser: &impl IsA<gtk::FileChooser>) {
     let supported = gtk::FileFilter::new();
-    supported.set_name(Some("Markdown, CSV and Todo files"));
+    supported.set_name(Some("Markdown, CSV, Todo and DOT files"));
     for pattern in [
         "*.md",
         "*.markdown",
@@ -2712,6 +2712,8 @@ fn install_filters(chooser: &impl IsA<gtk::FileChooser>) {
         "*.todotxt",
         "todo.txt",
         "*.todo.txt",
+        "*.dot",
+        "*.gv",
     ] {
         supported.add_pattern(pattern);
     }
@@ -2737,6 +2739,13 @@ fn install_filters(chooser: &impl IsA<gtk::FileChooser>) {
         todo_filter.add_pattern(pattern);
     }
     chooser.add_filter(todo_filter);
+
+    let dot_filter = gtk::FileFilter::new();
+    dot_filter.set_name(Some("Graphviz DOT files"));
+    for pattern in ["*.dot", "*.gv"] {
+        dot_filter.add_pattern(pattern);
+    }
+    chooser.add_filter(dot_filter);
 
     let everything = gtk::FileFilter::new();
     everything.set_name(Some("All files"));

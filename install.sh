@@ -50,15 +50,15 @@ cat > "$appsdir/mdview.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=ESP
-GenericName=Markdown, CSV and Todo Editor
-Comment=Read and edit Markdown, CSV and todo.txt with live previews
+GenericName=Markdown, CSV, Todo and DOT Editor
+Comment=Read and edit Markdown, CSV, todo.txt and DOT with live previews
 Exec="$bindir/mdview" %F
 TryExec=$bindir/mdview
 Icon=io.mdtool.MarkdownViewer
 Terminal=false
 Categories=Utility;TextEditor;
-Keywords=markdown;md;csv;tsv;table;todo;todo.txt;notes;editor;preview;mermaid;latex;
-MimeType=text/markdown;text/x-markdown;text/csv;text/tab-separated-values;
+Keywords=markdown;md;csv;tsv;table;todo;todo.txt;dot;graphviz;graph;notes;editor;preview;mermaid;latex;
+MimeType=text/markdown;text/x-markdown;text/csv;text/tab-separated-values;text/vnd.graphviz;
 StartupNotify=true
 DESKTOP
 chmod +x "$appsdir/mdview.desktop"

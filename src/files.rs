@@ -11,6 +11,9 @@ use gtk::gio::prelude::*;
 
 pub const MARKDOWN_EXTENSIONS: &[&str] = &[".md", ".markdown", ".mdown", ".mkd", ".mdx", ".txt"];
 pub const CSV_EXTENSIONS: &[&str] = &[".csv", ".tsv", ".tab"];
+/// Graphviz source files. `.dot` is the canonical extension; `.gv` is the other
+/// common one.
+pub const DOT_EXTENSIONS: &[&str] = &[".dot", ".gv"];
 /// Todo.txt has no registered extension. The conventional names are `todo.txt`
 /// (and its completed archive `done.txt`), plus the explicit `.todo.txt`,
 /// `.todotxt` and `.todo` spellings used by other clients.
@@ -26,6 +29,11 @@ pub fn is_csvish(path: &Path) -> bool {
     CSV_EXTENSIONS.iter().any(|ext| name.ends_with(ext))
 }
 
+pub fn is_dotish(path: &Path) -> bool {
+    let name = path.to_string_lossy().to_lowercase();
+    DOT_EXTENSIONS.iter().any(|ext| name.ends_with(ext))
+}
+
 pub fn is_todoish(path: &Path) -> bool {
     let name = path
         .file_name()
@@ -38,12 +46,13 @@ pub fn is_todoish(path: &Path) -> bool {
 }
 
 pub fn is_supported(path: &Path) -> bool {
-    is_markdownish(path) || is_csvish(path) || is_todoish(path)
+    is_markdownish(path) || is_csvish(path) || is_todoish(path) || is_dotish(path)
 }
 
 pub fn document_kind(path: Option<&Path>) -> &'static str {
     match path {
         Some(path) if is_todoish(path) => "todo",
+        Some(path) if is_dotish(path) => "dot",
         Some(path) if is_csvish(path) => "csv",
         _ => "markdown",
     }
@@ -54,6 +63,7 @@ pub fn document_kind_from_wire(kind: Option<&str>) -> &'static str {
     match kind {
         Some("csv") => "csv",
         Some("todo") => "todo",
+        Some("dot") => "dot",
         _ => "markdown",
     }
 }
@@ -63,6 +73,7 @@ pub fn default_untitled_name(kind: &str) -> &'static str {
     match kind {
         "csv" => "Untitled.csv",
         "todo" => "Untitled.todo.txt",
+        "dot" => "Untitled.dot",
         _ => "Untitled.md",
     }
 }
@@ -72,6 +83,7 @@ pub fn default_extension(kind: &str) -> &'static str {
     match kind {
         "csv" => "csv",
         "todo" => "todo.txt",
+        "dot" => "dot",
         _ => "md",
     }
 }
@@ -293,6 +305,21 @@ mod tests {
         }
         assert_eq!(document_kind(Some(Path::new("/tmp/notes.txt"))), "markdown");
         assert_eq!(document_kind(Some(Path::new("/tmp/people.csv"))), "csv");
+    }
+
+    #[test]
+    fn dot_files_are_recognized() {
+        for path in ["/tmp/graph.dot", "/tmp/graph.gv", "/tmp/GRAPH.DOT"] {
+            assert!(is_dotish(Path::new(path)), "not dotish: {path}");
+            assert_eq!(
+                document_kind(Some(Path::new(path))),
+                "dot",
+                "wrong kind: {path}"
+            );
+        }
+        assert_eq!(document_kind_from_wire(Some("dot")), "dot");
+        assert_eq!(default_untitled_name("dot"), "Untitled.dot");
+        assert_eq!(default_extension("dot"), "dot");
     }
 
     #[test]

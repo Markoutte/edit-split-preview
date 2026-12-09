@@ -164,6 +164,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
                 <string>txt</string>
                 <string>todo</string>
                 <string>todotxt</string>
+                <string>dot</string>
+                <string>gv</string>
             </array>
         </dict>
     </array>

@@ -1,10 +1,10 @@
 # ESP
 
-A small, fast, **native** Markdown, CSV and **todo.txt** reader and editor for
-**Linux and macOS**, written in **Rust**. The window is GTK 3 + WebKit2GTK on
-Linux and AppKit + WKWebView on macOS. Rendering is powered by bundled Mermaid,
-KaTeX, marked and CodeMirror — no Electron, no Node runtime, no network access
-required.
+A small, fast, **native** Markdown, CSV, **todo.txt** and **Graphviz DOT**
+reader and editor for **Linux and macOS**, written in **Rust**. The window is
+GTK 3 + WebKit2GTK on Linux and AppKit + WKWebView on macOS. Rendering is
+powered by bundled Mermaid, Graphviz, KaTeX, marked and CodeMirror — no
+Electron, no Node runtime, no network access required.
 
 ![ESP in split view](docs/screenshot.png)
 
@@ -45,6 +45,11 @@ required.
   Filter by open/done/all, search, and sort by file order, priority, due date,
   age or alphabetically. Completed tasks stay in the file and are styled as
   done instead of disappearing.
+- **Graphviz DOT** files (`.dot`, `.gv`) render as SVG with the vendored
+  Graphviz WebAssembly build. The graph is scaled to the pane, clicking it
+  opens the zoom/pan viewer, and the `layout=` graph attribute selects the
+  Graphviz engine (`dot`, `neato`, `fdp`, `sfdp`, `twopi`, `circo`, `osage`
+  or `patchwork`). Invalid DOT shows the Graphviz error and the source.
 - Light and dark reading themes, 60–300 % zoom.
 
 **Editing**
@@ -70,7 +75,7 @@ required.
 - A **New tab** button and **File → New Tab** (<kbd>Ctrl</kbd> <kbd>T</kbd>)
   open the welcome screen with its file chooser and recent-file list.
 - **New Document** (<kbd>Ctrl</kbd> <kbd>N</kbd>) asks whether to create a
-  Markdown, CSV or todo.txt document.
+  Markdown, CSV, todo.txt or Graphviz DOT document.
 - The last open file tabs and the active tab are remembered and reopened on
   the next launch. Missing files are skipped and a launch with an explicit
   file argument opens that file instead of the saved session.
@@ -82,9 +87,11 @@ required.
 - Automatic reload when a file changes on disk while clean; a banner offers a
   reload when local edits would be lost.
 - Recent files, drag and drop, single-instance handling and opening files from
-  the file manager. Markdown, CSV, TSV and todo.txt files are supported.
+  the file manager. Markdown, CSV, TSV, todo.txt and Graphviz DOT files are
+  supported.
   A file named `todo.txt`, `done.txt`, `*.todo.txt`, `*.todotxt` or `*.todo`
   opens in the todo view; every other `.txt` file stays a Markdown document.
+  `.dot` and `.gv` files open in the Graphviz view.
 - Export the rendered document as one portable HTML file. Local images and
   KaTeX fonts are embedded; remote images stay remote. CSV tables export as
   static HTML tables.
@@ -138,6 +145,19 @@ is written back to the editor and can be undone with the normal undo command.
 Adding a task appends a line; deleting a task asks for a second click on the
 trash button, and `Ctrl+Z` / `⌘Z` brings it back.
 
+## Graphviz DOT
+
+`.dot` and `.gv` files are rendered with the bundled Graphviz WebAssembly
+build. The preview is a normal live pane: editing the DOT source updates the
+graph, clicking the diagram opens the zoom/pan viewer, and **Export as HTML**
+embeds the rendered SVG.
+
+- The `layout=` graph attribute chooses the engine. Common values are `dot`,
+  `neato`, `fdp`, `sfdp`, `twopi`, `circo`, `osage` and `patchwork`.
+- Graphviz defaults are preserved. The app supplies a white background and a
+  sans-serif font so diagrams remain readable in both light and dark themes.
+- Invalid DOT keeps the source visible under a Graphviz error message.
+
 ## Requirements
 
 ### Linux
@@ -178,6 +198,7 @@ launcher works on Linux and macOS:
 ./mdview examples/people.csv  # CSV table preview
 ./mdview examples/sales.csv   # multi-column chart demo
 ./mdview examples/todo.txt    # todo.txt task view
+./mdview examples/graph.dot   # Graphviz graph
 ./mdview --version
 ```
 
@@ -197,6 +218,7 @@ exercise the window-close and application-quit paths instead.
 `examples/sales.csv`, click **date**, Ctrl-click **online** and **in_store**,
 then press **Chart** for a combined multi-series chart. `examples/todo.txt`
 shows priorities, projects, contexts, due dates and completed tasks.
+`examples/graph.dot` shows the Graphviz view and can be edited live.
 
 <details>
 <summary>First launch / welcome screen</summary>
@@ -225,6 +247,7 @@ To make ESP the default handler for Markdown and CSV files:
 xdg-mime default mdview.desktop text/markdown
 xdg-mime default mdview.desktop text/csv
 xdg-mime default mdview.desktop text/tab-separated-values
+xdg-mime default mdview.desktop text/vnd.graphviz
 ```
 
 Remove it with `./uninstall.sh`.
@@ -243,10 +266,10 @@ with Launch Services. It does not need root. Use
 `PREFIX=/Applications ./install-macos.sh` to install system-wide, or
 `PREFIX=/some/prefix ./install-macos.sh` to install elsewhere.
 
-The bundle declares Markdown, CSV, TSV, plain-text and `.todo` documents, so
-Finder's **Open With** works immediately. macOS does not let an app force itself
-to be the default for a file type; use Finder's **Get Info → Open With → Change
-All…** if you want that.
+The bundle declares Markdown, CSV, TSV, plain-text and `.todo` documents, as
+well as `.dot` and `.gv`, so Finder's **Open With** works immediately. macOS
+does not let an app force itself to be the default for a file type; use
+Finder's **Get Info → Open With → Change All…** if you want that.
 
 Remove it with `./uninstall-macos.sh`.
 
@@ -262,7 +285,7 @@ automatically. Fullscreen is <kbd>F11</kbd> on Linux and <kbd>F11</kbd> or
 | Open | <kbd>Ctrl</kbd> <kbd>O</kbd> |
 | Save | <kbd>Ctrl</kbd> <kbd>S</kbd> |
 | Save as | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>S</kbd> |
-| New document… (choose Markdown, CSV or Todo.txt) | <kbd>Ctrl</kbd> <kbd>N</kbd> |
+| New document… (choose Markdown, CSV, Todo.txt or DOT) | <kbd>Ctrl</kbd> <kbd>N</kbd> |
 | New tab (welcome screen) | <kbd>Ctrl</kbd> <kbd>T</kbd> |
 | Reload from disk | <kbd>Ctrl</kbd> <kbd>R</kbd> |
 | Close tab / close window | <kbd>Ctrl</kbd> <kbd>W</kbd> (closes the window when one tab remains) |
@@ -370,12 +393,13 @@ assets/
   icon.svg         Linux application artwork
   icon.icns        macOS bundle icon (Dock/Finder)
   icon-1024.png    macOS icon at 1024×1024
-  vendor/          marked, DOMPurify, Mermaid, KaTeX, CodeMirror, highlight.js
+  vendor/          marked, DOMPurify, Mermaid, Graphviz/Viz.js, KaTeX, CodeMirror, highlight.js
 examples/
   demo.md          Markdown feature tour
   people.csv       CSV table demo
   sales.csv        multi-column chart demo
   todo.txt         todo.txt task view demo
+  graph.dot        Graphviz graph demo
 tools/
   make-macos-icon.py  regenerates the macOS Dock icon (Pillow + numpy)
 ```

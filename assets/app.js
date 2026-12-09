@@ -235,7 +235,25 @@ async function ensureMarkdownLibs() {
     await loadScript(ASSET_BASE + 'vendor/marked.min.js');
     window.marked.setOptions({ gfm: true, breaks: false });
   }
+  await ensurePurify();
+}
+
+async function ensurePurify() {
   if (!window.DOMPurify) await loadScript(ASSET_BASE + 'vendor/purify.min.js');
+}
+
+let vizInstancePromise = null;
+async function ensureViz() {
+  await ensurePurify();
+  if (!window.Viz) await loadScript(ASSET_BASE + 'vendor/viz/viz-global.js');
+  if (!window.Viz) throw new Error('Graphviz renderer could not be loaded');
+  if (!vizInstancePromise) {
+    vizInstancePromise = window.Viz.instance().catch((error) => {
+      vizInstancePromise = null;
+      throw error;
+    });
+  }
+  return vizInstancePromise;
 }
 
 let katexStylePromise = null;
@@ -3409,6 +3427,138 @@ function scheduleRender(immediate) {
   }, delay);
 }
 
+/* ------------------------------------------------------------------ *
+ * Graphviz DOT preview
+ * ------------------------------------------------------------------ */
+const dotCache = new Map();
+const DOT_SANITIZE_CONFIG = {
+  USE_PROFILES: { svg: true, svgFilters: true },
+  FORBID_TAGS: ['script', 'foreignObject', 'iframe', 'object', 'embed'],
+};
+
+function dotEngine(source) {
+  const match = source.match(/(?:^|\s)layout\s*=\s*"?([A-Za-z0-9]+)"?/);
+  const engines = [
+    'circo',
+    'dot',
+    'fdp',
+    'neato',
+    'nop',
+    'nop1',
+    'nop2',
+    'osage',
+    'patchwork',
+    'sfdp',
+    'twopi',
+  ];
+  return match && engines.includes(match[1].toLowerCase())
+    ? match[1].toLowerCase()
+    : 'dot';
+}
+
+function dotRenderOptions(engine) {
+  return {
+    format: 'svg',
+    engine,
+    graphAttributes: {
+      bgcolor: '#ffffff',
+      fontname: 'Noto Sans',
+    },
+    nodeAttributes: { fontname: 'Noto Sans' },
+    edgeAttributes: { fontname: 'Noto Sans' },
+  };
+}
+
+function showDotError(host, error, source) {
+  host.classList.remove('loading', 'rendered');
+  host.classList.add('error');
+  host.textContent = '';
+  const title = document.createElement('div');
+  title.className = 'dot-error-title';
+  title.textContent = 'Graphviz error';
+  const detail = document.createElement('div');
+  detail.className = 'dot-error-detail';
+  detail.textContent = String((error && error.message) || error || 'Invalid DOT source');
+  const pre = document.createElement('pre');
+  const code = document.createElement('code');
+  code.textContent = source;
+  pre.appendChild(code);
+  host.append(title, detail, pre);
+}
+
+async function renderDotPreview(source, token) {
+  state.taskMap = [];
+  const previousTop = dom.previewPane.scrollTop;
+  const previousLeft = dom.previewPane.scrollLeft;
+  const view = document.createElement('div');
+  view.className = 'dot-view';
+  const graph = document.createElement('div');
+  graph.className = 'dot-graph loading';
+  graph.textContent = 'Rendering graph…';
+  const note = document.createElement('p');
+  note.className = 'dot-note';
+  view.append(graph, note);
+  dom.preview.replaceChildren(view);
+
+  if (state.resetScroll) {
+    dom.previewPane.scrollTop = 0;
+    dom.previewPane.scrollLeft = 0;
+    state.resetScroll = false;
+    state.pendingPreviewScroll = null;
+  } else if (state.pendingPreviewScroll != null) {
+    dom.previewPane.scrollTop = state.pendingPreviewScroll;
+    dom.previewPane.scrollLeft = 0;
+    state.pendingPreviewScroll = null;
+  } else {
+    dom.previewPane.scrollTop = previousTop;
+    dom.previewPane.scrollLeft = previousLeft;
+  }
+
+  const text = source == null ? '' : source;
+  if (!text.trim()) {
+    graph.classList.remove('loading');
+    graph.classList.add('empty');
+    graph.textContent = 'This DOT file is empty.';
+    note.hidden = true;
+    updateStats();
+    return;
+  }
+
+  const engine = dotEngine(text);
+  try {
+    const viz = await ensureViz();
+    if (token !== state.renderToken) return;
+    const key = engine + '\u0000' + text;
+    let svg = dotCache.get(key);
+    if (!svg) {
+      const result = viz.render(text, dotRenderOptions(engine));
+      if (result.status !== 'success') {
+        const details = (result.errors || [])
+          .map((item) => item && item.message)
+          .filter(Boolean)
+          .join('\n');
+        throw new Error(details || 'Invalid DOT source');
+      }
+      svg = window.DOMPurify.sanitize(result.output, DOT_SANITIZE_CONFIG);
+      if (!svg) throw new Error('Graphviz returned an empty diagram');
+      if (dotCache.size > 20) dotCache.clear();
+      dotCache.set(key, svg);
+    }
+    if (token !== state.renderToken) return;
+    graph.classList.remove('loading');
+    graph.classList.add('rendered');
+    graph.innerHTML = svg;
+    note.textContent =
+      'Rendered with Graphviz (' + engine + ') · click the graph to zoom';
+    updateStats();
+  } catch (error) {
+    if (token !== state.renderToken) return;
+    showDotError(graph, error, text);
+    note.textContent = 'Graphviz could not render this DOT source';
+    updateStats();
+  }
+}
+
 async function renderPreview(force, options) {
   if (!state.hasDoc) return;
   if (state.mode === 'edit' && !force) return;
@@ -3424,6 +3574,11 @@ async function renderPreview(force, options) {
 
   if (state.kind === 'todo') {
     renderTodoPreview(source);
+    return;
+  }
+
+  if (state.kind === 'dot') {
+    await renderDotPreview(source, token);
     return;
   }
 
@@ -3482,6 +3637,13 @@ async function renderPreview(force, options) {
 let statsTimer = null;
 function updateStats() {
   if (!editor) return;
+  if (state.kind === 'dot') {
+    const lines = editor.lineCount();
+    dom.statusStats.textContent =
+      formatCount(lines) + (lines === 1 ? ' line' : ' lines');
+    dom.statusRead.textContent = 'DOT · Graphviz';
+    return;
+  }
   if (state.kind === 'todo') {
     const stats = todoSummary(parseTodoSource(editor.getValue()));
     let counts = formatCount(stats.open) + ' open · ' + formatCount(stats.done) + ' done';
@@ -3534,10 +3696,18 @@ function updateStats() {
 
 function setDocumentKind(kind) {
   closeTodoDatePicker(false);
-  const next = kind === 'csv' ? 'csv' : kind === 'todo' ? 'todo' : 'markdown';
+  const next =
+    kind === 'csv'
+      ? 'csv'
+      : kind === 'todo'
+        ? 'todo'
+        : kind === 'dot'
+          ? 'dot'
+          : 'markdown';
   state.kind = next;
   const isCsv = next === 'csv';
   const isTodo = next === 'todo';
+  const isDot = next === 'dot';
   state.csvStats = null;
   state.csvSort = null;
   state.csvActiveColumn = null;
@@ -3548,13 +3718,20 @@ function setDocumentKind(kind) {
   if (dom.chartOverlay && !dom.chartOverlay.hidden) closeCsvChart();
   document.body.classList.toggle('document-csv', isCsv);
   document.body.classList.toggle('document-todo', isTodo);
+  document.body.classList.toggle('document-dot', isDot);
 
   if (editor) {
     editor.setOption('mode', next === 'markdown' ? MARKDOWN_MODE : null);
     editor.setOption('lineWrapping', !isCsv);
     editor.setOption(
       'extraKeys',
-      isCsv ? CSV_EXTRA_KEYS : isTodo ? TODO_EXTRA_KEYS : MARKDOWN_EXTRA_KEYS
+      isCsv
+        ? CSV_EXTRA_KEYS
+        : isTodo
+          ? TODO_EXTRA_KEYS
+          : isDot
+            ? DOT_EXTRA_KEYS
+            : MARKDOWN_EXTRA_KEYS
     );
   }
 
@@ -3695,6 +3872,11 @@ const CSV_EXTRA_KEYS = {
 };
 
 const TODO_EXTRA_KEYS = {
+  Tab: (cm) => cm.execCommand('indentMore'),
+  'Shift-Tab': (cm) => cm.execCommand('indentLess'),
+};
+
+const DOT_EXTRA_KEYS = {
   Tab: (cm) => cm.execCommand('indentMore'),
   'Shift-Tab': (cm) => cm.execCommand('indentLess'),
 };
@@ -3903,7 +4085,7 @@ function handlePreviewClick(event) {
 
   const anchor = event.target.closest('a');
   if (anchor) {
-    const href = anchor.getAttribute('href') || '';
+    const href = anchor.getAttribute('href') || anchor.getAttribute('xlink:href') || '';
     if (!href || href.startsWith('#')) return;
     event.preventDefault();
     const url = resolveUrl(href);
@@ -3914,11 +4096,21 @@ function handlePreviewClick(event) {
     }
     if (url.protocol === 'file:') {
       const path = decodeURIComponent(url.pathname);
-      if (/\.(md|markdown|mdown|mkd|mdx|txt|csv|tsv|tab|todo|todotxt)$/i.test(path)) {
+      if (/\.(md|markdown|mdown|mkd|mdx|txt|csv|tsv|tab|todo|todotxt|dot|gv)$/i.test(path)) {
         native.send('open-path', { uri: url.href });
       } else {
         native.send('open-external', { uri: url.href });
       }
+    }
+    return;
+  }
+
+  const dotGraph = event.target.closest('#preview .dot-graph');
+  if (dotGraph && !dotGraph.classList.contains('error') && !dotGraph.classList.contains('empty')) {
+    const svg = dotGraph.querySelector('svg');
+    if (svg) {
+      event.preventDefault();
+      openViewer(svg);
     }
     return;
   }
@@ -5527,7 +5719,14 @@ window.mdtool = {
     state.docName = data.name || 'Untitled';
     state.baseHref = data.baseHref || state.cwdHref || '';
     dom.base.href = state.baseHref;
-    const kind = data.kind === 'csv' ? 'csv' : data.kind === 'todo' ? 'todo' : 'markdown';
+    const kind =
+      data.kind === 'csv'
+        ? 'csv'
+        : data.kind === 'todo'
+          ? 'todo'
+          : data.kind === 'dot'
+            ? 'dot'
+            : 'markdown';
     if (!preserve) state.todoDraft = '';
     if (kind !== 'todo') {
       state.todoQuery = '';
@@ -5591,7 +5790,13 @@ window.mdtool = {
     state.pendingSave = null;
 
     const nextKind =
-      data.kind === 'csv' ? 'csv' : data.kind === 'todo' ? 'todo' : (data.kind === 'markdown' ? 'markdown' : state.kind);
+      data.kind === 'csv'
+        ? 'csv'
+        : data.kind === 'todo'
+          ? 'todo'
+          : data.kind === 'dot'
+            ? 'dot'
+            : (data.kind === 'markdown' ? 'markdown' : state.kind);
     const kindChanged = nextKind !== state.kind;
 
     if (data.path) {
@@ -5780,6 +5985,10 @@ window.mdtool = {
         input.removeAttribute('title');
       });
       clone.querySelectorAll('.csv-chart').forEach((button) => button.remove());
+      clone.querySelectorAll('.dot-note').forEach((note) => note.remove());
+      clone.querySelectorAll('.dot-graph').forEach((graph) => {
+        graph.classList.remove('loading', 'empty');
+      });
       clone.querySelectorAll('.csv-table th').forEach((th) => {
         const label = th.querySelector('.csv-sort-label');
         if (label) th.textContent = label.textContent;

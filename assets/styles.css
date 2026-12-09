@@ -1888,6 +1888,85 @@ html[data-theme="dark"] .todo-date-pop {
   .todo-add-btn { padding: 6px 11px; }
 }
 
+/* ---------- Graphviz DOT preview ---------- */
+body.document-dot #preview {
+  max-width: 1100px;
+  padding: 40px 44px 120px;
+}
+body.mode-preview.document-dot #preview {
+  max-width: 1200px;
+  padding-top: 56px;
+}
+.dot-view {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dot-graph {
+  min-height: 220px;
+  padding: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #ffffff;
+  overflow: auto;
+  cursor: zoom-in;
+}
+.dot-graph svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.dot-graph.loading,
+.dot-graph.empty {
+  color: var(--text-dim);
+  font-size: 13px;
+  cursor: default;
+}
+.dot-graph.loading { color: var(--text-faint); }
+.dot-graph.error {
+  display: block;
+  cursor: default;
+  border-color: color-mix(in srgb, var(--danger) 35%, var(--border));
+  background: var(--bg);
+}
+.dot-error-title {
+  margin-bottom: 6px;
+  color: var(--danger);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+.dot-error-detail {
+  margin-bottom: 10px;
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+.dot-graph pre {
+  max-height: 320px;
+  margin: 0;
+  overflow: auto;
+  text-align: left;
+}
+.dot-graph pre code {
+  white-space: pre;
+}
+.dot-note {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  text-align: center;
+}
+
+@media (max-width: 620px) {
+  body.document-dot #preview { padding: 28px 20px 100px; }
+  .dot-graph { padding: 10px; }
+}
+
 /* ---------- Toasts ---------- */
 .toast-host {
   position: fixed;
