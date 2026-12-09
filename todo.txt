@@ -1,0 +1,2 @@
+(B) Windows support
+(C) Round corners in Ubuntu
