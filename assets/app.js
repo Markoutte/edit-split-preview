@@ -3851,35 +3851,12 @@ function cleanupDotNetwork() {
   }
 }
 
-function updateDotStatus() {
-  if (!dotCurrent) return;
-  const { graph, status } = dotCurrent;
-  const layoutLabel =
-    dotLayoutChoice === 'graphviz'
-      ? 'Graphviz · ' + graph.engine
-      : dotLayoutChoice === 'force'
-        ? 'Force-directed'
-        : dotLayoutChoice === 'hierarchical'
-          ? 'Hierarchical'
-          : 'Circular';
-  status.textContent =
-    formatCount(graph.nodes.length) +
-    (graph.nodes.length === 1 ? ' node' : ' nodes') +
-    ' · ' +
-    formatCount(graph.edges.length) +
-    (graph.edges.length === 1 ? ' edge' : ' edges') +
-    ' · ' +
-    layoutLabel +
-    ' · drag to pan, scroll to zoom';
-}
-
 function mountDotNetwork() {
   if (!dotCurrent) return;
   cleanupDotNetwork();
-  const { graph, canvas, layoutSelect } = dotCurrent;
+  const { graph, canvas } = dotCurrent;
   const layout = dotLayoutChoice;
   dotCurrent.layout = layout;
-  if (layoutSelect) layoutSelect.value = layout;
   canvas.className = 'dot-canvas';
   canvas.textContent = '';
 
@@ -3930,7 +3907,8 @@ function mountDotNetwork() {
     });
     dotResizeObserver.observe(canvas);
   }
-  updateDotStatus();
+  syncDotControls();
+  updateStats();
 }
 
 function dotSearchData(graph) {
@@ -3970,9 +3948,80 @@ function dotSearchData(graph) {
   return items;
 }
 
+function dotLayoutShortLabel() {
+  switch (dotLayoutChoice) {
+    case 'hierarchical':
+      return 'Hierarchical';
+    case 'force':
+      return 'Force';
+    case 'circular':
+      return 'Circular';
+    default:
+      return 'Graphviz';
+  }
+}
+
+function dotLayoutLabel() {
+  if (dotLayoutChoice !== 'graphviz') return dotLayoutShortLabel();
+  const engine = dotCurrent && dotCurrent.graph ? dotCurrent.graph.engine : null;
+  return engine ? 'Graphviz · ' + engine : 'Graphviz';
+}
+
+function updateDotLayoutPanel() {
+  if (!dom.dotLayoutPanel) return;
+  dom.dotLayoutPanel.querySelectorAll('[data-dot-layout]').forEach((button) => {
+    const active =
+      button.getAttribute('data-dot-layout') === dotLayoutChoice;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+}
+
+function closeDotPanels() {
+  if (dom.dotLayoutPanel) dom.dotLayoutPanel.hidden = true;
+  if (dom.dotSearchPanel) dom.dotSearchPanel.hidden = true;
+  if (dom.dotLayoutBtn) dom.dotLayoutBtn.setAttribute('aria-expanded', 'false');
+  if (dom.dotSearchBtn) dom.dotSearchBtn.setAttribute('aria-expanded', 'false');
+}
+
+function openDotLayoutPanel() {
+  if (!dotCurrent || !dom.dotLayoutPanel) return;
+  closeCsvPanel();
+  closeDotPanels();
+  updateDotLayoutPanel();
+  dom.dotLayoutPanel.hidden = false;
+  dom.dotLayoutBtn.setAttribute('aria-expanded', 'true');
+  const active =
+    dom.dotLayoutPanel.querySelector('.dot-layout-option.is-active') ||
+    dom.dotLayoutPanel.querySelector('.dot-layout-option');
+  if (active) active.focus({ preventScroll: true });
+}
+
+function toggleDotLayoutPanel() {
+  if (!dom.dotLayoutPanel) return;
+  if (dom.dotLayoutPanel.hidden) openDotLayoutPanel();
+  else closeDotPanels();
+}
+
+function openDotSearchPanel() {
+  if (!dotCurrent || !dom.dotSearchPanel) return;
+  closeCsvPanel();
+  closeDotPanels();
+  dom.dotSearchPanel.hidden = false;
+  dom.dotSearchBtn.setAttribute('aria-expanded', 'true');
+  dom.dotSearchInput.focus({ preventScroll: true });
+  if (dom.dotSearchInput.value.trim()) renderDotSearchResults();
+}
+
+function toggleDotSearchPanel() {
+  if (!dom.dotSearchPanel) return;
+  if (dom.dotSearchPanel.hidden) openDotSearchPanel();
+  else closeDotPanels();
+}
+
 function updateDotSearchActive() {
-  if (!dotCurrent || !dotCurrent.searchResults) return;
-  const buttons = dotCurrent.searchResults.querySelectorAll('.dot-search-result');
+  if (!dotCurrent || !dom.dotSearchResults) return;
+  const buttons = dom.dotSearchResults.querySelectorAll('.dot-search-result');
   buttons.forEach((button, index) => {
     button.classList.toggle('is-active', index === dotCurrent.searchActive);
   });
@@ -3981,25 +4030,25 @@ function updateDotSearchActive() {
 }
 
 function renderDotSearchResults() {
-  if (!dotCurrent || !dotCurrent.searchInput || !dotCurrent.searchResults) return;
-  const query = dotCurrent.searchInput.value.trim().toLowerCase();
-  dotCurrent.searchResults.replaceChildren();
+  if (!dotCurrent || !dom.dotSearchInput || !dom.dotSearchResults) return;
+  const query = dom.dotSearchInput.value.trim().toLowerCase();
+  dom.dotSearchResults.replaceChildren();
   dotCurrent.searchMatches = [];
   dotCurrent.searchActive = -1;
   if (!query) {
-    dotCurrent.searchResults.hidden = true;
+    dom.dotSearchResults.hidden = true;
     return;
   }
-  const matches = dotCurrent.searchItems
+  const matches = (dotCurrent.searchItems || [])
     .filter((item) => item.search.includes(query))
-    .slice(0, 12);
+    .slice(0, 20);
   dotCurrent.searchMatches = matches;
   if (!matches.length) {
     const empty = document.createElement('div');
     empty.className = 'dot-search-empty';
     empty.textContent = 'No matching nodes or edges';
-    dotCurrent.searchResults.appendChild(empty);
-    dotCurrent.searchResults.hidden = false;
+    dom.dotSearchResults.appendChild(empty);
+    dom.dotSearchResults.hidden = false;
     return;
   }
   dotCurrent.searchActive = 0;
@@ -4025,15 +4074,16 @@ function renderDotSearchResults() {
       event.preventDefault();
       chooseDotSearchResult(item);
     });
-    dotCurrent.searchResults.appendChild(button);
+    dom.dotSearchResults.appendChild(button);
   });
-  dotCurrent.searchResults.hidden = false;
+  dom.dotSearchResults.hidden = false;
   updateDotSearchActive();
 }
 
 function chooseDotSearchResult(item) {
   if (!dotCurrent || !dotNetwork) return;
-  dotCurrent.searchResults.hidden = true;
+  closeDotPanels();
+  if (dom.dotSearchBtn) dom.dotSearchBtn.focus({ preventScroll: true });
   if (item.type === 'node') {
     dotNetwork.selectNodes([item.id]);
     dotNetwork.focus(item.id, {
@@ -4052,128 +4102,55 @@ function chooseDotSearchResult(item) {
   dotNetwork.once('animationFinished', saveDotView);
 }
 
-function buildDotToolbar() {
-  if (!dotCurrent) return;
-  const { toolbar, graph } = dotCurrent;
-  toolbar.replaceChildren();
-
-  const layoutControl = document.createElement('label');
-  layoutControl.className = 'dot-layout-control';
-  const layoutText = document.createElement('span');
-  layoutText.textContent = 'Layout';
-  const layoutSelect = document.createElement('select');
-  layoutSelect.setAttribute('aria-label', 'Graph layout');
-  [
-    ['graphviz', 'Graphviz'],
-    ['hierarchical', 'Hierarchical'],
-    ['force', 'Force-directed'],
-    ['circular', 'Circular'],
-  ].forEach(([value, label]) => {
-    const option = document.createElement('option');
-    option.value = value;
-    option.textContent = label;
-    layoutSelect.appendChild(option);
+function dotZoom(factor) {
+  if (!dotNetwork) return;
+  const scale = Math.max(0.1, Math.min(4, dotNetwork.getScale() * factor));
+  dotNetwork.moveTo({
+    position: dotNetwork.getViewPosition(),
+    scale,
+    animation: { duration: 180, easingFunction: 'easeInOutQuad' },
   });
-  layoutSelect.value = dotLayoutChoice;
-  layoutSelect.addEventListener('change', () => {
-    dotLayoutChoice = layoutSelect.value;
+}
+
+function dotFit() {
+  if (!dotNetwork) return;
+  dotPersist = null;
+  dotNetwork.fit({
+    maxZoomLevel: 1.5,
+    animation: { duration: 300, easingFunction: 'easeInOutQuad' },
+  });
+}
+
+function setupDotControls() {
+  if (!dom.dotLayoutBtn) return;
+  dom.dotLayoutBtn.addEventListener('click', toggleDotLayoutPanel);
+  dom.dotSearchBtn.addEventListener('click', toggleDotSearchPanel);
+  dom.dotZoomOut.addEventListener('click', () => dotZoom(0.8));
+  dom.dotZoomIn.addEventListener('click', () => dotZoom(1.25));
+  dom.dotFit.addEventListener('click', dotFit);
+
+  dom.dotLayoutPanel.addEventListener('click', (event) => {
+    const option = event.target.closest('[data-dot-layout]');
+    if (!option) return;
+    const value = option.getAttribute('data-dot-layout');
+    if (!['graphviz', 'hierarchical', 'force', 'circular'].includes(value)) return;
+    dotLayoutChoice = value;
     dotPersist = null;
-    mountDotNetwork();
+    closeDotPanels();
+    if (dotNetwork) mountDotNetwork();
+    updateStats();
   });
-  layoutControl.append(layoutText, layoutSelect);
 
-  const search = document.createElement('div');
-  search.className = 'dot-search';
-  const searchInput = document.createElement('input');
-  searchInput.type = 'search';
-  searchInput.className = 'dot-search-input';
-  searchInput.placeholder = 'Find node or edge…';
-  searchInput.setAttribute('aria-label', 'Find node or edge');
-  searchInput.autocomplete = 'off';
-  searchInput.spellcheck = false;
-  const searchResults = document.createElement('div');
-  searchResults.className = 'dot-search-results';
-  searchResults.hidden = true;
-  search.append(searchInput, searchResults);
-
-  const nav = document.createElement('div');
-  nav.className = 'dot-nav';
-  const zoomOut = document.createElement('button');
-  zoomOut.type = 'button';
-  zoomOut.textContent = '−';
-  zoomOut.title = 'Zoom out';
-  zoomOut.setAttribute('aria-label', 'Zoom out');
-  const zoomIn = document.createElement('button');
-  zoomIn.type = 'button';
-  zoomIn.textContent = '+';
-  zoomIn.title = 'Zoom in';
-  zoomIn.setAttribute('aria-label', 'Zoom in');
-  const fit = document.createElement('button');
-  fit.type = 'button';
-  fit.className = 'wide';
-  fit.textContent = 'Fit';
-  fit.title = 'Fit graph to view';
-  zoomOut.addEventListener('click', () => {
-    if (!dotNetwork) return;
-    const scale = Math.max(0.1, dotNetwork.getScale() * 0.8);
-    dotNetwork.moveTo({
-      position: dotNetwork.getViewPosition(),
-      scale,
-      animation: { duration: 180, easingFunction: 'easeInOutQuad' },
-    });
-  });
-  zoomIn.addEventListener('click', () => {
-    if (!dotNetwork) return;
-    const scale = Math.min(4, dotNetwork.getScale() * 1.25);
-    dotNetwork.moveTo({
-      position: dotNetwork.getViewPosition(),
-      scale,
-      animation: { duration: 180, easingFunction: 'easeInOutQuad' },
-    });
-  });
-  fit.addEventListener('click', () => {
-    if (!dotNetwork) return;
-    dotPersist = null;
-    dotNetwork.fit({
-      maxZoomLevel: 1.5,
-      animation: { duration: 300, easingFunction: 'easeInOutQuad' },
-    });
-  });
-  nav.append(zoomOut, zoomIn, fit);
-
-  toolbar.append(layoutControl, search, nav);
-
-  dotCurrent.layoutSelect = layoutSelect;
-  dotCurrent.searchInput = searchInput;
-  dotCurrent.searchResults = searchResults;
-  dotCurrent.searchItems = dotSearchData(graph);
-  dotCurrent.searchMatches = [];
-  dotCurrent.searchActive = -1;
-
-  searchInput.addEventListener('input', renderDotSearchResults);
-  searchInput.addEventListener('focus', () => {
-    if (searchInput.value.trim()) renderDotSearchResults();
-  });
-  searchInput.addEventListener('blur', () => {
-    window.setTimeout(() => {
-      if (!dotCurrent || !dotCurrent.searchResults) return;
-      if (!dotCurrent.searchResults.contains(document.activeElement)) {
-        dotCurrent.searchResults.hidden = true;
-      }
-    }, 120);
-  });
-  searchInput.addEventListener('keydown', (event) => {
+  dom.dotSearchInput.addEventListener('input', renderDotSearchResults);
+  dom.dotSearchInput.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      if (!searchResults.hidden) {
-        searchResults.hidden = true;
-      } else {
-        searchInput.value = '';
-      }
+      closeDotPanels();
+      dom.dotSearchBtn.focus({ preventScroll: true });
       return;
     }
-    if (!dotCurrent.searchMatches.length) return;
+    if (!dotCurrent || !dotCurrent.searchMatches.length) return;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       dotCurrent.searchActive =
@@ -4191,6 +4168,54 @@ function buildDotToolbar() {
       if (item) chooseDotSearchResult(item);
     }
   });
+
+  document.addEventListener(
+    'mousedown',
+    (event) => {
+      if (dom.dotLayoutPanel.hidden && dom.dotSearchPanel.hidden) return;
+      if (
+        event.target.closest(
+          '#dot-layout-panel, #dot-layout-btn, #dot-search-panel, #dot-search-btn'
+        )
+      ) {
+        return;
+      }
+      closeDotPanels();
+    },
+    true
+  );
+}
+
+function syncDotControls() {
+  if (!dom.dotLayoutBtn) return;
+  const isDot = state.kind === 'dot';
+  const buttons = [
+    dom.dotLayoutBtn,
+    dom.dotSearchBtn,
+    dom.dotZoomOut,
+    dom.dotZoomIn,
+    dom.dotFit,
+  ];
+  buttons.forEach((button) => {
+    button.hidden = !isDot;
+  });
+  if (!isDot) {
+    closeDotPanels();
+    if (dom.dotSearchInput) dom.dotSearchInput.value = '';
+    if (dom.dotSearchResults) {
+      dom.dotSearchResults.replaceChildren();
+      dom.dotSearchResults.hidden = true;
+    }
+    return;
+  }
+  const hasGraph = !!(dotCurrent && dotCurrent.graph);
+  dom.dotLayoutBtn.disabled = !hasGraph;
+  dom.dotSearchBtn.disabled = !hasGraph;
+  dom.dotZoomOut.disabled = !dotNetwork;
+  dom.dotZoomIn.disabled = !dotNetwork;
+  dom.dotFit.disabled = !dotNetwork;
+  dom.dotLayoutBtn.title = 'Graph layout: ' + dotLayoutLabel();
+  updateDotLayoutPanel();
 }
 
 function showDotError(host, error, source) {
@@ -4230,6 +4255,8 @@ async function renderDotPreview(source, token) {
   state.taskMap = [];
   cleanupDotNetwork();
   dotCurrent = null;
+  closeDotPanels();
+  syncDotControls();
   const resetView = state.resetScroll;
   if (resetView) dotPersist = null;
   const previousTop = dom.previewPane.scrollTop;
@@ -4237,14 +4264,10 @@ async function renderDotPreview(source, token) {
 
   const view = document.createElement('div');
   view.className = 'dot-view';
-  const toolbar = document.createElement('div');
-  toolbar.className = 'dot-toolbar';
   const canvas = document.createElement('div');
   canvas.className = 'dot-canvas loading';
   canvas.textContent = 'Building graph…';
-  const status = document.createElement('div');
-  status.className = 'dot-status';
-  view.append(toolbar, canvas, status);
+  view.appendChild(canvas);
   dom.preview.replaceChildren(view);
 
   if (state.resetScroll) {
@@ -4266,6 +4289,7 @@ async function renderDotPreview(source, token) {
     canvas.classList.remove('loading');
     canvas.classList.add('empty');
     canvas.textContent = 'This DOT file is empty.';
+    syncDotControls();
     updateStats();
     return;
   }
@@ -4288,27 +4312,33 @@ async function renderDotPreview(source, token) {
       canvas.classList.remove('loading');
       canvas.classList.add('empty');
       canvas.textContent = 'This DOT file has no nodes.';
+      syncDotControls();
       updateStats();
       return;
     }
     if (token !== state.renderToken) return;
     dotCurrent = {
       graph,
-      toolbar,
       canvas,
-      status,
       layout: dotLayoutChoice,
+      searchItems: dotSearchData(graph),
+      searchMatches: [],
+      searchActive: -1,
     };
-    buildDotToolbar();
+    if (!dom.dotSearchInput.value.trim()) {
+      dom.dotSearchResults.hidden = true;
+    } else if (!dom.dotSearchPanel.hidden) {
+      renderDotSearchResults();
+    }
+    syncDotControls();
     mountDotNetwork();
-    updateStats();
   } catch (error) {
     if (token !== state.renderToken) return;
     cleanupDotNetwork();
     dotCurrent = null;
-    toolbar.replaceChildren();
+    closeDotPanels();
     showDotError(canvas, error, text);
-    status.textContent = '';
+    syncDotControls();
     updateStats();
   }
 }
@@ -4392,10 +4422,22 @@ let statsTimer = null;
 function updateStats() {
   if (!editor) return;
   if (state.kind === 'dot') {
-    const lines = editor.lineCount();
-    dom.statusStats.textContent =
-      formatCount(lines) + (lines === 1 ? ' line' : ' lines');
-    dom.statusRead.textContent = 'DOT · Graphviz';
+    if (dotCurrent && dotCurrent.graph) {
+      const nodes = dotCurrent.graph.nodes.length;
+      const edges = dotCurrent.graph.edges.length;
+      dom.statusStats.textContent =
+        formatCount(nodes) +
+        (nodes === 1 ? ' node' : ' nodes') +
+        ' · ' +
+        formatCount(edges) +
+        (edges === 1 ? ' edge' : ' edges');
+      dom.statusRead.textContent = 'DOT · ' + dotLayoutShortLabel();
+    } else {
+      const lines = editor.lineCount();
+      dom.statusStats.textContent =
+        formatCount(lines) + (lines === 1 ? ' line' : ' lines');
+      dom.statusRead.textContent = 'DOT';
+    }
     return;
   }
   if (state.kind === 'todo') {
@@ -4504,6 +4546,8 @@ function setDocumentKind(kind) {
     state.todoDom = null;
     state.todoFocusLine = null;
   }
+  if (!isDot) closeDotPanels();
+  syncDotControls();
   updateStats();
 }
 
@@ -6128,6 +6172,7 @@ function closeOverlays() {
   dom.shortcuts.hidden = true;
   dom.lightbox.hidden = true;
   closeNewDocumentPicker();
+  closeDotPanels();
 
   if (hadViewer) {
     endViewerDrag(null);
@@ -6244,6 +6289,7 @@ function csvSettingsChanged() {
 function setCsvPanel(open) {
   if (!dom.csvPanel) return;
   const show = !!open && state.kind === 'csv';
+  if (show) closeDotPanels();
   dom.csvPanel.hidden = !show;
   if (dom.csvSettingsBtn) {
     dom.csvSettingsBtn.setAttribute('aria-expanded', String(show));
@@ -6850,6 +6896,11 @@ function setupKeyboard() {
     }
 
     if (key === 'Escape') {
+      if (dom.dotLayoutPanel && (!dom.dotLayoutPanel.hidden || !dom.dotSearchPanel.hidden)) {
+        event.preventDefault();
+        closeDotPanels();
+        return;
+      }
       if (dom.newDocOverlay && !dom.newDocOverlay.hidden) {
         event.preventDefault();
         closeNewDocumentPicker();
@@ -6907,6 +6958,15 @@ function cacheDom() {
   dom.viewerClose = document.getElementById('viewer-close');
   dom.shortcuts = document.getElementById('shortcuts');
   dom.newDocOverlay = document.getElementById('new-doc-overlay');
+  dom.dotLayoutBtn = document.getElementById('dot-layout-btn');
+  dom.dotSearchBtn = document.getElementById('dot-search-btn');
+  dom.dotZoomOut = document.getElementById('dot-zoom-out-btn');
+  dom.dotZoomIn = document.getElementById('dot-zoom-in-btn');
+  dom.dotFit = document.getElementById('dot-fit-btn');
+  dom.dotLayoutPanel = document.getElementById('dot-layout-panel');
+  dom.dotSearchPanel = document.getElementById('dot-search-panel');
+  dom.dotSearchInput = document.getElementById('dot-search-input');
+  dom.dotSearchResults = document.getElementById('dot-search-results');
   dom.csvSettingsBtn = document.getElementById('csv-settings-btn');
   dom.csvFilterBtn = document.getElementById('csv-filter-btn');
   dom.csvFilterLabel = document.getElementById('csv-filter-label');
@@ -6955,6 +7015,8 @@ function boot() {
   setupCsvSettings();
   setupCsvChart();
   setupCsvFilters();
+  setupDotControls();
+  syncDotControls();
 
   setSplit(state.split, false);
   applyMode(state.mode, { persist: false, notify: false });

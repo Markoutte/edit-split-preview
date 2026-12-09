@@ -46,11 +46,11 @@ Electron, no Node runtime, no network access required.
   age or alphabetically. Completed tasks stay in the file and are styled as
   done instead of disappearing.
 - **Graphviz DOT** files (`.dot`, `.gv`) open in an interactive Vis.js
-  network. Drag to pan, scroll or use the toolbar to zoom and fit, switch
-  between Graphviz, hierarchical, force-directed and circular layouts, and
-  search for a node or edge to focus it. The `layout=` attribute selects the
-  Graphviz engine used by the Graphviz layout. Invalid DOT shows the Graphviz
-  error and the source.
+  network. Drag to pan, scroll or use the status-bar buttons to zoom and fit,
+  switch between Graphviz, hierarchical, force-directed and circular layouts,
+  and search for a node or edge to focus it. The `layout=` attribute selects
+  the Graphviz engine used by the Graphviz layout. Invalid DOT shows the
+  Graphviz error and the source.
 - Light and dark reading themes, 60–300 % zoom.
 
 **Editing**
@@ -153,13 +153,15 @@ pane. Graphviz parses the source and provides the default layout; Vis.js
 handles drawing, dragging, selection and zooming.
 
 - **Layouts:** choose Graphviz, hierarchical, force-directed or circular from
-  the toolbar. The Graphviz option honours the `layout=` attribute
-  (`dot`, `neato`, `fdp`, `sfdp`, `twopi`, `circo`, `osage` or `patchwork`).
-- **Navigation:** drag to pan, scroll to zoom, and use the toolbar's zoom
-  in/out and **Fit** buttons.
-- **Search:** the search field matches node labels, node IDs, edge labels and
-  both endpoints. Selecting a result highlights it and moves the view to the
-  node or edge.
+  the **Layout** button in the status bar. The Graphviz option honours the
+  `layout=` attribute (`dot`, `neato`, `fdp`, `sfdp`, `twopi`, `circo`,
+  `osage` or `patchwork`).
+- **Navigation:** drag to pan, scroll to zoom, and use the status-bar **−**,
+  **+** and **Fit** buttons.
+- **Search:** the **Find** button opens a search panel matching node labels,
+  node IDs, edge labels and both endpoints. Selecting a result highlights it
+  and moves the view to the node or edge.
+- The status bar shows the node/edge count and the active layout.
 - Graphviz defaults are preserved. The canvas, default node fills, borders,
   labels and edges follow the app theme; colors explicitly set in the DOT
   source are kept.

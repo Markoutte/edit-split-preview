@@ -78,6 +78,33 @@
       <span id="status-stats">0 words</span>
       <span class="status-sep" aria-hidden="true">·</span>
       <span id="status-read">Markdown</span>
+      <button id="dot-layout-btn" class="status-btn" type="button" hidden
+              aria-haspopup="dialog" aria-expanded="false" aria-controls="dot-layout-panel"
+              title="Graph layout">
+        <svg class="status-dot-icon" viewBox="0 0 12 12" aria-hidden="true" fill="none"
+             stroke="currentColor" stroke-width="1.2">
+          <rect x="1" y="1" width="4" height="3" rx="1"/>
+          <rect x="7" y="8" width="4" height="3" rx="1"/>
+          <path d="M5 2.5h2v7"/>
+        </svg>
+        Layout
+      </button>
+      <button id="dot-search-btn" class="status-btn" type="button" hidden
+              aria-haspopup="dialog" aria-expanded="false" aria-controls="dot-search-panel"
+              title="Find a node or edge">
+        <svg class="status-dot-icon" viewBox="0 0 12 12" aria-hidden="true" fill="none"
+             stroke="currentColor" stroke-width="1.3">
+          <circle cx="5" cy="5" r="3.2"/>
+          <path d="m7.5 7.5 2.6 2.6"/>
+        </svg>
+        Find
+      </button>
+      <button id="dot-zoom-out-btn" class="status-btn" type="button" hidden
+              title="Zoom out" aria-label="Zoom out">−</button>
+      <button id="dot-zoom-in-btn" class="status-btn" type="button" hidden
+              title="Zoom in" aria-label="Zoom in">+</button>
+      <button id="dot-fit-btn" class="status-btn" type="button" hidden
+              title="Fit graph to view">Fit</button>
       <button id="csv-filter-btn" class="status-btn" type="button" hidden
               title="Show column filters" aria-expanded="false">
         <svg class="status-filter-icon" viewBox="0 0 12 12" aria-hidden="true">
@@ -142,6 +169,34 @@
     <div class="csv-panel-foot">
       <button id="csv-reset" class="csv-reset" type="button">Reset defaults</button>
     </div>
+  </div>
+
+  <div id="dot-layout-panel" class="dot-panel dot-layout-panel" hidden
+       role="dialog" aria-label="Graph layout">
+    <p class="dot-panel-title">Graph layout</p>
+    <div class="dot-layout-options">
+      <button type="button" class="dot-layout-option" data-dot-layout="graphviz">
+        Graphviz<i class="dot-layout-check" aria-hidden="true">✓</i>
+      </button>
+      <button type="button" class="dot-layout-option" data-dot-layout="hierarchical">
+        Hierarchical<i class="dot-layout-check" aria-hidden="true">✓</i>
+      </button>
+      <button type="button" class="dot-layout-option" data-dot-layout="force">
+        Force-directed<i class="dot-layout-check" aria-hidden="true">✓</i>
+      </button>
+      <button type="button" class="dot-layout-option" data-dot-layout="circular">
+        Circular<i class="dot-layout-check" aria-hidden="true">✓</i>
+      </button>
+    </div>
+  </div>
+
+  <div id="dot-search-panel" class="dot-panel dot-search-panel" hidden
+       role="dialog" aria-label="Find node or edge">
+    <input id="dot-search-input" class="dot-search-input" type="search"
+           placeholder="Find node or edge…" aria-label="Find node or edge"
+           autocomplete="off" spellcheck="false">
+    <div id="dot-search-results" class="dot-search-results" hidden></div>
+    <p class="dot-panel-hint">Match node labels, IDs, edge labels and endpoints.</p>
   </div>
 
   <div id="chart-overlay" class="overlay chart-overlay" hidden>

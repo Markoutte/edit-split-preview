@@ -1902,42 +1902,80 @@ body.mode-preview.document-dot #preview {
   flex-direction: column;
   gap: 8px;
 }
-.dot-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+.status-dot-icon {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
 }
-.dot-layout-control {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-dim);
-  font-size: 11.5px;
-  white-space: nowrap;
+.status-btn:disabled { opacity: 0.42; cursor: default; }
+.status-btn:disabled:hover {
+  background: transparent;
+  color: var(--text-faint);
 }
-.dot-layout-control select {
-  height: 29px;
-  padding: 0 8px;
+
+.dot-panel {
+  position: fixed;
+  right: 16px;
+  bottom: 44px;
+  z-index: 60;
+  width: 300px;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 70px);
+  overflow: auto;
+  padding: 12px 12px 10px;
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: 10px;
   background: var(--bg);
   color: var(--text);
+  box-shadow: var(--shadow);
+}
+.dot-panel[hidden] { display: none; }
+.dot-layout-panel { width: 210px; }
+.dot-panel-title {
+  margin: 0 0 8px;
+  color: var(--text-dim);
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.dot-layout-options {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dot-layout-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
   font: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
+  text-align: left;
   cursor: pointer;
+}
+.dot-layout-option:hover,
+.dot-layout-option:focus-visible {
+  background: var(--bg-hover);
   outline: none;
 }
-.dot-layout-control select:hover { border-color: var(--border-strong); }
-.dot-layout-control select:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--selection);
+.dot-layout-option.is-active {
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+  color: var(--accent);
+  font-weight: 600;
 }
-.dot-search {
-  position: relative;
-  flex: 1 1 180px;
-  min-width: 160px;
+.dot-layout-check {
+  opacity: 0;
+  font-size: 11px;
+  font-style: normal;
 }
+.dot-layout-option.is-active .dot-layout-check { opacity: 1; }
 .dot-search-input {
   width: 100%;
   height: 29px;
@@ -1957,18 +1995,9 @@ body.mode-preview.document-dot #preview {
   box-shadow: 0 0 0 3px var(--selection);
 }
 .dot-search-results {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  right: 0;
-  z-index: 40;
-  max-height: 280px;
+  margin-top: 6px;
+  max-height: 240px;
   overflow: auto;
-  padding: 4px;
-  border: 1px solid var(--border-strong);
-  border-radius: 9px;
-  background: var(--bg);
-  box-shadow: var(--shadow);
 }
 .dot-search-results[hidden] { display: none; }
 .dot-search-result {
@@ -2030,33 +2059,11 @@ body.mode-preview.document-dot #preview {
   font-size: 11.5px;
   text-align: center;
 }
-.dot-nav {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--bg-subtle);
-}
-.dot-nav button {
-  height: 25px;
-  min-width: 28px;
-  padding: 0 6px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-dim);
-  font: inherit;
-  font-size: 14px;
-  line-height: 1;
-  cursor: pointer;
-}
-.dot-nav button.wide { font-size: 10.5px; font-weight: 650; }
-.dot-nav button:hover { background: var(--bg-hover); color: var(--text); }
-.dot-nav button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+.dot-panel-hint {
+  margin: 8px 0 0;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  line-height: 1.4;
 }
 .dot-canvas {
   position: relative;
@@ -2096,12 +2103,6 @@ body.mode-preview.document-dot #preview {
   font-size: 11.5px !important;
   line-height: 1.4 !important;
   white-space: pre-line;
-}
-.dot-status {
-  margin: 2px 2px 0;
-  color: var(--text-faint);
-  font-size: 11px;
-  line-height: 1.4;
 }
 .dot-error-title {
   margin-bottom: 6px;
@@ -2147,8 +2148,7 @@ body.mode-preview.document-dot #preview {
 @media (max-width: 620px) {
   body.document-dot #preview { padding: 24px 16px 90px; }
   .dot-canvas { height: 52vh; min-height: 300px; }
-  .dot-toolbar { gap: 6px; }
-  .dot-nav button { min-width: 26px; }
+  .dot-panel { right: 10px; bottom: 40px; }
 }
 
 /* ---------- Toasts ---------- */
