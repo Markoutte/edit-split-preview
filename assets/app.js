@@ -1910,7 +1910,9 @@ function loadTodoSettings() {
   try {
     const saved = JSON.parse(stored(STORE.todo, '{}')) || {};
     return {
-      filter: ['open', 'done', 'all'].includes(saved.filter) ? saved.filter : fallback.filter,
+      filter: ['open', 'today', 'done', 'all'].includes(saved.filter)
+        ? saved.filter
+        : fallback.filter,
       sort: ['file', 'priority', 'due', 'newest', 'oldest', 'alpha'].includes(saved.sort)
         ? saved.sort
         : fallback.sort,
@@ -2121,6 +2123,7 @@ function todoEntryMatches(entry, filter, query) {
   const task = entry.task;
   if (filter === 'open' && task.completed) return false;
   if (filter === 'done' && !task.completed) return false;
+  if (filter === 'today' && (task.completed || todoDueDate(task) !== todoToday())) return false;
   if (query && !entry.raw.toLowerCase().includes(query)) return false;
   return true;
 }
@@ -2270,6 +2273,7 @@ function buildTodoHeader() {
   const tabCounts = {};
   [
     ['open', 'Open'],
+    ['today', 'Today'],
     ['done', 'Done'],
     ['all', 'All'],
   ].forEach(([value, label]) => {
@@ -2468,6 +2472,7 @@ function renderTodoList() {
     button.setAttribute('aria-selected', String(settings.filter === key));
   });
   state.todoDom.tabCounts.open.textContent = String(stats.open);
+  state.todoDom.tabCounts.today.textContent = String(stats.dueToday);
   state.todoDom.tabCounts.done.textContent = String(stats.done);
   state.todoDom.tabCounts.all.textContent = String(stats.total);
 
@@ -2488,7 +2493,9 @@ function renderTodoList() {
     const empty = document.createElement('li');
     empty.className = 'todo-empty';
     empty.textContent = entries.length
-      ? 'No tasks match this view.'
+      ? settings.filter === 'today'
+        ? 'No tasks due today.'
+        : 'No tasks match this view.'
       : 'No tasks yet \u2014 add your first one above.';
     fragment.appendChild(empty);
   } else {
@@ -2832,7 +2839,7 @@ function scheduleTodoTextCommit() {
 }
 
 function setTodoFilter(filter) {
-  const next = ['open', 'done', 'all'].includes(filter) ? filter : 'open';
+  const next = ['open', 'today', 'done', 'all'].includes(filter) ? filter : 'open';
   todoSettings().filter = next;
   saveTodoSettings();
   renderTodoList();
@@ -2852,7 +2859,8 @@ function toggleTodoComplete(line) {
   });
   const filter = todoSettings().filter;
   const disappears =
-    (filter === 'open' && completed) || (filter === 'done' && !completed);
+    ((filter === 'open' || filter === 'today') && completed) ||
+    (filter === 'done' && !completed);
   let focusLine = line;
   if (disappears) {
     const row =
@@ -2919,7 +2927,11 @@ function addTodoTask() {
   input.value = '';
   state.todoDraft = '';
   if (state.todoDom.addButton) state.todoDom.addButton.disabled = true;
-  if (todoSettings().filter === 'done') setTodoFilter('open');
+  if (todoSettings().filter === 'done') {
+    setTodoFilter('open');
+  } else if (todoSettings().filter === 'today' && todoDueDate(task) !== todoToday()) {
+    setTodoFilter('open');
+  }
   refreshTodoList();
   if (newLine != null) scrollTodoLineIntoView(newLine);
   input.focus({ preventScroll: true });
