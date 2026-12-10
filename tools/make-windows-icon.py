@@ -2,8 +2,9 @@
 """Regenerate the Windows 11 application icon.
 
 Windows uses a flatter, more square Fluent tile than the macOS squircle: a
-rounded blue tile with a subtle vertical gradient and no outer border. The
-split-view glyph is the same, so the app stays recognisable on every platform.
+rounded blue tile with a subtle vertical gradient and no outer border. The tile
+itself is split into the editor pane and a filled preview pane, so the app
+stays recognisable on every platform.
 
 This is a developer tool only; it needs Pillow. It writes
 assets/icon-windows-1024.png and the multi-size assets/icon.ico used by the
@@ -24,15 +25,13 @@ OUTPUT = 1024
 TILE = (64, 64, 1984, 1984)
 TILE_RADIUS = 180
 
-PANEL = (400, 330, 1648, 1718)
-PANEL_RADIUS = 200
-PANEL_STROKE = 84
 CENTER = CANVAS // 2
+OUTLINE_STROKE = 64
 
-TEXT_X = 578
-TEXT_Y = (752, 1009, 1265)
-TEXT_LENGTH = (300, 195, 255)
-TEXT_STROKE = 72
+TEXT_X = 300
+TEXT_Y = (684, 1024, 1364)
+TEXT_LENGTH = (480, 320, 400)
+TEXT_STROKE = 96
 
 WHITE = (255, 255, 255, 255)
 SIZES = [(16, 16), (20, 20), (24, 24), (32, 32), (40, 40), (48, 48), (64, 64), (128, 128), (256, 256)]
@@ -85,21 +84,29 @@ def main() -> None:
     tile.putalpha(mask)
     canvas = add_layer(canvas, tile)
 
-    # Filled preview pane: the right half of the split panel.
-    right_mask = rounded_mask(CANVAS, PANEL, PANEL_RADIUS)
+    # Filled preview pane: the right half of the icon.
+    right_mask = rounded_mask(CANVAS, TILE, TILE_RADIUS)
     ImageDraw.Draw(right_mask).rectangle([0, 0, CENTER, CANVAS], fill=0)
-    right_layer = vertical_gradient(CANVAS, PANEL, (255, 255, 255), (236, 245, 255))
+    right_layer = vertical_gradient(CANVAS, TILE, (255, 255, 255), (236, 245, 255))
     right_layer.putalpha(right_mask)
     canvas = Image.alpha_composite(canvas, right_layer)
 
-    # Split panel outline and left-side text lines.
-    draw = ImageDraw.Draw(canvas)
-    draw.rounded_rectangle(
-        PANEL,
-        radius=PANEL_RADIUS,
-        outline=WHITE,
-        width=PANEL_STROKE,
+    # Small white outline around the left editor pane. Pillow draws the stroke
+    # inward from the box, so using the tile box keeps it flush with the edge.
+    outline_mask = Image.new("L", (CANVAS, CANVAS), 0)
+    ImageDraw.Draw(outline_mask).rounded_rectangle(
+        TILE,
+        radius=TILE_RADIUS,
+        outline=255,
+        width=OUTLINE_STROKE,
     )
+    ImageDraw.Draw(outline_mask).rectangle([CENTER, 0, CANVAS, CANVAS], fill=0)
+    outline_layer = Image.new("RGBA", (CANVAS, CANVAS), WHITE)
+    outline_layer.putalpha(outline_mask)
+    canvas = Image.alpha_composite(canvas, outline_layer)
+
+    # Left-side text lines.
+    draw = ImageDraw.Draw(canvas)
     for y, length in zip(TEXT_Y, TEXT_LENGTH):
         round_line(draw, [(TEXT_X, y), (TEXT_X + length, y)], WHITE, TEXT_STROKE)
 
