@@ -2499,6 +2499,29 @@ function makeTodoRow(entry) {
   row.className = 'todo-item' + (task.completed ? ' is-done' : '');
   row.setAttribute('data-todo-line', String(entry.line));
 
+  const drag = document.createElement('button');
+  drag.type = 'button';
+  drag.className = 'todo-drag';
+  drag.setAttribute('aria-label', 'Drag to reorder task');
+  const reorderable = todoSettings().sort === 'file';
+  drag.draggable = reorderable;
+  drag.classList.toggle('is-disabled', !reorderable);
+  drag.title = reorderable
+    ? 'Drag to reorder, or use \u2191 and \u2193'
+    : 'Switch to File order to reorder tasks';
+  drag.appendChild(
+    makeTodoSvg(
+      'M5.4 4.5h.01M8.6 4.5h.01M5.4 8h.01M8.6 8h.01M5.4 11.5h.01M8.6 11.5h.01',
+      '0 0 14 16'
+    )
+  );
+  drag.addEventListener('keydown', (event) => {
+    if (!reorderable) return;
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    event.preventDefault();
+    reorderTodoAdjacent(entry.line, event.key === 'ArrowUp' ? -1 : 1);
+  });
+
   const check = document.createElement('button');
   check.type = 'button';
   check.className = 'todo-check';
@@ -2613,7 +2636,7 @@ function makeTodoRow(entry) {
   meta.appendChild(addTag);
   body.appendChild(meta);
 
-  row.append(check, priority, body);
+  row.append(drag, check, priority, body);
   return row;
 }
 
@@ -2640,6 +2663,105 @@ function updateTodoLine(line, mutate) {
   if (!found) return false;
   mutate(found.task);
   return writeTodoLine(line, serializeTodoTask(found.task));
+}
+
+function moveTodoTask(fromLine, targetLine, after) {
+  if (!editor || fromLine === targetLine) return false;
+  const items = editor
+    .getValue()
+    .split('\n')
+    .map((text, line) => ({ text, line }));
+  const sourceIndex = items.findIndex((item) => item.line === fromLine);
+  if (sourceIndex === -1) return false;
+  const moved = items[sourceIndex];
+  const target = items.find((item) => item.line === targetLine);
+  if (!target) return false;
+
+  items.splice(sourceIndex, 1);
+  let targetIndex = items.indexOf(target);
+  if (targetIndex === -1) return false;
+  if (after) targetIndex += 1;
+  items.splice(targetIndex, 0, moved);
+
+  const next = items.map((item) => item.text).join('\n');
+  if (next === editor.getValue()) return false;
+
+  const last = editor.lastLine();
+  const lastLength = (editor.getLine(last) || '').length;
+  state.todoSuppressRender = true;
+  editor.replaceRange(next, { line: 0, ch: 0 }, { line: last, ch: lastLength });
+  state.todoSuppressRender = false;
+
+  const newLine = items.indexOf(moved);
+  state.todoFocusLine = newLine >= 0 ? newLine : null;
+  refreshTodoList();
+  showToast('Task reordered', '', 1200);
+  return true;
+}
+
+function reorderTodoAdjacent(line, delta) {
+  const tasks = state.todoEntries;
+  const index = tasks.findIndex((entry) => entry.line === line);
+  const target = index === -1 ? null : tasks[index + delta];
+  if (!target) return;
+  moveTodoTask(line, target.line, delta > 0);
+}
+
+let todoDrag = null;
+
+function clearTodoDropTargets() {
+  if (!state.todoDom || !state.todoDom.list) return;
+  state.todoDom.list.querySelectorAll('.drop-before, .drop-after').forEach((row) => {
+    row.classList.remove('drop-before', 'drop-after');
+  });
+}
+
+function handleTodoDragStart(event) {
+  if (state.kind !== 'todo') return;
+  const handle = event.target.closest('.todo-drag');
+  if (!handle || handle.classList.contains('is-disabled')) return;
+  const row = handle.closest('.todo-item');
+  const line = Number(row && row.getAttribute('data-todo-line'));
+  if (!Number.isInteger(line)) return;
+  todoDrag = { line, row };
+  row.classList.add('is-dragging');
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', String(line));
+  }
+}
+
+function handleTodoDragOver(event) {
+  if (!todoDrag) return;
+  const row = event.target.closest('.todo-item');
+  if (!row || row === todoDrag.row) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+  const rect = row.getBoundingClientRect();
+  const after = event.clientY > rect.top + rect.height / 2;
+  clearTodoDropTargets();
+  row.classList.add(after ? 'drop-after' : 'drop-before');
+}
+
+function handleTodoDrop(event) {
+  if (!todoDrag) return;
+  const row = event.target.closest('.todo-item');
+  if (!row) return;
+  event.preventDefault();
+  const rect = row.getBoundingClientRect();
+  const after = event.clientY > rect.top + rect.height / 2;
+  const targetLine = Number(row.getAttribute('data-todo-line'));
+  const fromLine = todoDrag.line;
+  todoDrag = null;
+  clearTodoDropTargets();
+  if (!Number.isInteger(targetLine)) return;
+  moveTodoTask(fromLine, targetLine, after);
+}
+
+function handleTodoDragEnd() {
+  if (todoDrag && todoDrag.row) todoDrag.row.classList.remove('is-dragging');
+  todoDrag = null;
+  clearTodoDropTargets();
 }
 
 function refreshTodoList() {
@@ -6470,6 +6592,10 @@ function setupOverlays() {
   dom.preview.addEventListener('mousedown', handleCsvCellMouseDown);
   dom.preview.addEventListener('input', handleCsvFilterInput);
   dom.preview.addEventListener('keydown', handleCsvFilterKeydown);
+  dom.preview.addEventListener('dragstart', handleTodoDragStart);
+  dom.preview.addEventListener('dragover', handleTodoDragOver);
+  dom.preview.addEventListener('drop', handleTodoDrop);
+  dom.preview.addEventListener('dragend', handleTodoDragEnd);
   dom.shortcuts.addEventListener('click', (event) => {
     if (event.target === dom.shortcuts) closeOverlays();
   });
