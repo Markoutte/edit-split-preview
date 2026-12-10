@@ -1,9 +1,11 @@
-x 2026-12-10 Round corners in Ubuntu pri:C
 x 2026-12-10 Windows: jump list and Snap Layouts flyout for the custom maximise button pri:D
 x 2026-12-10 Make DnD to rearrange tasks in preview of todo.txt
+x 2026-12-10 Round corners in Ubuntu pri:C
 x 2026-12-10 When adding a date with typing open calendar popup to choose the date "due:"
 x 2026-12-10 Add a tab for "today" tasks
-Resize of Windows is not available @windows
 Double click from explorer doesn't bring app to front @windows
+Resize of Windows is not available @windows
 x 2026-12-10 When filtering tasks, show autocomplete by @ and etc. character +,
 x 2026-12-10 Make design a bit cleaner: add space from top to the example of task and reduce top marging for the header
+For dot files support html tags inside of node. Now, they are printed with raw text @dot
+If it possible and not set by dot file itself, use dark style when main theme is dark, and light when it is light @dot
