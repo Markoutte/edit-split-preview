@@ -4025,9 +4025,63 @@ async function ensureVis() {
   }
 }
 
+function dotLabelSource(value) {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/\\\//g, '/')
+    .replace(/\\"/g, '"')
+    .replace(/\\\\/g, '\\');
+}
+
+function dotDecodeEntities(text) {
+  const entities = {
+    amp: '&',
+    lt: '<',
+    gt: '>',
+    quot: '"',
+    '#39': "'",
+    apos: "'",
+    nbsp: ' ',
+  };
+  return text.replace(/&(amp|lt|gt|quot|#39|apos|nbsp);/gi, (match, name) => {
+    return entities[name.toLowerCase()] || match;
+  });
+}
+
+// Vis.js can draw <b>, <i> and <code> markup on the canvas. Keep those tags,
+// turn <br> and row/paragraph ends into line breaks, and strip the rest so DOT
+// HTML-like labels never show raw markup.
+function dotLabelMarkup(value) {
+  let text = dotLabelSource(value)
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:tr|div|p|li|table)>/gi, '\n')
+    .replace(/<\/td>/gi, ' ');
+  const kept = [];
+  text = text.replace(/<(\/?)(b|i|code)\s*>/gi, (match, slash, name) => {
+    kept.push('<' + (slash || '') + name.toLowerCase() + '>');
+    return '\u0000' + (kept.length - 1) + '\u0000';
+  });
+  text = text.replace(/<\/?[^>]+>/g, '');
+  text = dotDecodeEntities(text);
+  text = text.replace(/\u0000(\d+)\u0000/g, (match, index) => kept[Number(index)]);
+  return text.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function dotLabelPlain(value) {
+  return dotLabelMarkup(value)
+    .replace(/<\/?(?:b|i|code)>/gi, '')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .trim();
+}
+
+function dotLabelHasMarkup(value) {
+  return /<\/?(?:b|i|code)>/i.test(value);
+}
+
 function dotGraphLabel(value, fallback) {
   if (typeof value !== 'string') return fallback;
-  const label = value.trim();
+  const label = dotLabelSource(value).trim();
   if (!label || label === '\\N' || label === '\\E') return fallback;
   return label.replace(/\\n/g, '\n');
 }
@@ -4139,10 +4193,12 @@ function dotGraphFromJson(data) {
       typeof object.fontcolor === 'string' ? object.fontcolor : null;
     const width = Number.parseFloat(object.width);
     const height = Number.parseFloat(object.height);
+    const plainLabel = dotLabelPlain(label);
     const node = {
       id,
       name,
       label,
+      plainLabel,
       filled,
       fill,
       border,
@@ -4153,7 +4209,7 @@ function dotGraphFromJson(data) {
       height: Number.isFinite(height) ? height * 72 : null,
       rounded: style.includes('rounded'),
       dashed: style.includes('dashed'),
-      title: name === label ? name : name + '\n' + label,
+      title: name === plainLabel ? name : name + '\n' + plainLabel,
     };
     nodeMap.set(id, node);
     nodes.push(node);
@@ -4168,19 +4224,21 @@ function dotGraphFromJson(data) {
     if (!fromNode || !toNode) return;
     const label = dotGraphLabel(edge.label, '');
     const id = 'e' + (edge._gvid == null ? index : edge._gvid);
+    const plainLabel = dotLabelPlain(label);
     edges.push({
       id,
       from,
       to,
       label,
+      plainLabel,
       color: dotEdgeColor(edge) || null,
       fontColor:
         typeof edge.fontcolor === 'string' ? edge.fontcolor : null,
       title:
-        fromNode.label +
+        fromNode.plainLabel +
         ' → ' +
-        toNode.label +
-        (label ? '\n' + label : ''),
+        toNode.plainLabel +
+        (plainLabel ? '\n' + plainLabel : ''),
     });
   });
 
@@ -4214,10 +4272,11 @@ function dotBuildNodes(graph, layout) {
     const fontColor =
       node.fontColor ||
       (node.fill ? dotReadableText(node.fill, theme.text) : theme.text);
+    const label = dotLabelMarkup(node.label);
     const result = {
       id: node.id,
-      label: node.label,
-      title: escapeHtml(node.title || node.label),
+      label,
+      title: escapeHtml(node.title || node.plainLabel || node.label),
       shape: node.shape,
       borderWidth: 1.4,
       borderWidthSelected: 2,
@@ -4225,6 +4284,7 @@ function dotBuildNodes(graph, layout) {
         face: 'Noto Sans',
         size: 11,
         color: fontColor,
+        multi: dotLabelHasMarkup(label) ? 'html' : false,
       },
       color: {
         background: fill,
@@ -4264,40 +4324,44 @@ function dotBuildNodes(graph, layout) {
 function dotBuildEdges(graph, layout) {
   const theme = dotTheme();
   const direction = dotHierarchicalDirection(graph.rankdir);
-  return graph.edges.map((edge) => ({
-    id: edge.id,
-    from: edge.from,
-    to: edge.to,
-    label: edge.label || undefined,
-    title: escapeHtml(edge.title || edge.label || ''),
-    width: 1.3,
-    selectionWidth: 2.2,
-    hoverWidth: 1.8,
-    arrows: {
-      to: { enabled: graph.directed, scaleFactor: 0.7 },
-      from: { enabled: false },
-    },
-    color: {
-      color: edge.color || theme.edge,
-      highlight: '#3584e4',
-      hover: theme.border,
-    },
-    font: {
-      face: 'Noto Sans',
-      size: 9,
-      color: edge.fontColor || theme.edgeText,
-      background: theme.edgeBackground,
-      strokeWidth: 0,
-      align: 'horizontal',
-    },
-    smooth: {
-      enabled: true,
-      type: layout === 'hierarchical' ? 'cubicBezier' : 'dynamic',
-      roundness: 0.45,
-      forceDirection:
-        direction === 'LR' || direction === 'RL' ? 'horizontal' : 'vertical',
-    },
-  }));
+  return graph.edges.map((edge) => {
+    const label = dotLabelMarkup(edge.label || '');
+    return {
+      id: edge.id,
+      from: edge.from,
+      to: edge.to,
+      label: label || undefined,
+      title: escapeHtml(edge.title || edge.plainLabel || edge.label || ''),
+      width: 1.3,
+      selectionWidth: 2.2,
+      hoverWidth: 1.8,
+      arrows: {
+        to: { enabled: graph.directed, scaleFactor: 0.7 },
+        from: { enabled: false },
+      },
+      color: {
+        color: edge.color || theme.edge,
+        highlight: '#3584e4',
+        hover: theme.border,
+      },
+      font: {
+        face: 'Noto Sans',
+        size: 9,
+        color: edge.fontColor || theme.edgeText,
+        background: theme.edgeBackground,
+        strokeWidth: 0,
+        align: 'horizontal',
+        multi: dotLabelHasMarkup(label) ? 'html' : false,
+      },
+      smooth: {
+        enabled: true,
+        type: layout === 'hierarchical' ? 'cubicBezier' : 'dynamic',
+        roundness: 0.45,
+        forceDirection:
+          direction === 'LR' || direction === 'RL' ? 'horizontal' : 'vertical',
+      },
+    };
+  });
 }
 
 function dotNetworkOptions(graph, layout) {
@@ -4461,34 +4525,36 @@ function mountDotNetwork() {
 function dotSearchData(graph) {
   const items = [];
   graph.nodes.forEach((node) => {
+    const label = node.plainLabel || node.label;
     items.push({
       type: 'node',
       id: node.id,
-      label: node.label,
-      display: node.label.replace(/\n/g, ' '),
-      sub: node.name !== node.label ? node.name : '',
-      search: (node.label + ' ' + node.name).toLowerCase(),
+      label,
+      display: label.replace(/\n/g, ' '),
+      sub: node.name !== label ? node.name : '',
+      search: (label + ' ' + node.name).toLowerCase(),
     });
   });
   graph.edges.forEach((edge) => {
     const from = graph.nodeMap.get(edge.from);
     const to = graph.nodeMap.get(edge.to);
-    const fromLabel = from ? from.label.replace(/\n/g, ' ') : edge.from;
-    const toLabel = to ? to.label.replace(/\n/g, ' ') : edge.to;
+    const fromLabel = from ? (from.plainLabel || from.label).replace(/\n/g, ' ') : edge.from;
+    const toLabel = to ? (to.plainLabel || to.label).replace(/\n/g, ' ') : edge.to;
+    const label = edge.plainLabel || edge.label || '';
     items.push({
       type: 'edge',
       id: edge.id,
       from: edge.from,
       to: edge.to,
-      label: edge.label,
+      label,
       display: fromLabel + ' → ' + toLabel,
-      sub: edge.label ? edge.label.replace(/\n/g, ' ') : '',
+      sub: label ? label.replace(/\n/g, ' ') : '',
       search: (
-        (edge.label || '') +
+        label +
         ' ' +
-        (from ? from.label : '') +
+        (from ? from.plainLabel || from.label : '') +
         ' ' +
-        (to ? to.label : '')
+        (to ? to.plainLabel || to.label : '')
       ).toLowerCase(),
     });
   });
