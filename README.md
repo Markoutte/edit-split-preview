@@ -500,9 +500,10 @@ assets/
   styles.css       themes, typography and the Windows chrome
   app.js           editor, Markdown preview, CSV/todo.txt viewers and settings
   export.css       export-only layout overrides
-  icon.svg         Linux application artwork
+  icon.svg         Ubuntu/Linux application artwork
   icon.icns        macOS bundle icon (Dock/Finder)
   icon-1024.png    macOS icon at 1024×1024
+  icon-windows-1024.png  Windows 11 icon source at 1024×1024
   icon.ico         Windows icon (exe, taskbar, Alt-Tab)
   windows/
     app.rc         icon + manifest resources compiled by build.rs
@@ -517,8 +518,8 @@ examples/
   graph-dark.dot   Graphviz graph with a dark embedded palette
   graph-plain.dot  Graphviz graph that follows the app theme
 tools/
-  make-macos-icon.py  regenerates the macOS Dock icon (Pillow + numpy)
-  make-windows-icon.py regenerates assets/icon.ico from icon-1024.png
+  make-macos-icon.py  regenerates the macOS Dock icon (Pillow)
+  make-windows-icon.py regenerates the Windows 11 icon and assets/icon.ico (Pillow)
   screenshot.ps1      captures the app window for UI checks
   click.ps1           clicks/drags inside the app window for UI checks
 install.ps1 / install.cmd         Windows installer (per user, no admin)

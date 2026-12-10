@@ -108,17 +108,10 @@ def main() -> None:
     highlight_layer.putalpha(highlight)
     canvas = Image.alpha_composite(canvas, highlight_layer)
 
-    # Thin inner border.
-    eroded = mask.filter(ImageFilter.MinFilter(7))
-    border = ImageChops.subtract(mask, eroded).point(lambda value: int(value * 0.35))
-    border_layer = Image.new("RGBA", (CANVAS, CANVAS), WHITE)
-    border_layer.putalpha(border)
-    canvas = Image.alpha_composite(canvas, border_layer)
-
     # Filled preview pane: the right half of the split panel.
     right_mask = rounded_mask(CANVAS, PANEL, PANEL_RADIUS)
     ImageDraw.Draw(right_mask).rectangle([0, 0, CENTER, CANVAS], fill=0)
-    right_layer = Image.new("RGBA", (CANVAS, CANVAS), WHITE)
+    right_layer = vertical_gradient(CANVAS, PANEL, (255, 255, 255), (232, 242, 255))
     right_layer.putalpha(right_mask)
     canvas = Image.alpha_composite(canvas, right_layer)
 
