@@ -1,2 +1,9 @@
-(C) Round corners in Ubuntu
-(D) Windows: jump list and Snap Layouts flyout for the custom maximise button
+x 2026-12-10 Round corners in Ubuntu pri:C
+x 2026-12-10 Windows: jump list and Snap Layouts flyout for the custom maximise button pri:D
+Make DnD to rearrange tasks in preview of todo.txt
+When adding a date with typing open calendar popup to choose the date "due:"
+Add a tab for "today" tasks
+Resize of Windows is not available @windows
+Double click from explorer doesn't bring app to front @windows
+When filtering tasks, show autocomplete by @ and etc. character +,
+Make design a bit cleaner: add space from top to the example of task and reduce top marging for the header
