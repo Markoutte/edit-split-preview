@@ -4168,32 +4168,72 @@ function dotGraphTheme(graph) {
 
 function dotSourceTheme(source) {
   const theme = dotTheme();
-  const match = String(source || '').match(/\bbgcolor\s*=\s*"?([#A-Za-z0-9(),. ]+)"?/i);
+  const match = String(source || '').match(
+    /\bbgcolor\s*=\s*(?:"([^"]+)"|'([^']+)'|([#A-Za-z0-9().,%]+))/i
+  );
   if (!match) return theme;
-  const value = match[1].trim().split(/[ ,]/)[0];
+  const value = (match[1] || match[2] || match[3] || '').trim();
   const readable = dotReadableText(value, null);
   if (!readable) return theme;
   return dotTheme(readable === '#e6edf3');
 }
 
-function dotReadableText(fill, fallback) {
-  if (typeof fill !== 'string') return fallback;
-  let value = null;
-  const match = fill.match(/^#([0-9a-f]{6})/i);
-  if (match) {
-    value = match[1];
-  } else {
-    const short = fill.match(/^#([0-9a-f]{3})$/i);
-    if (!short) return fallback;
-    value = short[1]
-      .split('')
-      .map((part) => part + part)
-      .join('');
+let dotColorCanvas = null;
+
+function dotColorChannels(value) {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  if (!text || /^transparent$/i.test(text)) return null;
+  const hex = text.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  if (hex) {
+    const value = hex[1].length === 3
+      ? hex[1]
+          .split('')
+          .map((part) => part + part)
+          .join('')
+      : hex[1];
+    return {
+      r: parseInt(value.slice(0, 2), 16),
+      g: parseInt(value.slice(2, 4), 16),
+      b: parseInt(value.slice(4, 6), 16),
+      a: 1,
+    };
   }
-  const r = parseInt(value.slice(0, 2), 16);
-  const g = parseInt(value.slice(2, 4), 16);
-  const b = parseInt(value.slice(4, 6), 16);
-  const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
+  if (typeof document === 'undefined') return null;
+  if (!dotColorCanvas) dotColorCanvas = document.createElement('canvas');
+  const context = dotColorCanvas.getContext('2d');
+  if (!context) return null;
+  const sentinel = '#010203';
+  context.fillStyle = sentinel;
+  context.fillStyle = text;
+  const normalized = context.fillStyle;
+  if (normalized === sentinel && text.toLowerCase() !== sentinel) return null;
+  const normalizedHex = normalized.match(/^#([0-9a-f]{6})$/i);
+  if (normalizedHex) {
+    const value = normalizedHex[1];
+    return {
+      r: parseInt(value.slice(0, 2), 16),
+      g: parseInt(value.slice(2, 4), 16),
+      b: parseInt(value.slice(4, 6), 16),
+      a: 1,
+    };
+  }
+  const rgb = normalized.match(
+    /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/i
+  );
+  if (!rgb) return null;
+  return {
+    r: Number(rgb[1]),
+    g: Number(rgb[2]),
+    b: Number(rgb[3]),
+    a: rgb[4] === undefined ? 1 : Number(rgb[4]),
+  };
+}
+
+function dotReadableText(fill, fallback) {
+  const color = dotColorChannels(fill);
+  if (!color || color.a === 0) return fallback;
+  const luminance = 0.299 * color.r + 0.587 * color.g + 0.114 * color.b;
   return luminance > 150 ? '#1b1f24' : '#e6edf3';
 }
 
@@ -4370,6 +4410,7 @@ function dotBuildNodes(graph, layout) {
 
 function dotBuildEdges(graph, layout) {
   const theme = dotGraphTheme(graph);
+  const labelBackground = graph.backgroundColor || theme.edgeBackground;
   const direction = dotHierarchicalDirection(graph.rankdir);
   return graph.edges.map((edge) => {
     const label = dotLabelMarkup(edge.label || '');
@@ -4395,7 +4436,7 @@ function dotBuildEdges(graph, layout) {
         face: 'Noto Sans',
         size: 9,
         color: edge.fontColor || theme.edgeText,
-        background: theme.edgeBackground,
+        background: labelBackground,
         strokeWidth: 0,
         align: 'horizontal',
         multi: dotLabelHasMarkup(label) ? 'html' : false,
