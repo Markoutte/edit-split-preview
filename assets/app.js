@@ -4005,16 +4005,26 @@ function dotEngine(source) {
     : 'dot';
 }
 
-function dotRenderOptions(engine) {
+function dotRenderOptions(engine, theme) {
+  const colors = theme || dotTheme();
   return {
     format: 'svg',
     engine,
     graphAttributes: {
-      bgcolor: '#ffffff',
+      bgcolor: colors.canvas,
       fontname: 'Noto Sans',
     },
-    nodeAttributes: { fontname: 'Noto Sans' },
-    edgeAttributes: { fontname: 'Noto Sans' },
+    nodeAttributes: {
+      fontname: 'Noto Sans',
+      color: colors.border,
+      fontcolor: colors.text,
+      fillcolor: colors.filledFill,
+    },
+    edgeAttributes: {
+      fontname: 'Noto Sans',
+      color: colors.edge,
+      fontcolor: colors.edgeText,
+    },
   };
 }
 
@@ -4120,8 +4130,8 @@ function dotParsePosition(value) {
   return { x: parts[0], y: -parts[1] };
 }
 
-function dotTheme() {
-  const dark = state.theme === 'dark';
+function dotTheme(darkTheme) {
+  const dark = typeof darkTheme === 'boolean' ? darkTheme : state.theme === 'dark';
   return dark
     ? {
         dark,
@@ -4147,11 +4157,39 @@ function dotTheme() {
       };
 }
 
+// Pick the theme's default palette, but let a background colour explicitly set
+// in the DOT source decide whether the graph should read as dark or light.
+function dotGraphTheme(graph) {
+  const theme = dotTheme();
+  if (!graph || !graph.backgroundColor) return theme;
+  const readable = dotReadableText(graph.backgroundColor, theme.text);
+  return dotTheme(readable === '#e6edf3');
+}
+
+function dotSourceTheme(source) {
+  const theme = dotTheme();
+  const match = String(source || '').match(/\bbgcolor\s*=\s*"?([#A-Za-z0-9(),. ]+)"?/i);
+  if (!match) return theme;
+  const value = match[1].trim().split(/[ ,]/)[0];
+  const readable = dotReadableText(value, null);
+  if (!readable) return theme;
+  return dotTheme(readable === '#e6edf3');
+}
+
 function dotReadableText(fill, fallback) {
   if (typeof fill !== 'string') return fallback;
+  let value = null;
   const match = fill.match(/^#([0-9a-f]{6})/i);
-  if (!match) return fallback;
-  const value = match[1];
+  if (match) {
+    value = match[1];
+  } else {
+    const short = fill.match(/^#([0-9a-f]{3})$/i);
+    if (!short) return fallback;
+    value = short[1]
+      .split('')
+      .map((part) => part + part)
+      .join('');
+  }
   const r = parseInt(value.slice(0, 2), 16);
   const g = parseInt(value.slice(2, 4), 16);
   const b = parseInt(value.slice(4, 6), 16);
@@ -4242,10 +4280,19 @@ function dotGraphFromJson(data) {
     });
   });
 
+  let backgroundColor = null;
+  if (typeof data.bgcolor === 'string') {
+    const color = data.bgcolor.trim();
+    if (color && color !== 'transparent' && color !== '#fffffe00') {
+      backgroundColor = color;
+    }
+  }
+
   return {
     nodes,
     edges,
     nodeMap,
+    backgroundColor,
     rankdir: String(data.rankdir || 'TB').toUpperCase(),
     directed: !!data.directed,
   };
@@ -4265,7 +4312,7 @@ function dotHierarchicalDirection(rankdir) {
 }
 
 function dotBuildNodes(graph, layout) {
-  const theme = dotTheme();
+  const theme = dotGraphTheme(graph);
   return graph.nodes.map((node, index) => {
     const fill = node.filled ? node.fill || theme.filledFill : theme.nodeFill;
     const border = node.border || theme.border;
@@ -4322,7 +4369,7 @@ function dotBuildNodes(graph, layout) {
 }
 
 function dotBuildEdges(graph, layout) {
-  const theme = dotTheme();
+  const theme = dotGraphTheme(graph);
   const direction = dotHierarchicalDirection(graph.rankdir);
   return graph.edges.map((edge) => {
     const label = dotLabelMarkup(edge.label || '');
@@ -4365,7 +4412,7 @@ function dotBuildEdges(graph, layout) {
 }
 
 function dotNetworkOptions(graph, layout) {
-  const theme = dotTheme();
+  const theme = dotGraphTheme(graph);
   const direction = dotHierarchicalDirection(graph.rankdir);
   const options = {
     autoResize: true,
@@ -4469,6 +4516,7 @@ function mountDotNetwork() {
   const layout = dotLayoutChoice;
   dotCurrent.layout = layout;
   canvas.className = 'dot-canvas';
+  canvas.style.background = graph.backgroundColor || '';
   canvas.textContent = '';
 
   const nodes = dotBuildNodes(graph, layout);
@@ -4851,7 +4899,7 @@ function showDotError(host, error, source) {
 async function buildDotStaticSvg(source) {
   const viz = await ensureViz();
   const engine = dotEngine(source);
-  const result = viz.render(source, dotRenderOptions(engine));
+  const result = viz.render(source, dotRenderOptions(engine, dotSourceTheme(source)));
   if (result.status !== 'success') {
     const details = (result.errors || [])
       .map((item) => item && item.message)
