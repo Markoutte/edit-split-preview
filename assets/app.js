@@ -38,7 +38,11 @@ const STORE = {
   zoom: 'mdview.zoom',
   csv: 'mdview.csv',
   todo: 'mdview.todo',
+  autosave: 'mdview.autosave',
 };
+
+// Autosave waits for this quiet period after the last edit before writing.
+const AUTOSAVE_DELAY = 1000;
 
 const CSV_DEFAULTS = Object.freeze({
   delimiter: 'auto',
@@ -377,6 +381,7 @@ const state = {
   zoom: 1,
   hasDoc: false,
   dirty: false,
+  autosave: true,
   docPath: null,
   docName: 'Untitled',
   baseHref: '',
@@ -4785,7 +4790,31 @@ function scheduleDirtyCheck() {
       dirty: state.dirty,
       words: dom.statusStats ? dom.statusStats.textContent : '',
     });
+    if (state.dirty) scheduleAutosave();
+    else cancelAutosave();
   }, 140);
+}
+
+/* Autosave ---------------------------------------------------------- */
+let autosaveTimer = null;
+
+function autosaveEnabled() {
+  return state.autosave !== false;
+}
+
+function cancelAutosave() {
+  clearTimeout(autosaveTimer);
+  autosaveTimer = null;
+}
+
+function scheduleAutosave() {
+  cancelAutosave();
+  if (!autosaveEnabled() || !state.hasDoc || !state.docPath || !state.dirty) return;
+  autosaveTimer = setTimeout(() => {
+    autosaveTimer = null;
+    if (!autosaveEnabled() || !state.hasDoc || !state.docPath || !state.dirty) return;
+    native.send('autosave-request');
+  }, AUTOSAVE_DELAY);
 }
 
 /* ------------------------------------------------------------------ *
@@ -6372,13 +6401,43 @@ function openShortcuts() {
   if (!dom.lightbox.hidden) closeOverlays();
   if (!dom.csvPanel.hidden) closeCsvPanel();
   if (!dom.chartOverlay.hidden) closeCsvChart();
+  closeSettings();
   dom.shortcuts.hidden = false;
+}
+
+function openSettings() {
+  if (!dom.settings) return;
+  if (!dom.lightbox.hidden) closeOverlays();
+  if (!dom.csvPanel.hidden) closeCsvPanel();
+  if (!dom.chartOverlay.hidden) closeCsvChart();
+  dom.shortcuts.hidden = true;
+  closeNewDocumentPicker();
+  syncAutosaveControl();
+  dom.settings.hidden = false;
+  if (dom.autosaveToggle) dom.autosaveToggle.focus({ preventScroll: true });
+}
+
+function closeSettings() {
+  if (dom.settings) dom.settings.hidden = true;
+}
+
+function syncAutosaveControl() {
+  if (dom.autosaveToggle) dom.autosaveToggle.checked = autosaveEnabled();
+}
+
+function setAutosave(enabled) {
+  state.autosave = !!enabled;
+  store(STORE.autosave, state.autosave ? '1' : '0');
+  syncAutosaveControl();
+  if (state.autosave) scheduleAutosave();
+  else cancelAutosave();
 }
 
 function closeOverlays() {
   if (dom.chartOverlay && !dom.chartOverlay.hidden) closeCsvChart();
   const hadViewer = !dom.lightbox.hidden;
   dom.shortcuts.hidden = true;
+  closeSettings();
   dom.lightbox.hidden = true;
   closeNewDocumentPicker();
   closeDotPanels();
@@ -6414,6 +6473,16 @@ function setupOverlays() {
   dom.shortcuts.addEventListener('click', (event) => {
     if (event.target === dom.shortcuts) closeOverlays();
   });
+  if (dom.settings) {
+    dom.settings.addEventListener('click', (event) => {
+      if (event.target === dom.settings) closeSettings();
+    });
+  }
+  if (dom.autosaveToggle) {
+    dom.autosaveToggle.addEventListener('change', () => {
+      setAutosave(dom.autosaveToggle.checked);
+    });
+  }
   dom.newDocOverlay.addEventListener('click', (event) => {
     if (event.target === dom.newDocOverlay) {
       closeNewDocumentPicker();
@@ -6760,6 +6829,7 @@ window.mdtool = {
     state.pendingSave = null;
     state.dirty = false;
     state.rev++;
+    cancelAutosave();
     updateDirtyUI();
     updateStats();
 
@@ -6796,7 +6866,10 @@ window.mdtool = {
   markSaved(payload) {
     const data = payload || {};
     const oldPath = state.docPath;
-    if (state.pendingSave && state.pendingSave.rev === data.rev) {
+    // savedText is exactly what reached disk. If the user typed while the save
+    // was in flight, the editor is newer and stays dirty, so autosave can catch
+    // up with another pass.
+    if (state.pendingSave) {
       state.savedText = state.pendingSave.text;
     } else {
       state.savedText = editor.getValue();
@@ -6833,6 +6906,8 @@ window.mdtool = {
     updateDirtyUI();
     dom.banner.hidden = true;
     native.send('changed', { dirty: state.dirty });
+    if (state.dirty) scheduleAutosave();
+    else cancelAutosave();
 
     if (kindChanged || (data.path && data.path !== oldPath)) {
       updateStats();
@@ -6925,6 +7000,10 @@ window.mdtool = {
 
   showShortcuts() {
     openShortcuts();
+  },
+
+  showSettings() {
+    openSettings();
   },
 
   newDocumentPrompt() {
@@ -7114,6 +7193,7 @@ function setupKeyboard() {
       if (lower === 'n') { event.preventDefault(); openNewDocumentPicker(); return; }
       if (lower === 't') { event.preventDefault(); native.send('new-tab-request'); return; }
       if (lower === 'r') { event.preventDefault(); native.send('reload-request'); return; }
+      if (key === ',') { event.preventDefault(); openSettings(); return; }
       if (lower === 'w' || lower === 'q') {
         event.preventDefault();
         native.send(lower === 'q' ? 'quit-request' : 'close-request');
@@ -7142,6 +7222,11 @@ function setupKeyboard() {
       if (!dom.csvPanel.hidden) {
         event.preventDefault();
         closeCsvPanel();
+        return;
+      }
+      if (dom.settings && !dom.settings.hidden) {
+        event.preventDefault();
+        closeSettings();
         return;
       }
       if (!dom.shortcuts.hidden) {
@@ -7190,6 +7275,8 @@ function cacheDom() {
   dom.viewerFit = document.getElementById('viewer-fit');
   dom.viewerClose = document.getElementById('viewer-close');
   dom.shortcuts = document.getElementById('shortcuts');
+  dom.settings = document.getElementById('settings');
+  dom.autosaveToggle = document.getElementById('setting-autosave');
   dom.newDocOverlay = document.getElementById('new-doc-overlay');
   dom.dotLayoutBtn = document.getElementById('dot-layout-btn');
   dom.dotSearchBtn = document.getElementById('dot-search-btn');
@@ -7240,6 +7327,7 @@ function boot() {
   if (!['edit', 'split', 'preview'].includes(state.mode)) state.mode = 'split';
   state.split = parseFloat(stored(STORE.split, '50')) || 50;
   state.zoom = parseFloat(stored(STORE.zoom, '1')) || 1;
+  state.autosave = stored(STORE.autosave, '1') !== '0';
 
   createEditor();
   setupDivider();
@@ -7266,6 +7354,13 @@ function boot() {
   dom.bannerDismiss.addEventListener('click', () => { dom.banner.hidden = true; });
 
   dom.previewPane.addEventListener('scroll', syncFromPreview, { passive: true });
+  window.addEventListener('storage', (event) => {
+    if (event.key !== STORE.autosave) return;
+    state.autosave = event.newValue !== '0';
+    syncAutosaveControl();
+    if (state.autosave) scheduleAutosave();
+    else cancelAutosave();
+  });
   window.addEventListener('resize', () => {
     if (editor) editor.refresh();
     setSplit(state.split, false);

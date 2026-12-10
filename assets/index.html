@@ -324,6 +324,23 @@
     <p class="viewer-hint">Scroll or + / − to zoom · drag to pan · Esc to close</p>
   </div>
 
+  <div id="settings" class="overlay sheet" hidden>
+    <div class="sheet-card" role="dialog" aria-modal="true" aria-label="Settings">
+      <button class="overlay-close" type="button" aria-label="Close">&times;</button>
+      <h2>Settings</h2>
+      <div class="settings-list">
+        <label class="settings-row" for="setting-autosave">
+          <span class="settings-text">
+            <strong>Autosave changes</strong>
+            <span>Write changes to files on disk about a second after you stop typing. New documents still need Save As.</span>
+          </span>
+          <input id="setting-autosave" type="checkbox" checked>
+        </label>
+      </div>
+      <p class="sheet-foot">Autosave applies to every open document in this app.</p>
+    </div>
+  </div>
+
   <div id="shortcuts" class="overlay sheet" hidden>
     <div class="sheet-card" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
       <button class="overlay-close" type="button" aria-label="Close">&times;</button>
@@ -349,6 +366,7 @@
             <div><dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>D</kbd></dt><dd>Light / dark</dd></div>
             <div><dt><kbd>F11</kbd></dt><dd>Fullscreen</dd></div>
             <div><dt><kbd>Ctrl</kbd> <kbd>+</kbd> / <kbd>−</kbd> / <kbd>0</kbd></dt><dd>Zoom</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>,</kbd></dt><dd>Settings</dd></div>
             <div><dt><kbd>?</kbd></dt><dd>This help</dd></div>
           </dl>
         </section>

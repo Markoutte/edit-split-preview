@@ -879,7 +879,7 @@ impl Window {
     // Actions, header and menu
     // ------------------------------------------------------------------
     fn create_actions(win: &SharedWindow) {
-        let specs: [(&'static str, ActionCallback); 11] = [
+        let specs: [(&'static str, ActionCallback); 12] = [
             ("new", Window::action_new),
             ("new-tab", Window::action_new_tab),
             ("open", Window::action_open),
@@ -889,6 +889,7 @@ impl Window {
             ("export", Window::action_export),
             ("fullscreen", Window::action_fullscreen),
             ("shortcuts", Window::action_shortcuts),
+            ("settings", Window::action_settings),
             ("about", Window::action_about),
             ("close", Window::action_close),
         ];
@@ -943,6 +944,7 @@ impl Window {
         add_separator();
         add_item("Fullscreen", "fullscreen");
         add_item("Keyboard Shortcuts", "shortcuts");
+        add_item("Settings…", "settings");
         add_separator();
         add_item("About ESP", "about");
         content.show_all();
@@ -989,6 +991,9 @@ impl Window {
     }
     fn action_shortcuts(win: &SharedWindow) {
         Window::js_call_active(win, "showShortcuts", None);
+    }
+    fn action_settings(win: &SharedWindow) {
+        Window::js_call_active(win, "showSettings", None);
     }
     fn action_about(win: &SharedWindow) {
         let (window, assets) = {
@@ -1535,6 +1540,10 @@ impl Window {
     }
 
     fn request_save_tab(win: &SharedWindow, id: u64, save_as: bool, then: SaveThen) {
+        Window::save_tab(win, id, save_as, false, then);
+    }
+
+    fn save_tab(win: &SharedWindow, id: u64, save_as: bool, autosave: bool, then: SaveThen) {
         let (ready, has_doc, saving, dialog) = {
             let state = win.borrow();
             let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
@@ -1583,15 +1592,55 @@ impl Window {
                 .iter()
                 .find(|tab| tab.id == id)
                 .and_then(|tab| tab.path.clone());
-            if save_as || path.is_none() {
-                Window::ask_save_path(&win, id, text, rev, then);
+            if autosave {
+                // Autosave never opens a save panel and never prompts; it only
+                // writes documents that already live on disk.
+                match path {
+                    Some(path) => Window::write_and_finish(&win, id, &path, &text, rev, true, then),
+                    None => Window::finish_save(&win, false, then),
+                }
+            } else if save_as || path.is_none() {
+                Window::ask_save_path(&win, id, text, rev, false, then);
             } else if let Some(path) = path {
-                Window::write_and_finish(&win, id, &path, &text, rev, then);
+                Window::write_and_finish(&win, id, &path, &text, rev, false, then);
             }
         });
     }
 
-    fn ask_save_path(win: &SharedWindow, id: u64, text: String, rev: i64, then: SaveThen) {
+    fn autosave_tab(win: &SharedWindow, id: u64) {
+        let (ready, has_doc, dirty, has_path, busy) = {
+            let state = win.borrow();
+            let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
+                return;
+            };
+            (
+                tab.ready,
+                tab.has_doc,
+                tab.dirty,
+                tab.path.is_some(),
+                state.saving
+                    || state.dialog.is_some()
+                    // Never silently overwrite a file that changed on disk or
+                    // was removed underneath us; leave those decisions to the
+                    // user.
+                    || tab.external_seen.is_some()
+                    || tab.missing_notified,
+            )
+        };
+        if !ready || !has_doc || !dirty || !has_path || busy {
+            return;
+        }
+        Window::save_tab(win, id, false, true, None);
+    }
+
+    fn ask_save_path(
+        win: &SharedWindow,
+        id: u64,
+        text: String,
+        rev: i64,
+        autosave: bool,
+        then: SaveThen,
+    ) {
         let (window, current, untitled_kind) = {
             let state = win.borrow();
             let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
@@ -1659,7 +1708,7 @@ impl Window {
                     .unwrap_or_else(|| OsString::from(files::default_extension(untitled_kind)));
                 path.set_extension(extension);
             }
-            Window::write_and_finish(&win, id, &path, &text, rev, then.take());
+            Window::write_and_finish(&win, id, &path, &text, rev, autosave, then.take());
         });
         chooser.show();
     }
@@ -1670,6 +1719,7 @@ impl Window {
         path: &Path,
         text: &str,
         rev: i64,
+        autosave: bool,
         then: SaveThen,
     ) {
         let eol = win
@@ -1715,8 +1765,10 @@ impl Window {
             Window::update_chrome_state(win);
         }
         Window::watch_tab(win, id, Some(path));
-        Window::add_recent(path);
-        Window::save_session(win);
+        if !autosave {
+            Window::add_recent(path);
+            Window::save_session(win);
+        }
 
         let name = path
             .file_name()
@@ -1734,7 +1786,9 @@ impl Window {
                 "kind": files::document_kind(Some(path)),
             })),
         );
-        Window::toast_tab(win, id, &format!("Saved {name}"), "success");
+        if !autosave {
+            Window::toast_tab(win, id, &format!("Saved {name}"), "success");
+        }
         Window::finish_save(win, true, then);
     }
 
@@ -2452,6 +2506,7 @@ impl Window {
             }
             "save-request" => Window::request_save_tab(win, id, false, None),
             "save-as-request" => Window::request_save_tab(win, id, true, None),
+            "autosave-request" => Window::autosave_tab(win, id),
             "open-request" => Window::ask_open(win),
             "new-request" => {
                 let doc_kind =

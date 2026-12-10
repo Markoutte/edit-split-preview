@@ -33,6 +33,7 @@ pub const CMD_REDO: i32 = 20;
 pub const CMD_SELECT_ALL: i32 = 21;
 pub const CMD_SYSTEM_THEME: i32 = 22;
 pub const CMD_NEW_TAB: i32 = 23;
+pub const CMD_SETTINGS: i32 = 24;
 
 pub fn create_window(win: u64) {
     shell::create_window(win);

@@ -1201,6 +1201,7 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
     NSMenu *appMenu = [[NSMenu alloc] init];
     appItem.submenu = appMenu;
     [self addRustItem:appMenu title:@"About ESP" key:@"" tag:MDV_CMD_ABOUT];
+    [self addRustItem:appMenu title:@"Settings…" key:@"," tag:MDV_CMD_SETTINGS];
     [appMenu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *servicesItem = [[NSMenuItem alloc] initWithTitle:@"Services" action:nil keyEquivalent:@""];
     NSMenu *servicesMenu = [[NSMenu alloc] init];

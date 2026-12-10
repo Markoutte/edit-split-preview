@@ -1175,9 +1175,9 @@ fn shell_window_action(action: &str) {
 }
 
 /// Native overflow menu for commands that have no dedicated header button
-/// (reload, export, shortcut help and About).
+/// (reload, export, shortcut help, settings and About).
 fn show_header_menu(hwnd: HWND) {
-    use crate::windows::backend::{CMD_ABOUT, CMD_EXPORT, CMD_RELOAD, CMD_SHORTCUTS};
+    use crate::windows::backend::{CMD_ABOUT, CMD_EXPORT, CMD_RELOAD, CMD_SETTINGS, CMD_SHORTCUTS};
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return;
@@ -1196,6 +1196,7 @@ fn show_header_menu(hwnd: HWND) {
             CMD_SHORTCUTS as usize,
             w!("Keyboard shortcuts\t?"),
         );
+        let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS as usize, w!("Settings…"));
         let _ = AppendMenuW(menu, MF_STRING, CMD_ABOUT as usize, w!("About ESP"));
         let mut point = POINT::default();
         let _ = GetCursorPos(&mut point);

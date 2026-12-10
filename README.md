@@ -86,6 +86,9 @@ network access required.
   several modified tabs offers **Save All**.
 - Atomic saves. File permissions and the original LF/CRLF line endings are
   preserved.
+- Autosave writes changes to existing files about a second after you stop
+  typing. It is on by default and can be turned off in **Settings**
+  (<kbd>Ctrl</kbd> <kbd>,</kbd>). New, unsaved documents still use Save As.
 - Automatic reload when a file changes on disk while clean; a banner offers a
   reload when local edits would be lost.
 - Recent files, drag and drop, single-instance handling and opening files from

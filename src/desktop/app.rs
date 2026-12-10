@@ -881,6 +881,10 @@ impl App {
     }
 
     fn request_save_tab(&mut self, id: u64, save_as: bool, then: Then) {
+        self.save_tab(id, save_as, false, then);
+    }
+
+    fn save_tab(&mut self, id: u64, save_as: bool, autosave: bool, then: Then) {
         let Some(tab) = self.tab(id) else {
             self.finish_save(false, then);
             return;
@@ -913,16 +917,45 @@ impl App {
                 };
 
                 let path = app.tab(id).and_then(|tab| tab.path.clone());
-                if save_as || path.is_none() {
-                    app.ask_save_path(id, text, rev, then);
+                if autosave {
+                    // Autosave never opens a save panel and never prompts; it
+                    // only writes documents that already live on disk.
+                    match path {
+                        Some(path) => app.write_and_finish(id, &path, &text, rev, true, then),
+                        None => app.finish_save(false, then),
+                    }
+                } else if save_as || path.is_none() {
+                    app.ask_save_path(id, text, rev, false, then);
                 } else if let Some(path) = path {
-                    app.write_and_finish(id, &path, &text, rev, then);
+                    app.write_and_finish(id, &path, &text, rev, false, then);
                 }
             }),
         );
     }
 
-    fn ask_save_path(&mut self, id: u64, text: String, rev: i64, then: Then) {
+    fn autosave_tab(&mut self, id: u64) {
+        let (ready, has_doc, dirty, has_path, blocked) = match self.tab(id) {
+            Some(tab) => (
+                tab.ready,
+                tab.has_doc,
+                tab.dirty,
+                tab.path.is_some(),
+                // Never silently overwrite a file that changed on disk or was
+                // removed underneath us; leave those decisions to the user.
+                tab.external_seen.is_some() || tab.missing_notified,
+            ),
+            None => return,
+        };
+        if !ready || !has_doc || !dirty || !has_path || blocked {
+            return;
+        }
+        if self.saving || !self.path_callbacks.is_empty() {
+            return;
+        }
+        self.save_tab(id, false, true, None);
+    }
+
+    fn ask_save_path(&mut self, id: u64, text: String, rev: i64, autosave: bool, then: Then) {
         let Some(tab) = self.tab(id) else {
             self.finish_save(false, then);
             return;
@@ -956,7 +989,7 @@ impl App {
                     if path.extension().is_none() {
                         path.set_extension(&chosen_extension);
                     }
-                    app.write_and_finish(id, &path, &text, rev, then);
+                    app.write_and_finish(id, &path, &text, rev, autosave, then);
                 }
             }),
         );
@@ -970,7 +1003,15 @@ impl App {
         );
     }
 
-    fn write_and_finish(&mut self, id: u64, path: &Path, text: &str, rev: i64, then: Then) {
+    fn write_and_finish(
+        &mut self,
+        id: u64,
+        path: &Path,
+        text: &str,
+        rev: i64,
+        autosave: bool,
+        then: Then,
+    ) {
         let eol = self
             .tab(id)
             .map(|tab| tab.eol.clone())
@@ -1008,8 +1049,10 @@ impl App {
             self.update_chrome();
         }
         self.watch_tab(id, Some(path));
-        recents::add(path);
-        self.save_session();
+        if !autosave {
+            recents::add(path);
+            self.save_session();
+        }
 
         let name = path
             .file_name()
@@ -1026,7 +1069,9 @@ impl App {
                 "kind": files::document_kind(Some(path)),
             })),
         );
-        self.toast_tab(id, &format!("Saved {name}"), "success");
+        if !autosave {
+            self.toast_tab(id, &format!("Saved {name}"), "success");
+        }
         self.finish_save(true, then);
     }
 
@@ -1682,6 +1727,7 @@ impl App {
             }
             "save-request" => self.request_save_tab(id, false, None),
             "save-as-request" => self.request_save_tab(id, true, None),
+            "autosave-request" => self.autosave_tab(id),
             "open-request" => self.ask_open(),
             "new-request" => {
                 let doc_kind =
@@ -1762,6 +1808,7 @@ impl App {
             }
             backend::CMD_FULLSCREEN => backend::window_toggle_fullscreen(self.win),
             backend::CMD_SHORTCUTS => self.js_call_active("showShortcuts", None),
+            backend::CMD_SETTINGS => self.js_call_active("showSettings", None),
             backend::CMD_CLOSE_TAB => {
                 let id = if tab != 0 { tab } else { self.active };
                 if self.tabs.len() > 1 {
