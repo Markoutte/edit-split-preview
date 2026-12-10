@@ -62,6 +62,16 @@ const TODO_DEFAULTS = Object.freeze({
   sort: 'file',
   addDate: true,
 });
+const TODO_DATE_KEYS = new Set([
+  'due',
+  'start',
+  'end',
+  'scheduled',
+  'defer',
+  'remind',
+  'created',
+  'completed',
+]);
 const CSV_NUMERIC_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
 const CSV_ISO_DATE_RE = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T ](\d{1,2})(?::(\d{1,2})(?::(\d{1,2})(?:\.(\d{1,3}))?)?)?\s*(Z|[+-]\d{2}:?\d{2})?)?$/i;
 const CSV_ALT_DATE_RE = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})(?:[T ](\d{1,2})(?::(\d{1,2})(?::(\d{1,2})(?:\.(\d{1,3}))?)?)?\s*(Z|[+-]\d{2}:?\d{2})?)?$/i;
@@ -2358,6 +2368,7 @@ function buildTodoAddForm() {
   input.addEventListener('input', () => {
     state.todoDraft = input.value;
     addButton.disabled = !input.value.trim();
+    maybeOpenTodoTypedDatePicker(input);
   });
   input.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
@@ -2569,6 +2580,7 @@ function makeTodoRow(entry) {
   text.addEventListener('input', () => {
     autoSizeTodoTextarea(text);
     setTodoText(entry.line, task, text.value);
+    maybeOpenTodoTypedDatePicker(text);
   });
   text.addEventListener('focus', () => cancelTodoTextCommit());
   text.addEventListener('blur', () => scheduleTodoTextCommit());
@@ -2799,6 +2811,13 @@ function scheduleTodoTextCommit() {
   todoTextCommitTimer = setTimeout(() => {
     todoTextCommitTimer = null;
     if (state.kind !== 'todo' || !editor) return;
+    if (todoDatePicker) {
+      // The calendar is open for this task; rebuilding the list would remove
+      // its anchor. The value is already written to the editor.
+      state.todoEntries = parseTodoSource(editor.getValue());
+      updateStats();
+      return;
+    }
     const active = document.activeElement;
     const list = state.todoDom && state.todoDom.list;
     if (active && list && list.contains(active)) {
@@ -3074,8 +3093,62 @@ function closeTodoDatePicker(restoreFocus) {
   }
 }
 
-function openTodoDatePicker(anchor, line, field, current, token) {
-  const tagToken = token || null;
+function todoTypedDateToken(input, caret) {
+  const before = input.value.slice(0, caret);
+  const match = before.match(/(^|\s)([A-Za-z][\w-]*:)$/);
+  if (!match) return null;
+  const key = match[2].slice(0, -1).toLowerCase();
+  if (!TODO_DATE_KEYS.has(key)) return null;
+  return { start: before.length - match[2].length, end: caret };
+}
+
+// Typing a date key such as `due:` in a task field opens the calendar so the
+// date can be picked instead of typed by hand.
+function maybeOpenTodoTypedDatePicker(input) {
+  if (!input || document.activeElement !== input) return;
+  const caret = input.selectionStart;
+  if (caret == null || input.selectionEnd !== caret) return;
+  const token = todoTypedDateToken(input, caret);
+  if (todoDatePicker && todoDatePicker.anchor === input) {
+    if (!token) closeTodoDatePicker(false);
+    return;
+  }
+  if (!token) return;
+
+  const insertAt = caret;
+  openTodoDatePicker(input, {
+    current: '',
+    onChoose: (value) => {
+      if (!value) return;
+      const text = input.value;
+      const start = Math.min(insertAt, text.length);
+      input.value = text.slice(0, start) + value + text.slice(start);
+      const position = start + value.length;
+      try {
+        input.setSelectionRange(position, position);
+      } catch (e) {}
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      const row = input.closest('.todo-item');
+      if (row) {
+        const line = Number(row.getAttribute('data-todo-line'));
+        if (Number.isInteger(line)) {
+          state.todoFocusLine = line;
+          refreshTodoList();
+          return;
+        }
+      }
+      if (input.isConnected) input.focus({ preventScroll: true });
+    },
+  });
+}
+
+function openTodoDatePicker(anchor, options) {
+  const opts = options || {};
+  const line = opts.line;
+  const field = opts.field || null;
+  const current = opts.current || '';
+  const tagToken = opts.token || null;
+  const onChoose = opts.onChoose || null;
   if (
     todoDatePicker &&
     todoDatePicker.anchor === anchor &&
@@ -3193,7 +3266,8 @@ function openTodoDatePicker(anchor, line, field, current, token) {
 
   const choose = (value) => {
     closeTodoDatePicker(false);
-    applyTodoDate(line, field, value, tagToken);
+    if (onChoose) onChoose(value);
+    else applyTodoDate(line, field, value, tagToken);
   };
 
   const onClick = (event) => {
@@ -3362,7 +3436,7 @@ function handleTodoPreviewClick(event) {
     const found = todoLineTask(line);
     if (!found) return false;
     const current = found.task[field] || '';
-    openTodoDatePicker(actionElement, line, field, current);
+    openTodoDatePicker(actionElement, { line, field, current });
   } else if (action === 'edit-tag') {
     beginTodoTagEdit(
       actionElement,
@@ -3377,7 +3451,7 @@ function handleTodoPreviewClick(event) {
     if (event.shiftKey || event.altKey) {
       beginTodoTagEdit(actionElement, line, token);
     } else {
-      openTodoDatePicker(actionElement, line, 'meta', value, token);
+      openTodoDatePicker(actionElement, { line, field: 'meta', current: value, token });
     }
   } else if (action === 'remove-tag') {
     const token = actionElement.getAttribute('data-todo-token') || '';
