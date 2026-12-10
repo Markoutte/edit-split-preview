@@ -179,7 +179,9 @@ handles drawing, dragging, selection and zooming.
 - The status bar shows the node/edge count and the active layout.
 - Graphviz defaults are preserved. The canvas, default node fills, borders,
   labels and edges follow the app theme; colors explicitly set in the DOT
-  source are kept.
+  source are kept. A DOT file with its own background and colors keeps that
+  palette when the app theme changes, while `examples/graph-plain.dot` switches
+  with the app.
 - **Export as HTML** embeds a static Graphviz SVG of the graph.
 - Invalid DOT keeps the source visible under a Graphviz error message.
 
@@ -511,7 +513,9 @@ examples/
   people.csv       CSV table demo
   sales.csv        multi-column chart demo
   todo.txt         todo.txt task view demo
-  graph.dot        Graphviz graph demo
+  graph.dot        Graphviz graph with a light embedded palette
+  graph-dark.dot   Graphviz graph with a dark embedded palette
+  graph-plain.dot  Graphviz graph that follows the app theme
 tools/
   make-macos-icon.py  regenerates the macOS Dock icon (Pillow + numpy)
   make-windows-icon.py regenerates assets/icon.ico from icon-1024.png

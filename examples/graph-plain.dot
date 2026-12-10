@@ -1,0 +1,14 @@
+digraph ESP {
+  graph [rankdir=LR];
+  node [shape=box];
+
+  files [label="Files\nMarkdown · CSV\nTodo.txt · DOT"];
+  editor [label="Editor"];
+  preview [label="Preview"];
+  export [label="HTML export", shape=note];
+
+  files -> editor [label="open"];
+  editor -> files [label="save"];
+  editor -> preview [label="live"];
+  preview -> export [label="embed SVG"];
+}
