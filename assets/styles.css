@@ -1247,12 +1247,12 @@ body.document-csv #preview > *:first-child { margin-top: 0 !important; }
 body.document-todo #preview-pane { overflow-x: hidden; }
 body.document-todo #preview {
   max-width: 900px;
-  padding: 40px 44px 128px;
+  padding: 32px 44px 128px;
   font-size: 14px;
 }
 body.mode-preview.document-todo #preview {
   max-width: 940px;
-  padding-top: 56px;
+  padding-top: 40px;
 }
 
 .todo-view {
@@ -1478,8 +1478,8 @@ body.mode-preview.document-todo #preview {
 .todo-add-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .todo-add-btn:disabled { opacity: 0.42; cursor: default; }
 
-.todo-hint {
-  margin: 8px 2px 20px;
+.markdown-body .todo-hint {
+  margin: 16px 2px 20px;
   color: var(--text-faint);
   font-size: 11.5px;
   line-height: 1.45;

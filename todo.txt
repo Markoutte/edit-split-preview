@@ -6,4 +6,4 @@ x 2026-12-10 Add a tab for "today" tasks
 Resize of Windows is not available @windows
 Double click from explorer doesn't bring app to front @windows
 x 2026-12-10 When filtering tasks, show autocomplete by @ and etc. character +,
-Make design a bit cleaner: add space from top to the example of task and reduce top marging for the header
+x 2026-12-10 Make design a bit cleaner: add space from top to the example of task and reduce top marging for the header
