@@ -38,7 +38,7 @@ use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTME
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{AttachThreadInput, CreateMutexW, GetCurrentThreadId};
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -158,6 +158,33 @@ pub(crate) fn debug_log(message: &str) {
     }
 }
 
+/// Bring the existing window to the front. Explorer launches the forwarding
+/// process with foreground permission, so doing the activation here is more
+/// reliable than asking the already-running instance to steal focus.
+unsafe fn activate_window(hwnd: HWND) {
+    if IsIconic(hwnd).as_bool() {
+        let _ = ShowWindow(hwnd, SW_RESTORE);
+    } else {
+        let _ = ShowWindow(hwnd, SW_SHOW);
+    }
+
+    let foreground = GetForegroundWindow();
+    let current_thread = GetCurrentThreadId();
+    let foreground_thread = if foreground.0.is_null() {
+        0
+    } else {
+        GetWindowThreadProcessId(foreground, None)
+    };
+    if foreground_thread != 0 && foreground_thread != current_thread {
+        let _ = AttachThreadInput(foreground_thread, current_thread, true);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = AttachThreadInput(foreground_thread, current_thread, false);
+    } else {
+        let _ = SetForegroundWindow(hwnd);
+    }
+    let _ = BringWindowToTop(hwnd);
+}
+
 /// Find a window from a previous launch and hand it the documents. Returns true
 /// when the caller should exit: the running instance owns the request. A launch
 /// with no files simply brings the existing window to the front.
@@ -181,12 +208,7 @@ pub fn forward_to_existing(paths: &[String]) -> bool {
             paths.len()
         ));
         if paths.is_empty() {
-            if IsIconic(hwnd).as_bool() {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
-            } else {
-                let _ = ShowWindow(hwnd, SW_SHOW);
-            }
-            let _ = SetForegroundWindow(hwnd);
+            activate_window(hwnd);
             return true;
         }
         let payload: Vec<u16> = paths
@@ -201,6 +223,7 @@ pub fn forward_to_existing(paths: &[String]) -> bool {
             cbData: (payload.len() * size_of::<u16>()) as u32,
             lpData: payload.as_ptr() as *mut c_void,
         };
+        activate_window(hwnd);
         let _ = SendMessageW(
             hwnd,
             WM_COPYDATA,
@@ -1455,6 +1478,47 @@ unsafe extern "system" fn window_proc(
             params.rgrc[0].bottom -= frame;
             LRESULT(0)
         }
+        WM_NCHITTEST => {
+            // WM_NCCALCSIZE removes the standard frame, so the title-less
+            // window needs its own resize hit zones at the edges.
+            if with_shell(|shell| shell.fullscreen.is_some()).unwrap_or(false)
+                || IsZoomed(hwnd).as_bool()
+            {
+                return LRESULT(HTCLIENT as isize);
+            }
+            let mut rect = RECT::default();
+            if GetWindowRect(hwnd, &mut rect).is_err() {
+                return DefWindowProcW(hwnd, message, wparam, lparam);
+            }
+            let x = (lparam.0 & 0xffff) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+            let dpi = GetDpiForWindow(hwnd).max(96) as f64 / 96.0;
+            let grip = ((FRAME_THICKNESS as f64 + 4.0) * dpi).round() as i32;
+            let left = x >= rect.left && x < rect.left + grip;
+            let right = x < rect.right && x >= rect.right - grip;
+            let top = y >= rect.top && y < rect.top + grip;
+            let bottom = y < rect.bottom && y >= rect.bottom - grip;
+            let hit = if top && left {
+                HTTOPLEFT
+            } else if top && right {
+                HTTOPRIGHT
+            } else if bottom && left {
+                HTBOTTOMLEFT
+            } else if bottom && right {
+                HTBOTTOMRIGHT
+            } else if left {
+                HTLEFT
+            } else if right {
+                HTRIGHT
+            } else if top {
+                HTTOP
+            } else if bottom {
+                HTBOTTOM
+            } else {
+                HTCLIENT
+            };
+            LRESULT(hit as isize)
+        }
         WM_NCACTIVATE => LRESULT(1),
         WM_GETMINMAXINFO => {
             // Let the default handler fill in the tracking maxima first, then
@@ -1548,6 +1612,7 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_COPYDATA => {
+            activate_window(hwnd);
             receive_paths(lparam);
             LRESULT(0)
         }
