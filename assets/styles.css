@@ -2753,6 +2753,46 @@ html[data-theme="dark"] .chrome-icon-moon { display: none; }
 .chrome-close:hover { background: #c42b1c; color: #ffffff; }
 .chrome-close:active { background: #a22619; color: #ffffff; }
 
+/* Windows page-level edge resize fallback (WebView2 covers the client area). */
+#window-resize-edges {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  pointer-events: none;
+}
+#window-resize-edges[hidden] { display: none; }
+.window-resize-handle {
+  position: fixed;
+  pointer-events: auto;
+  background: transparent;
+  touch-action: none;
+}
+.window-resize-left,
+.window-resize-right {
+  top: 0;
+  bottom: 0;
+  width: 5px;
+  cursor: ew-resize;
+}
+.window-resize-left { left: 0; }
+.window-resize-right { right: 0; top: 32px; }
+.window-resize-bottom {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 5px;
+  cursor: ns-resize;
+}
+.window-resize-bottom-left,
+.window-resize-bottom-right {
+  bottom: 0;
+  width: 12px;
+  height: 12px;
+  z-index: 1;
+}
+.window-resize-bottom-left { left: 0; cursor: nesw-resize; }
+.window-resize-bottom-right { right: 0; cursor: nwse-resize; }
+
 .chrome-icon-restore { display: none; }
 #chrome.chrome-maximized .chrome-icon-max { display: none; }
 #chrome.chrome-maximized .chrome-icon-restore { display: inline; }

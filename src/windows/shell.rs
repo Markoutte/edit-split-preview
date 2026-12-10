@@ -526,6 +526,55 @@ pub(crate) fn debug_enabled() -> bool {
         .unwrap_or(false)
 }
 
+fn window_size_path() -> Option<PathBuf> {
+    files::app_data_dir().map(|dir| dir.join("window.json"))
+}
+
+/// Saved dimensions are logical pixels (96 DPI), so a window moved between
+/// monitors with different scaling keeps a sensible physical size.
+fn load_saved_window_size() -> Option<(i32, i32)> {
+    let text = std::fs::read_to_string(window_size_path()?).ok()?;
+    let value = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    let width = value.get("width").and_then(serde_json::Value::as_i64)?;
+    let height = value.get("height").and_then(serde_json::Value::as_i64)?;
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    Some((width.min(10000) as i32, height.min(10000) as i32))
+}
+
+fn save_window_size(hwnd: HWND, width: i32, height: i32) {
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    let Some(path) = window_size_path() else {
+        return;
+    };
+    let scale = unsafe { GetDpiForWindow(hwnd) }.max(96) as f64 / 96.0;
+    let payload = serde_json::json!({
+        "width": (width as f64 / scale).round() as i32,
+        "height": (height as f64 / scale).round() as i32,
+    });
+    let Ok(text) = serde_json::to_string_pretty(&payload) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = files::write_text(&path, &format!("{text}\n"));
+}
+
+unsafe fn save_current_window_size(hwnd: HWND) {
+    let mut placement = WINDOWPLACEMENT {
+        length: size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    if GetWindowPlacement(hwnd, &mut placement).is_ok() {
+        let normal = placement.rcNormalPosition;
+        save_window_size(hwnd, normal.right - normal.left, normal.bottom - normal.top);
+    }
+}
+
 fn center(hwnd: HWND) {
     unsafe {
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -538,13 +587,17 @@ fn center(hwnd: HWND) {
         }
         let work = info.rcWork;
         let dpi = GetDpiForWindow(hwnd);
-        debug_log(&format!("center: dpi={dpi} work={work:?}"));
         let scale = dpi.max(96) as f64 / 96.0;
         let margin = (20.0 * scale) as i32;
-        let max_width = (work.right - work.left - margin * 2).max(1);
-        let max_height = (work.bottom - work.top - margin * 2).max(1);
-        let width = ((1180.0 * scale) as i32).min(max_width);
-        let height = ((800.0 * scale) as i32).min(max_height);
+        let min_width = (620.0 * scale) as i32;
+        let min_height = (460.0 * scale) as i32;
+        let max_width = (work.right - work.left - margin * 2).max(min_width);
+        let max_height = (work.bottom - work.top - margin * 2).max(min_height);
+        let saved = load_saved_window_size();
+        let (logical_width, logical_height) = saved.unwrap_or((1180, 800));
+        debug_log(&format!("center: dpi={dpi} work={work:?} saved={saved:?}"));
+        let width = ((logical_width as f64 * scale).round() as i32).clamp(min_width, max_width);
+        let height = ((logical_height as f64 * scale).round() as i32).clamp(min_height, max_height);
         let x = work.left + (work.right - work.left - width) / 2;
         let y = work.top + (work.bottom - work.top - height) / 2;
         let _ = SetWindowPos(
@@ -1175,10 +1228,38 @@ pub fn start_drag() {
     }
 }
 
+/// Start a native sizing loop from a pointer drag over the page edges. The
+/// WebView2 child covers the client area, so this complements the native
+/// `WM_NCHITTEST` border for the narrow non-client strip.
+fn start_resize(hit: u32) {
+    let Some(hwnd) = with_shell(|shell| shell.hwnd) else {
+        return;
+    };
+    let blocked = with_shell(|shell| shell.fullscreen.is_some()).unwrap_or(true)
+        || unsafe { IsZoomed(hwnd).as_bool() };
+    if blocked {
+        return;
+    }
+    unsafe {
+        let _ = ReleaseCapture();
+        let _ = SendMessageW(
+            hwnd,
+            WM_NCLBUTTONDOWN,
+            Some(WPARAM(hit as usize)),
+            Some(LPARAM(0)),
+        );
+    }
+}
+
 fn shell_window_action(action: &str) {
     debug_log(&format!("window action: {action}"));
     match action {
         "drag" => start_drag(),
+        "resize-left" => start_resize(HTLEFT),
+        "resize-right" => start_resize(HTRIGHT),
+        "resize-bottom" => start_resize(HTBOTTOM),
+        "resize-bottom-left" => start_resize(HTBOTTOMLEFT),
+        "resize-bottom-right" => start_resize(HTBOTTOMRIGHT),
         "minimize" => minimize(),
         "toggle-maximize" => toggle_maximize(),
         "menu" => {
@@ -1544,6 +1625,10 @@ unsafe extern "system" fn window_proc(
             }
             LRESULT(0)
         }
+        WM_EXITSIZEMOVE => {
+            save_current_window_size(hwnd);
+            LRESULT(0)
+        }
         WM_DPICHANGED => {
             let suggested = *(lparam.0 as *const RECT);
             let _ = SetWindowPos(
@@ -1596,6 +1681,7 @@ unsafe extern "system" fn window_proc(
             DefWindowProcW(hwnd, message, wparam, lparam)
         }
         WM_DESTROY => {
+            save_current_window_size(hwnd);
             with_shell(|shell| {
                 for (_, view) in std::mem::take(&mut shell.tabs) {
                     let _ = view.controller.Close();

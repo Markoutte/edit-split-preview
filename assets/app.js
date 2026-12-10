@@ -380,6 +380,46 @@ function setupChrome() {
   renderChrome();
 }
 
+/* Windows resize fallback ------------------------------------------- */
+// WebView2 fills the client area and consumes edge mousedowns, so the native
+// non-client resize strip is only a few pixels wide. These transparent handles
+// extend the resize zone into the visible page area.
+let windowResizeBound = false;
+
+function setupWindowResize() {
+  if (windowResizeBound || !isWindowsPlatform()) return;
+  windowResizeBound = true;
+  const host = document.createElement('div');
+  host.id = 'window-resize-edges';
+  const edges = [
+    ['left', 'resize-left'],
+    ['right', 'resize-right'],
+    ['bottom', 'resize-bottom'],
+    ['bottom-left', 'resize-bottom-left'],
+    ['bottom-right', 'resize-bottom-right'],
+  ];
+  edges.forEach(([edge, action]) => {
+    const handle = document.createElement('div');
+    handle.className = 'window-resize-handle window-resize-' + edge;
+    handle.setAttribute('aria-hidden', 'true');
+    handle.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      native.send('window', { action });
+    });
+    host.appendChild(handle);
+  });
+  document.body.appendChild(host);
+  updateWindowResizeHandles();
+}
+
+function updateWindowResizeHandles() {
+  const host = document.getElementById('window-resize-edges');
+  if (host) host.hidden = !!chromeState.maximized;
+  document.body.classList.toggle('window-maximized', !!chromeState.maximized);
+}
+
 /* ------------------------------------------------------------------ *
  * State
  * ------------------------------------------------------------------ */
@@ -7233,6 +7273,7 @@ window.mdtool = {
       data.platform === 'macos' ? 'mac' : data.platform === 'windows' ? 'windows' : 'linux';
     localizePlatformLabels();
     setupChrome();
+    setupWindowResize();
     applyTopInset(data.topInset);
     state.systemTheme = data.systemTheme === 'dark' ? 'dark' : 'light';
     state.cwdHref = data.cwdHref || '';
@@ -7274,6 +7315,7 @@ window.mdtool = {
   setMaximized(value) {
     chromeState.maximized = value === true;
     renderChrome();
+    updateWindowResizeHandles();
   },
 
   loadDocument(doc) {
