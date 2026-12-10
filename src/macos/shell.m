@@ -646,7 +646,7 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
 @property (nonatomic, strong) MDVBackgroundView *tabBar;
 @property (nonatomic, strong) NSStackView *tabStack;
 @property (nonatomic, strong) NSView *content;
-@property (nonatomic, strong) MDVFlatButton *newTabButton;
+@property (nonatomic, strong) MDVFlatButton *addTabButton;
 @property (nonatomic, strong) MDVFlatButton *openButton;
 @property (nonatomic, strong) MDVFlatButton *saveButton;
 @property (nonatomic, strong) MDVFlatButton *themeButton;
@@ -729,7 +729,7 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
     [self.root addSubview:self.tabBar];
     [self.root addSubview:self.header];
 
-    self.newTabButton = [self makeIconButton:@"plus"
+    self.addTabButton = [self makeIconButton:@"plus"
                                     tooltip:@"New tab (⌘T)"
                                      action:@selector(newTabClicked:)];
     self.openButton = [self makeIconButton:@"folder"
@@ -739,7 +739,7 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
                                    tooltip:@"Save (⌘S)"
                                     action:@selector(saveClicked:)];
     self.saveButton.enabled = NO;
-    [self.header addSubview:self.newTabButton];
+    [self.header addSubview:self.addTabButton];
     [self.header addSubview:self.openButton];
     [self.header addSubview:self.saveButton];
 
@@ -789,7 +789,7 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
 
     self.headerTopConstraint = [self.header.topAnchor constraintEqualToAnchor:self.root.topAnchor];
     self.leadingConstraint =
-        [self.newTabButton.leadingAnchor constraintEqualToAnchor:self.header.leadingAnchor
+        [self.addTabButton.leadingAnchor constraintEqualToAnchor:self.header.leadingAnchor
                                                        constant:MDV_TRAFFIC_INSET];
     [NSLayoutConstraint activateConstraints:@[
         self.headerTopConstraint,
@@ -808,8 +808,8 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
         [self.content.bottomAnchor constraintEqualToAnchor:self.root.bottomAnchor],
 
         self.leadingConstraint,
-        [self.newTabButton.centerYAnchor constraintEqualToAnchor:self.header.centerYAnchor],
-        [self.openButton.leadingAnchor constraintEqualToAnchor:self.newTabButton.trailingAnchor constant:2],
+        [self.addTabButton.centerYAnchor constraintEqualToAnchor:self.header.centerYAnchor],
+        [self.openButton.leadingAnchor constraintEqualToAnchor:self.addTabButton.trailingAnchor constant:2],
         [self.openButton.centerYAnchor constraintEqualToAnchor:self.header.centerYAnchor],
         [self.saveButton.leadingAnchor constraintEqualToAnchor:self.openButton.trailingAnchor constant:2],
         [self.saveButton.centerYAnchor constraintEqualToAnchor:self.header.centerYAnchor],
@@ -1082,7 +1082,7 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
         button.disabledColor = disabled;
         [button applyColors];
     }
-    for (MDVFlatButton *button in @[ self.newTabButton, self.openButton, self.saveButton, self.themeButton ]) {
+    for (MDVFlatButton *button in @[ self.addTabButton, self.openButton, self.saveButton, self.themeButton ]) {
         button.foregroundColor = foreground;
         button.hoverColor = hover;
         button.disabledColor = disabled;
