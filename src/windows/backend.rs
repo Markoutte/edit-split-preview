@@ -66,7 +66,13 @@ pub fn window_is_maximized(win: u64) -> bool {
 
 /// Whether the header should fade into the document. The web UI derives this
 /// from the active document kind, so nothing native is needed beyond state.
-pub fn window_set_doc_state(win: u64, _has_doc: bool, _has_path: bool, _dirty: bool) {
+pub fn window_set_doc_state(
+    win: u64,
+    _has_doc: bool,
+    _has_path: bool,
+    _dirty: bool,
+    _save_enabled: bool,
+) {
     let _ = win;
 }
 

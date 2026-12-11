@@ -659,6 +659,7 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
 @property (nonatomic, assign) BOOL dark;
 @property (nonatomic, assign) BOOL hasDoc;
 @property (nonatomic, assign) BOOL hasPath;
+@property (nonatomic, assign) BOOL saveEnabled;
 - (instancetype)initWithId:(uint64_t)win;
 - (void)addTabWithId:(uint64_t)tab indexURI:(NSString *)uri;
 - (void)removeTabWithId:(uint64_t)tab;
@@ -1117,6 +1118,7 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
 - (void)setDocState:(BOOL)hasDoc hasPath:(BOOL)hasPath dirty:(BOOL)dirty {
     self.hasDoc = hasDoc;
     self.hasPath = hasPath;
+    self.saveEnabled = hasDoc;
     self.saveButton.enabled = hasDoc;
     for (MDVSegmentButton *button in self.modeButtons) {
         button.enabled = hasDoc;
@@ -1320,7 +1322,7 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
         case MDV_CMD_SAVE_AS:
         case MDV_CMD_EXPORT: {
             MDVWindow *window = MDVWindowFor(MDV_WIN);
-            return window.hasDoc;
+            return window.hasDoc && window.saveEnabled;
         }
         case MDV_CMD_RELOAD: {
             MDVWindow *window = MDVWindowFor(MDV_WIN);
@@ -1554,10 +1556,12 @@ void mdv_window_toggle_fullscreen(uint64_t win) {
     [window.window toggleFullScreen:nil];
 }
 
-void mdv_window_set_doc_state(uint64_t win, int has_doc, int has_path, int dirty) {
+void mdv_window_set_doc_state(uint64_t win, int has_doc, int has_path, int dirty, int save_enabled) {
     MDVWindow *window = MDVWindowFor(win);
     window.hasPath = has_path != 0;
     [window setDocState:has_doc != 0 hasPath:has_path != 0 dirty:dirty != 0];
+    window.saveEnabled = save_enabled != 0;
+    window.saveButton.enabled = window.saveEnabled;
 }
 
 void mdv_window_sync_mode(uint64_t win, const char *mode) {

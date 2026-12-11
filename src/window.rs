@@ -19,9 +19,11 @@ use webkit2gtk::{
 
 use crate::exporter::build_export;
 use crate::files;
+use crate::hexview;
 use crate::session;
 use crate::theme;
 use crate::{APP_NAME, VERSION};
+use base64::Engine as _;
 
 pub type SharedWindow = Rc<RefCell<Window>>;
 pub type WindowRegistry = Rc<RefCell<Vec<SharedWindow>>>;
@@ -41,6 +43,8 @@ enum PendingDoc {
     /// A text or source file opened from a project folder. These always use the
     /// plain code view, even when the extension would otherwise be Markdown.
     CodePath(PathBuf),
+    /// A binary or otherwise unsupported file opened in the read-only hex view.
+    BinaryPath(PathBuf),
     Empty(&'static str),
 }
 
@@ -68,6 +72,9 @@ struct Tab {
     monitor_source: Option<glib::SourceId>,
     missing_notified: bool,
     external_seen: Option<String>,
+    /// Current slice of a binary tab, so reloads keep the user's position.
+    hex_offset: u64,
+    hex_length: u64,
 }
 
 pub struct Window {
@@ -717,6 +724,14 @@ impl Window {
                 "code",
                 files::language_for(&path),
             ),
+            Some(PendingDoc::BinaryPath(path)) => (
+                Some(path.clone()),
+                true,
+                Some(PendingDoc::BinaryPath(path.clone())),
+                "binary",
+                "binary",
+                "text",
+            ),
             Some(PendingDoc::Empty(kind)) => (
                 None,
                 true,
@@ -752,6 +767,8 @@ impl Window {
                 monitor_source: None,
                 missing_notified: false,
                 external_seen: None,
+                hex_offset: 0,
+                hex_length: hexview::MAX_BYTES,
             });
         }
         Window::update_tab_label(win, id);
@@ -825,6 +842,7 @@ impl Window {
                 match pending {
                     Some(PendingDoc::Path(path)) => Window::load_path(&win, id, &path),
                     Some(PendingDoc::CodePath(path)) => Window::load_path(&win, id, &path),
+                    Some(PendingDoc::BinaryPath(path)) => Window::load_path(&win, id, &path),
                     Some(PendingDoc::Empty(_)) => Window::load_empty(&win, id),
                     None => {}
                 }
@@ -969,10 +987,7 @@ impl Window {
                     return;
                 };
                 let is_project = win.borrow().project.is_some();
-                let path = paths.into_iter().find(|path| {
-                    is_project || files::is_supported(path) || files::is_probably_text_file(path)
-                });
-                let Some(path) = path else {
+                let Some(path) = paths.into_iter().next() else {
                     return;
                 };
                 glib::idle_add_local_once(move || {
@@ -1438,19 +1453,22 @@ impl Window {
             (tab.has_doc, tab.path.is_some(), tab.kind)
         };
         let state = win.borrow();
+        let read_only_binary = kind == "binary";
         for name in ["save", "save-as"] {
             if let Some(action) = state.actions.get(name) {
-                action.set_enabled(has_doc);
+                action.set_enabled(has_doc && !read_only_binary);
             }
         }
         if let Some(action) = state.actions.get("export") {
-            action.set_enabled(has_doc && kind != "code");
+            action.set_enabled(has_doc && kind != "code" && !read_only_binary);
         }
         if let Some(action) = state.actions.get("reload") {
             action.set_enabled(has_doc && has_path);
         }
-        state.save_button.set_sensitive(has_doc);
-        let show_modes = kind != "code";
+        state
+            .save_button
+            .set_sensitive(has_doc && !read_only_binary);
+        let show_modes = kind != "code" && !read_only_binary;
         state.mode_box.set_visible(show_modes);
         for button in state.mode_buttons.values() {
             button.set_visible(show_modes);
@@ -1667,6 +1685,99 @@ impl Window {
         Window::js_call_tab(win, id, "loadDocument", Some(payload));
     }
 
+    /// Read a slice of a binary tab and push it to the web UI. `initial` uses
+    /// `loadDocument` so the ordinary per-tab document setup runs; later
+    /// requests update the existing hex view.
+    fn send_binary(
+        win: &SharedWindow,
+        id: u64,
+        request: u64,
+        offset: u64,
+        length: u64,
+        initial: bool,
+    ) {
+        let (path, name, base, project_root) = {
+            let state = win.borrow();
+            let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
+                return;
+            };
+            let Some(path) = tab.path.clone() else {
+                return;
+            };
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Binary".to_string());
+            let base = files::dir_uri(&path);
+            (
+                path,
+                name,
+                base,
+                state
+                    .project
+                    .as_deref()
+                    .map(|root| root.to_string_lossy().into_owned()),
+            )
+        };
+
+        let mut payload = match crate::hexview::read_slice(&path, offset, length) {
+            Ok(slice) => {
+                if let Some(tab) = win.borrow_mut().tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.hex_offset = slice.offset;
+                    tab.hex_length = length;
+                }
+                json!({
+                    "ok": true,
+                    "error": Value::Null,
+                    "binary": {
+                        "request": request,
+                        "offset": slice.offset,
+                        "length": slice.data.len(),
+                        "fileSize": slice.file_size,
+                        "maxLength": crate::hexview::MAX_BYTES,
+                        "clipped": slice.clipped,
+                        "hasMore": slice.has_more(),
+                        "data": base64::engine::general_purpose::STANDARD.encode(&slice.data),
+                    }
+                })
+            }
+            Err(error) => json!({
+                "ok": false,
+                "error": error.to_string(),
+                "binary": {
+                    "request": request,
+                    "offset": offset,
+                    "length": 0,
+                    "fileSize": 0,
+                    "maxLength": crate::hexview::MAX_BYTES,
+                    "clipped": false,
+                    "hasMore": false,
+                    "data": "",
+                }
+            }),
+        };
+        let object = payload
+            .as_object_mut()
+            .expect("binary payload is an object");
+        object.insert(
+            "path".to_string(),
+            json!(path.to_string_lossy().into_owned()),
+        );
+        object.insert("name".to_string(), json!(name));
+        object.insert("baseHref".to_string(), json!(base));
+        object.insert("content".to_string(), json!(""));
+        object.insert("kind".to_string(), json!("binary"));
+        object.insert("language".to_string(), json!("text"));
+        object.insert("encoding".to_string(), json!("utf-8"));
+        object.insert("projectRoot".to_string(), json!(project_root));
+        Window::js_call_tab(
+            win,
+            id,
+            if initial { "loadDocument" } else { "hexData" },
+            Some(payload),
+        );
+    }
+
     /// Bring the main window to the foreground. On X11 (including XWayland,
     /// which this app prefers for window placement) GTK's plain `present()`
     /// can be rejected by focus-stealing prevention when no event timestamp is
@@ -1690,19 +1801,14 @@ impl Window {
             || files::is_dotish(&path)
             || files::is_csvish(&path)
             || files::is_markdownish(&path);
-        if rich {
-            Window::open_document(win, path, false);
-            return;
-        }
-        if !files::is_probably_text_file(&path) {
-            Window::toast(
-                win,
-                &format!("{} does not look like a text file", path.display()),
-                "error",
-            );
-            return;
-        }
-        Window::open_document(win, path, true);
+        let kind = if rich {
+            files::OpenKind::Auto
+        } else if files::is_probably_text_file(&path) {
+            files::OpenKind::Code
+        } else {
+            files::OpenKind::Binary
+        };
+        Window::open_document(win, path, kind);
     }
 
     /// Open a file from the project tree. Markdown, CSV, todo.txt and DOT keep
@@ -1725,22 +1831,17 @@ impl Window {
             || files::is_dotish(&path)
             || files::is_csvish(&path)
             || files::is_markdown_source(&path);
-        if rich {
-            Window::open_project_file(win, path, false, preview);
-            return;
-        }
-        if !files::is_probably_text_file(&path) {
-            Window::toast(
-                win,
-                &format!("{} does not look like a text file", path.display()),
-                "error",
-            );
-            return;
-        }
-        Window::open_project_file(win, path, true, preview);
+        let kind = if rich {
+            files::OpenKind::Auto
+        } else if files::is_probably_text_file(&path) {
+            files::OpenKind::Code
+        } else {
+            files::OpenKind::Binary
+        };
+        Window::open_project_file(win, path, kind, preview);
     }
 
-    fn open_project_file(win: &SharedWindow, path: PathBuf, force_code: bool, preview: bool) {
+    fn open_project_file(win: &SharedWindow, path: PathBuf, kind: files::OpenKind, preview: bool) {
         if Window::busy_state(&win.borrow()) {
             return;
         }
@@ -1764,10 +1865,10 @@ impl Window {
             return;
         }
 
-        let pending = if force_code {
-            PendingDoc::CodePath(path.clone())
-        } else {
-            PendingDoc::Path(path.clone())
+        let pending = match kind {
+            files::OpenKind::Auto => PendingDoc::Path(path.clone()),
+            files::OpenKind::Code => PendingDoc::CodePath(path.clone()),
+            files::OpenKind::Binary => PendingDoc::BinaryPath(path.clone()),
         };
 
         if preview {
@@ -1787,7 +1888,7 @@ impl Window {
                     .unwrap_or(0);
                 let notebook = win.borrow().notebook.clone();
                 notebook.set_current_page(Some(index as u32));
-                Window::assign_document_or_prompt(win, id, path, force_code);
+                Window::assign_document_or_prompt(win, id, path, kind);
                 return;
             }
 
@@ -1810,7 +1911,7 @@ impl Window {
                 if let Some(tab) = win.borrow_mut().tabs.iter_mut().find(|tab| tab.id == id) {
                     tab.preview = true;
                 }
-                Window::assign_path_kind(win, id, path, force_code);
+                Window::assign_path_kind(win, id, path, kind);
                 return;
             }
 
@@ -1821,7 +1922,12 @@ impl Window {
         }
     }
 
-    fn assign_document_or_prompt(win: &SharedWindow, id: u64, path: PathBuf, force_code: bool) {
+    fn assign_document_or_prompt(
+        win: &SharedWindow,
+        id: u64,
+        path: PathBuf,
+        kind: files::OpenKind,
+    ) {
         let dirty = win
             .borrow()
             .tabs
@@ -1830,7 +1936,7 @@ impl Window {
             .map(|tab| tab.dirty)
             .unwrap_or(false);
         if !dirty {
-            Window::assign_path_kind(win, id, path, force_code);
+            Window::assign_path_kind(win, id, path, kind);
             return;
         }
         let weak = Rc::downgrade(win);
@@ -1840,13 +1946,13 @@ impl Window {
             "opening another file",
             Box::new(move || {
                 if let Some(win) = weak.upgrade() {
-                    Window::assign_path_kind(&win, id, path, force_code);
+                    Window::assign_path_kind(&win, id, path, kind);
                 }
             }),
         );
     }
 
-    fn open_document(win: &SharedWindow, path: PathBuf, force_code: bool) {
+    fn open_document(win: &SharedWindow, path: PathBuf, kind: files::OpenKind) {
         let path = files::normalize_path(&path.to_string_lossy());
         if !path.is_file() {
             Window::toast(win, &format!("File not found: {}", path.display()), "error");
@@ -1885,12 +1991,12 @@ impl Window {
         };
 
         if let Some(id) = welcome {
-            Window::assign_path_kind(win, id, path, force_code);
+            Window::assign_path_kind(win, id, path, kind);
         } else {
-            let pending = if force_code {
-                PendingDoc::CodePath(path)
-            } else {
-                PendingDoc::Path(path)
+            let pending = match kind {
+                files::OpenKind::Auto => PendingDoc::Path(path),
+                files::OpenKind::Code => PendingDoc::CodePath(path),
+                files::OpenKind::Binary => PendingDoc::BinaryPath(path),
             };
             Window::add_tab(win, Some(pending), true, false);
         }
@@ -1955,7 +2061,7 @@ impl Window {
         Window::add_tab(win, None, true, false);
     }
 
-    fn assign_path_kind(win: &SharedWindow, id: u64, path: PathBuf, force_code: bool) {
+    fn assign_path_kind(win: &SharedWindow, id: u64, path: PathBuf, kind: files::OpenKind) {
         let (ready, active) = {
             let mut state = win.borrow_mut();
             let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == id) else {
@@ -1964,17 +2070,20 @@ impl Window {
             tab.path = Some(path.clone());
             tab.has_doc = true;
             tab.dirty = false;
-            tab.kind = if force_code {
-                "code"
-            } else {
-                files::document_kind(Some(&path))
+            tab.kind = match kind {
+                files::OpenKind::Auto => files::document_kind(Some(&path)),
+                files::OpenKind::Code => "code",
+                files::OpenKind::Binary => "binary",
             };
-            tab.language = files::language_for(&path);
+            tab.language = match kind {
+                files::OpenKind::Binary => "text",
+                _ => files::language_for(&path),
+            };
             if !tab.ready {
-                tab.pending = Some(if force_code {
-                    PendingDoc::CodePath(path.clone())
-                } else {
-                    PendingDoc::Path(path.clone())
+                tab.pending = Some(match kind {
+                    files::OpenKind::Auto => PendingDoc::Path(path.clone()),
+                    files::OpenKind::Code => PendingDoc::CodePath(path.clone()),
+                    files::OpenKind::Binary => PendingDoc::BinaryPath(path.clone()),
                 });
             }
             (tab.ready, state.notebook.current_page())
@@ -2044,6 +2153,36 @@ impl Window {
                 None => return,
             }
         };
+        if kind == "binary" {
+            {
+                let mut state = win.borrow_mut();
+                let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == id) else {
+                    return;
+                };
+                tab.path = Some(path.to_path_buf());
+                tab.eol = "\n".to_string();
+                tab.saved_text.clear();
+                tab.dirty = false;
+                tab.has_doc = true;
+                tab.pending = None;
+                tab.kind = kind;
+                tab.language = language;
+                tab.encoding = "utf-8".to_string();
+                tab.missing_notified = false;
+                tab.external_seen = files::file_signature(path);
+                tab.hex_offset = 0;
+                tab.hex_length = crate::hexview::MAX_BYTES;
+            }
+            Window::update_tab_label(win, id);
+            if Window::active_id(win) == Some(id) {
+                Window::update_title(win);
+                Window::update_chrome_state(win);
+            }
+            Window::watch_tab(win, id, Some(path));
+            Window::send_binary(win, id, 0, 0, crate::hexview::MAX_BYTES, true);
+            Window::add_recent(path);
+            return;
+        }
         let (text, eol, replaced, encoding) = match Window::read_document(path, kind) {
             Ok(value) => value,
             Err(error) => {
@@ -2134,7 +2273,7 @@ impl Window {
     }
 
     fn save_tab(win: &SharedWindow, id: u64, save_as: bool, autosave: bool, then: SaveThen) {
-        let (ready, has_doc, saving, dialog) = {
+        let (ready, has_doc, kind, saving, dialog) = {
             let state = win.borrow();
             let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
                 if let Some(then) = then {
@@ -2142,9 +2281,15 @@ impl Window {
                 }
                 return;
             };
-            (tab.ready, tab.has_doc, state.saving, state.dialog.is_some())
+            (
+                tab.ready,
+                tab.has_doc,
+                tab.kind,
+                state.saving,
+                state.dialog.is_some(),
+            )
         };
-        if !ready || !has_doc {
+        if !ready || !has_doc || kind == "binary" {
             if let Some(then) = then {
                 then(false);
             }
@@ -2446,13 +2591,22 @@ impl Window {
     }
 
     fn reload_tab_now(win: &SharedWindow, id: u64, path: &Path) {
-        let kind = win
+        let (kind, offset, length) = win
             .borrow()
             .tabs
             .iter()
             .find(|tab| tab.id == id)
-            .map(|tab| tab.kind)
-            .unwrap_or("markdown");
+            .map(|tab| (tab.kind, tab.hex_offset, tab.hex_length))
+            .unwrap_or(("markdown", 0, crate::hexview::MAX_BYTES));
+        if kind == "binary" {
+            if let Some(tab) = win.borrow_mut().tabs.iter_mut().find(|tab| tab.id == id) {
+                tab.external_seen = files::file_signature(path);
+            }
+            Window::send_binary(win, id, 0, offset, length, true);
+            Window::watch_tab(win, id, Some(path));
+            Window::toast_tab(win, id, "Reloaded from disk", "");
+            return;
+        }
         let (text, eol, replaced, encoding) = match Window::read_document(path, kind) {
             Ok(value) => value,
             Err(error) => {
@@ -2610,6 +2764,29 @@ impl Window {
             .find(|tab| tab.id == id)
             .map(|tab| tab.kind)
             .unwrap_or("markdown");
+        if kind == "binary" {
+            let signature = files::file_signature(&path);
+            let (changed, offset, length) = {
+                let state = win.borrow();
+                let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
+                    return;
+                };
+                (
+                    tab.external_seen != signature,
+                    tab.hex_offset,
+                    tab.hex_length,
+                )
+            };
+            if changed {
+                if let Some(tab) = win.borrow_mut().tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.external_seen = signature;
+                }
+                Window::send_binary(win, id, 0, offset, length, true);
+                Window::toast_tab(win, id, "Reloaded changes from disk", "");
+            }
+            Window::watch_tab(win, id, Some(&path));
+            return;
+        }
         let (text, eol, _, encoding) = match Window::read_document(&path, kind) {
             Ok(value) => value,
             Err(_) => return,
@@ -3245,6 +3422,24 @@ impl Window {
                         "install": result.install,
                     })),
                 );
+            }
+            "hex-request" => {
+                let is_binary = win
+                    .borrow()
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id == id)
+                    .map(|tab| tab.kind == "binary")
+                    .unwrap_or(false);
+                if is_binary {
+                    let request = payload.get("request").and_then(Value::as_u64).unwrap_or(0);
+                    let offset = payload.get("offset").and_then(Value::as_u64).unwrap_or(0);
+                    let length = payload
+                        .get("length")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(crate::hexview::MAX_BYTES);
+                    Window::send_binary(win, id, request, offset, length, false);
+                }
             }
             "new-request" => {
                 let doc_kind =

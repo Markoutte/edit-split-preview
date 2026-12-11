@@ -285,14 +285,19 @@ function renderChrome() {
   chrome.classList.toggle('chrome-solid', chromeState.kind === 'csv');
 
   const mode = chromeElement('chrome-mode');
-  if (mode) mode.hidden = !chromeState.hasDoc || chromeState.kind === 'code';
+  if (mode) {
+    mode.hidden =
+      !chromeState.hasDoc ||
+      chromeState.kind === 'code' ||
+      chromeState.kind === 'binary';
+  }
   document.querySelectorAll('.chrome-mode-btn').forEach((button) => {
     button.setAttribute('aria-pressed', String(button.dataset.mode === chromeState.mode));
     button.disabled = !chromeState.hasDoc;
   });
 
   const save = chromeElement('chrome-save');
-  if (save) save.disabled = !chromeState.hasDoc;
+  if (save) save.disabled = !chromeState.hasDoc || chromeState.kind === 'binary';
 
   renderChromeTabs();
 }
@@ -468,6 +473,9 @@ const state = {
   projectActive: 0,
   jqRequest: 0,
   jqFilter: '.',
+  binary: null,
+  binaryRequest: 0,
+  binaryObserver: null,
   docProjectRoot: '',
   breadcrumbMenuOpen: false,
   breadcrumbFolder: null,
@@ -5168,6 +5176,358 @@ async function renderDotPreview(source, token) {
   }
 }
 
+/* ------------------------------------------------------------------ *
+ * Binary / unsupported files: read-only hex view
+ * ------------------------------------------------------------------ */
+const HEX_ROW_BYTES = 16;
+const HEX_ROW_HEIGHT = 22;
+const HEX_MAX_VIRTUAL_HEIGHT = 12_000_000;
+
+function base64ToBytes(text) {
+  if (!text) return new Uint8Array(0);
+  const decoded = atob(text);
+  const bytes = new Uint8Array(decoded.length);
+  for (let index = 0; index < decoded.length; index++) {
+    bytes[index] = decoded.charCodeAt(index);
+  }
+  return bytes;
+}
+
+function formatByteSize(value) {
+  const bytes = Number(value);
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const units = ['KiB', 'MiB', 'GiB', 'TiB'];
+  let amount = bytes / 1024;
+  let unit = 0;
+  while (amount >= 1024 && unit < units.length - 1) {
+    amount /= 1024;
+    unit++;
+  }
+  const digits = amount >= 100 ? 0 : amount >= 10 ? 1 : 2;
+  return `${amount.toFixed(digits)} ${units[unit]}`;
+}
+
+function parseByteCount(value) {
+  const text = String(value == null ? '' : value)
+    .trim()
+    .toLowerCase()
+    .replace(/,/g, '');
+  if (!text) return null;
+  if (/^0x[0-9a-f]+$/.test(text)) {
+    const parsed = Number.parseInt(text.slice(2), 16);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  const match = text.match(/^(\d+(?:\.\d+)?)\s*(b|kb|kib|mb|mib|gb|gib)?$/);
+  if (!match) return null;
+  const units = {
+    b: 1,
+    kb: 1000,
+    kib: 1024,
+    mb: 1000 * 1000,
+    mib: 1024 * 1024,
+    gb: 1000 * 1000 * 1000,
+    gib: 1024 * 1024 * 1024,
+  };
+  const parsed = Number(match[1]) * units[match[2] || 'b'];
+  return Number.isFinite(parsed) ? Math.max(0, Math.floor(parsed)) : null;
+}
+
+function binaryFromPayload(data) {
+  const bin = (data && data.binary) || {};
+  let bytes = new Uint8Array(0);
+  let error = data && data.ok === false ? String(data.error || 'Could not read the file') : '';
+  if (!error) {
+    try {
+      bytes = base64ToBytes(bin.data || '');
+    } catch (e) {
+      error = 'Could not decode the binary data';
+    }
+  }
+  return {
+    request: Number(bin.request) || 0,
+    offset: Number(bin.offset) || 0,
+    length: Number(bin.length) || bytes.length,
+    fileSize: Number(bin.fileSize) || 0,
+    maxLength: Number(bin.maxLength) || 20 * 1024 * 1024,
+    clipped: bin.clipped === true,
+    hasMore: bin.hasMore === true,
+    data: bytes,
+    error,
+  };
+}
+
+function binaryByteClass(value) {
+  if (value === 0) return 'is-null';
+  if (value === 0x20 || (value >= 0x09 && value <= 0x0d)) return 'is-space';
+  if (value < 0x20 || value === 0x7f) return 'is-control';
+  if (value < 0x7f) return 'is-print';
+  return 'is-nonascii';
+}
+
+function binaryCharacter(value) {
+  const cls = binaryByteClass(value);
+  if (cls === 'is-null') return { text: '\u22c4', cls };
+  if (value === 0x20) return { text: '&nbsp;', cls };
+  if (cls === 'is-space') return { text: '_', cls };
+  if (cls === 'is-control') return { text: '\u2022', cls };
+  if (cls === 'is-nonascii') return { text: '\u00d7', cls };
+  return { text: escapeHtml(String.fromCharCode(value)), cls };
+}
+
+function binaryRowHtml(bin, row, offsetDigits) {
+  const start = row * HEX_ROW_BYTES;
+  let bytes = '';
+  let characters = '';
+  for (let index = 0; index < HEX_ROW_BYTES; index++) {
+    if (index === 8) bytes += '<span class="hex-gap"></span>';
+    const position = start + index;
+    if (position < bin.length) {
+      const value = bin.data[position];
+      const cls = binaryByteClass(value);
+      bytes +=
+        '<span class="hex-byte ' +
+        cls +
+        '">' +
+        value.toString(16).padStart(2, '0') +
+        '</span>';
+      const character = binaryCharacter(value);
+      characters +=
+        '<span class="hex-char ' +
+        character.cls +
+        '">' +
+        character.text +
+        '</span>';
+    } else {
+      bytes += '<span class="hex-byte is-empty">&nbsp;&nbsp;</span>';
+      characters += '<span class="hex-char is-empty">&nbsp;</span>';
+    }
+  }
+  const offset = (bin.offset + start).toString(16).padStart(offsetDigits, '0');
+  return (
+    '<div class="hex-row"><span class="hex-offset">' +
+    offset +
+    '</span><span class="hex-bytes">' +
+    bytes +
+    '</span><span class="hex-ascii">' +
+    characters +
+    '</span></div>'
+  );
+}
+
+function renderBinaryList(scroll, bin) {
+  const totalRows = Math.ceil(bin.length / HEX_ROW_BYTES);
+  if (!totalRows) return;
+  const offsetDigits = Math.max(
+    8,
+    Math.max(bin.fileSize, bin.offset + bin.length).toString(16).length
+  );
+  const naturalHeight = totalRows * HEX_ROW_HEIGHT;
+  const virtualHeight = Math.min(naturalHeight, HEX_MAX_VIRTUAL_HEIGHT);
+
+  const spacer = document.createElement('div');
+  spacer.className = 'binary-spacer';
+  // A little slack keeps the absolutely positioned row window from growing
+  // the scroll range at the very end.
+  spacer.style.height = String(virtualHeight + 4000) + 'px';
+
+  const windowElement = document.createElement('div');
+  windowElement.className = 'binary-window';
+  scroll.append(spacer, windowElement);
+
+  let renderedStart = -1;
+  let renderedCount = 0;
+  let frame = 0;
+
+  const update = () => {
+    frame = 0;
+    const viewport = Math.max(1, scroll.clientHeight);
+    const visible = Math.ceil(viewport / HEX_ROW_HEIGHT) + 8;
+    const maxScroll = Math.max(0, scroll.scrollHeight - viewport);
+    const fraction =
+      maxScroll > 0 ? Math.min(1, Math.max(0, scroll.scrollTop / maxScroll)) : 0;
+    const maxStart = Math.max(0, totalRows - visible);
+    const start = Math.min(maxStart, Math.round(fraction * maxStart));
+    windowElement.style.top = scroll.scrollTop + 'px';
+    if (start === renderedStart && visible === renderedCount) return;
+    renderedStart = start;
+    renderedCount = visible;
+    const end = Math.min(totalRows, start + visible);
+    let html = '';
+    for (let row = start; row < end; row++) {
+      html += binaryRowHtml(bin, row, offsetDigits);
+    }
+    windowElement.innerHTML = html;
+  };
+
+  const schedule = () => {
+    if (frame) return;
+    frame = window.requestAnimationFrame(update);
+  };
+
+  scroll.addEventListener('scroll', schedule, { passive: true });
+  if (typeof ResizeObserver !== 'undefined') {
+    const observer = new ResizeObserver(schedule);
+    observer.observe(scroll);
+    state.binaryObserver = observer;
+  }
+  schedule();
+}
+
+function binaryRangeLabel(bin) {
+  const digits = Math.max(
+    8,
+    Math.max(bin.fileSize, bin.offset + bin.length).toString(16).length
+  );
+  const start = bin.offset.toString(16).padStart(digits, '0');
+  const end = (bin.offset + bin.length).toString(16).padStart(digits, '0');
+  return `${start} \u2013 ${end}`;
+}
+
+function renderBinaryPreview() {
+  if (state.binaryObserver) {
+    state.binaryObserver.disconnect();
+    state.binaryObserver = null;
+  }
+  const bin = state.binary || binaryFromPayload({});
+  const view = document.createElement('div');
+  view.className = 'binary-view';
+  view.setAttribute('role', 'region');
+  view.setAttribute('aria-label', 'Binary file hex view');
+
+  const toolbar = document.createElement('div');
+  toolbar.className = 'binary-toolbar';
+
+  const info = document.createElement('div');
+  info.className = 'binary-info';
+  info.textContent =
+    binaryRangeLabel(bin) +
+    ' \u00b7 ' +
+    formatByteSize(bin.length) +
+    ' of ' +
+    formatByteSize(bin.fileSize);
+  toolbar.appendChild(info);
+
+  const offsetLabel = document.createElement('label');
+  offsetLabel.className = 'binary-field';
+  const offsetCaption = document.createElement('span');
+  offsetCaption.textContent = 'Offset';
+  const offsetInput = document.createElement('input');
+  offsetInput.type = 'text';
+  offsetInput.className = 'binary-input';
+  offsetInput.spellcheck = false;
+  offsetInput.autocomplete = 'off';
+  offsetInput.inputMode = 'numeric';
+  offsetInput.value = String(bin.offset);
+  offsetInput.title = 'Start offset: decimal, 0x hex, or KiB/MiB';
+  offsetLabel.append(offsetCaption, offsetInput);
+
+  const lengthLabel = document.createElement('label');
+  lengthLabel.className = 'binary-field';
+  const lengthCaption = document.createElement('span');
+  lengthCaption.textContent = 'Length';
+  const lengthInput = document.createElement('input');
+  lengthInput.type = 'text';
+  lengthInput.className = 'binary-input';
+  lengthInput.spellcheck = false;
+  lengthInput.autocomplete = 'off';
+  lengthInput.inputMode = 'numeric';
+  lengthInput.value = String(bin.length);
+  lengthInput.title = 'Bytes to read: decimal, 0x hex, or KiB/MiB';
+  lengthLabel.append(lengthCaption, lengthInput);
+
+  const load = () => {
+    const offset = parseByteCount(offsetInput.value);
+    let length = parseByteCount(lengthInput.value);
+    if (offset == null || length == null) {
+      showToast('Enter a valid offset and byte length', 'error');
+      return;
+    }
+    length = Math.min(length, bin.maxLength || 20 * 1024 * 1024);
+    const request = ++state.binaryRequest;
+    native.send('hex-request', { request, offset, length });
+  };
+  const loadButton = document.createElement('button');
+  loadButton.type = 'button';
+  loadButton.className = 'binary-load primary-btn';
+  loadButton.textContent = 'Load';
+  loadButton.addEventListener('click', load);
+
+  const startButton = document.createElement('button');
+  startButton.type = 'button';
+  startButton.className = 'binary-jump';
+  startButton.textContent = 'Start';
+  startButton.addEventListener('click', () => {
+    offsetInput.value = '0';
+    load();
+  });
+
+  const endButton = document.createElement('button');
+  endButton.type = 'button';
+  endButton.className = 'binary-jump';
+  endButton.textContent = 'End';
+  endButton.addEventListener('click', () => {
+    const length = parseByteCount(lengthInput.value);
+    const bytes = length == null ? bin.maxLength : length;
+    offsetInput.value = String(Math.max(0, bin.fileSize - bytes));
+    load();
+  });
+
+  for (const input of [offsetInput, lengthInput]) {
+    input.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      load();
+    });
+  }
+
+  toolbar.append(offsetLabel, lengthLabel, loadButton, startButton, endButton);
+  view.appendChild(toolbar);
+
+  if (bin.clipped) {
+    const warning = document.createElement('div');
+    warning.className = 'binary-warning';
+    warning.textContent =
+      'Read length was capped at ' + formatByteSize(bin.maxLength) + '.';
+    view.appendChild(warning);
+  } else if (bin.fileSize > bin.maxLength) {
+    const warning = document.createElement('div');
+    warning.className = 'binary-warning';
+    warning.textContent =
+      'Large file: each read is limited to ' +
+      formatByteSize(bin.maxLength) +
+      '. Change the offset to inspect other regions.';
+    view.appendChild(warning);
+  }
+
+  if (bin.error) {
+    const error = document.createElement('div');
+    error.className = 'binary-error';
+    error.textContent = bin.error;
+    view.appendChild(error);
+    dom.preview.replaceChildren(view);
+    return;
+  }
+
+  if (!bin.length) {
+    const empty = document.createElement('div');
+    empty.className = 'binary-empty';
+    empty.textContent = bin.fileSize
+      ? 'No bytes at this offset.'
+      : 'This file is empty.';
+    view.appendChild(empty);
+    dom.preview.replaceChildren(view);
+    return;
+  }
+
+  const scroll = document.createElement('div');
+  scroll.className = 'binary-scroll';
+  scroll.tabIndex = 0;
+  view.appendChild(scroll);
+  dom.preview.replaceChildren(view);
+  renderBinaryList(scroll, bin);
+}
+
 async function renderPreview(force, options) {
   if (!state.hasDoc) return;
   if (state.mode === 'edit' && !force) return;
@@ -5175,6 +5535,11 @@ async function renderPreview(force, options) {
   const token = ++state.renderToken;
   const opts = options || {};
   const source = editor.getValue();
+
+  if (state.kind === 'binary') {
+    renderBinaryPreview();
+    return;
+  }
 
   if (state.kind === 'csv') {
     renderCsvPreview(source);
@@ -5246,6 +5611,22 @@ async function renderPreview(force, options) {
 let statsTimer = null;
 function updateStats() {
   if (!editor) return;
+  if (state.kind === 'binary') {
+    const bin = state.binary;
+    if (bin) {
+      dom.statusStats.textContent =
+        formatByteSize(bin.fileSize) +
+        ' \u00b7 ' +
+        formatByteSize(bin.length) +
+        ' shown';
+      dom.statusRead.textContent =
+        'Binary \u00b7 0x' + bin.offset.toString(16).toUpperCase();
+    } else {
+      dom.statusStats.textContent = '';
+      dom.statusRead.textContent = 'Binary';
+    }
+    return;
+  }
   if (state.kind === 'code') {
     const text = currentText();
     const trimmed = text.trim();
@@ -5807,12 +6188,19 @@ function setDocumentKind(kind) {
           ? 'dot'
           : kind === 'code'
             ? 'code'
-            : 'markdown';
+            : kind === 'binary'
+              ? 'binary'
+              : 'markdown';
   state.kind = next;
   const isCsv = next === 'csv';
   const isTodo = next === 'todo';
   const isDot = next === 'dot';
   const isCode = next === 'code';
+  const isBinary = next === 'binary';
+  if (!isBinary && state.binaryObserver) {
+    state.binaryObserver.disconnect();
+    state.binaryObserver = null;
+  }
   if (!isDot) {
     cleanupDotNetwork();
     dotCurrent = null;
@@ -5829,6 +6217,7 @@ function setDocumentKind(kind) {
   document.body.classList.toggle('document-todo', isTodo);
   document.body.classList.toggle('document-dot', isDot);
   document.body.classList.toggle('document-code', isCode);
+  document.body.classList.toggle('document-binary', isBinary);
 
   if (editor) {
     if (!isCode) {
@@ -6160,6 +6549,7 @@ function applyMode(mode, opts) {
   const options = opts || {};
   if (!['edit', 'split', 'preview'].includes(mode)) mode = 'split';
   if (state.kind === 'code') mode = 'edit';
+  else if (state.kind === 'binary') mode = 'preview';
   state.mode = mode;
   document.body.classList.remove('mode-edit', 'mode-split', 'mode-preview');
   document.body.classList.add('mode-' + mode);
@@ -8678,6 +9068,16 @@ window.mdtool = {
     }
   },
 
+  hexData(payload) {
+    if (state.kind !== 'binary') return;
+    const data = payload || {};
+    const bin = binaryFromPayload(data);
+    if (bin.request !== state.binaryRequest) return;
+    state.binary = bin;
+    renderBinaryPreview();
+    updateStats();
+  },
+
   loadDocument(doc) {
     const data = doc || {};
     if (bootRevealTimer !== null) {
@@ -8713,9 +9113,17 @@ window.mdtool = {
             ? 'dot'
             : data.kind === 'code'
               ? 'code'
-              : 'markdown';
+              : data.kind === 'binary'
+                ? 'binary'
+                : 'markdown';
     state.codeLanguage = data.language || 'text';
     state.codeEncoding = data.encoding || 'utf-8';
+    if (kind === 'binary') {
+      state.binary = binaryFromPayload(data);
+      state.binaryRequest = state.binary.request;
+    } else {
+      state.binary = null;
+    }
     const previousKind = state.kind;
     if (kind === 'code' && previousKind !== 'code') {
       state.modeBeforeCode = state.mode;
@@ -8728,6 +9136,9 @@ window.mdtool = {
     setDocumentKind(kind);
     if (kind === 'code') {
       applyMode('edit', { persist: false, notify: false });
+    } else if (kind === 'binary') {
+      state.modeBeforeCode = null;
+      applyMode('preview', { persist: false, notify: false });
     } else if (previousKind === 'code' && state.modeBeforeCode) {
       const restore = state.modeBeforeCode;
       state.modeBeforeCode = null;
@@ -8743,13 +9154,17 @@ window.mdtool = {
     if (kind === 'code') {
       setCodeValue(content, preserve, oldCodeSelection, oldCodeScroll);
     } else {
-      editor.setValue(content);
+      editor.setValue(kind === 'binary' ? '' : content);
       editor.clearHistory();
     }
     state.savedText =
-      data.savedText == null ? content : String(data.savedText);
+      kind === 'binary'
+        ? ''
+        : data.savedText == null
+          ? content
+          : String(data.savedText);
     state.pendingSave = null;
-    state.dirty = content !== state.savedText;
+    state.dirty = kind === 'binary' ? false : content !== state.savedText;
     state.rev++;
     cancelAutosave();
     updateDirtyUI();
@@ -8796,6 +9211,11 @@ window.mdtool = {
           window.requestAnimationFrame(() => hideDocumentLoading(load));
         });
         if (state.mode === 'edit' && dom.codeInput) dom.codeInput.focus();
+        return;
+      }
+      if (kind === 'binary') {
+        dom.previewPane.focus();
+        window.requestAnimationFrame(() => hideDocumentLoading(load));
         return;
       }
       editor.refresh();
@@ -9002,6 +9422,10 @@ window.mdtool = {
     }
     if (state.kind === 'code') {
       showToast('Code files cannot be exported as HTML', 'error');
+      return;
+    }
+    if (state.kind === 'binary') {
+      showToast('Binary files cannot be exported as HTML', 'error');
       return;
     }
     if (state.kind === 'dot') {

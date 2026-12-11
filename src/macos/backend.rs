@@ -42,7 +42,13 @@ extern "C" {
     fn mdv_window_close(win: u64);
     fn mdv_window_set_title(win: u64, title: *const c_char);
     fn mdv_window_toggle_fullscreen(win: u64);
-    fn mdv_window_set_doc_state(win: u64, has_doc: c_int, has_path: c_int, dirty: c_int);
+    fn mdv_window_set_doc_state(
+        win: u64,
+        has_doc: c_int,
+        has_path: c_int,
+        dirty: c_int,
+        save_enabled: c_int,
+    );
     fn mdv_window_sync_mode(win: u64, mode: *const c_char);
     fn mdv_window_set_mode_visible(win: u64, visible: c_int);
     fn mdv_window_apply_theme(win: u64, theme: *const c_char);
@@ -129,8 +135,22 @@ pub fn window_toggle_fullscreen(win: u64) {
     unsafe { mdv_window_toggle_fullscreen(win) }
 }
 
-pub fn window_set_doc_state(win: u64, has_doc: bool, has_path: bool, dirty: bool) {
-    unsafe { mdv_window_set_doc_state(win, has_doc as c_int, has_path as c_int, dirty as c_int) }
+pub fn window_set_doc_state(
+    win: u64,
+    has_doc: bool,
+    has_path: bool,
+    dirty: bool,
+    save_enabled: bool,
+) {
+    unsafe {
+        mdv_window_set_doc_state(
+            win,
+            has_doc as c_int,
+            has_path as c_int,
+            dirty as c_int,
+            save_enabled as c_int,
+        )
+    }
 }
 
 pub fn window_sync_mode(win: u64, mode: &str) {

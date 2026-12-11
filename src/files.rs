@@ -59,6 +59,17 @@ pub fn is_markdown_source(path: &Path) -> bool {
         .any(|ext| name.ends_with(ext))
 }
 
+/// How the shell should classify a path when opening it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum OpenKind {
+    /// Rich formats by extension; other files then use the text check.
+    Auto,
+    /// Force the plain code view.
+    Code,
+    /// Force the read-only hex view.
+    Binary,
+}
+
 /// CodeMirror/highlight.js MIME names offered by the manual syntax-type menu.
 pub const CODE_LANGUAGES: &[&str] = &[
     "text",
@@ -331,6 +342,18 @@ pub fn looks_like_text_name(path: &Path) -> bool {
 }
 
 /// Cheap binary sniffing for files opened from the project tree.
+/// Cheap metadata signature for noticing that a file changed on disk.
+pub fn file_signature(path: &Path) -> Option<String> {
+    let metadata = fs::metadata(path).ok()?;
+    let modified = metadata
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some(format!("{}:{modified}", metadata.len()))
+}
+
 pub fn is_probably_text_file(path: &Path) -> bool {
     if !looks_like_text_name(path) {
         return false;

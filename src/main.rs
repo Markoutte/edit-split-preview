@@ -13,6 +13,7 @@
 
 mod exporter;
 mod files;
+mod hexview;
 mod jq;
 mod session;
 
@@ -82,7 +83,9 @@ fn handle_cli(args: &[String]) -> bool {
         return true;
     }
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        println!("mdview {VERSION}\n\nUsage: mdview [FILE]\n\nOpen a Markdown, CSV, TSV, todo.txt or Graphviz DOT file.");
+        println!(
+            "mdview {VERSION}\n\nUsage: mdview [FILE]\n\nOpen documents, source files and binary files (hex preview)."
+        );
         return true;
     }
     false

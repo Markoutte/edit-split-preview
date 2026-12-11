@@ -55,7 +55,7 @@ void mdv_window_present(uint64_t win);
 void mdv_window_close(uint64_t win);
 void mdv_window_set_title(uint64_t win, const char *title);
 void mdv_window_toggle_fullscreen(uint64_t win);
-void mdv_window_set_doc_state(uint64_t win, int has_doc, int has_path, int dirty);
+void mdv_window_set_doc_state(uint64_t win, int has_doc, int has_path, int dirty, int save_enabled);
 void mdv_window_sync_mode(uint64_t win, const char *mode);
 void mdv_window_set_mode_visible(uint64_t win, int visible);
 void mdv_window_apply_theme(uint64_t win, const char *theme);

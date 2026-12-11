@@ -126,7 +126,15 @@ network access required.
   languages (JavaScript/TypeScript/JSX, HTML, CSS, JSON, XML, Python, Rust,
   Go, C/C++, C#, Java, Kotlin, Swift, PHP, Ruby, Lua, Shell, SQL, YAML, TOML,
   Diff, Dockerfile, CMake and R) are highlighted by the bundled highlight.js
-  build — no network access or external highlighter is used. When the type is
+  build — no network access or external highlighter is used.
+- Binary and other unsupported files open in a read-only hex preview instead of
+  being rejected. It follows the layout of `hexyl` with an offset column, two
+  groups of eight hex bytes, an ASCII panel and distinct colours for printable
+  characters, whitespace, control bytes and non-ASCII data. The toolbar sets the
+  read offset and length (decimal, `0x` hex or `KiB`/`MiB`), with **Start** and
+  **End** shortcuts. Each read is capped at 20 MiB, so large files can be
+  inspected in slices without loading them whole. Binary tabs are preview-only:
+  editing, saving and HTML export are disabled. When the type is
   JSON, the **jq** button runs a filter locally through the `jq` executable
   without modifying the document; if `jq` is missing, the panel shows the
   install command for the current platform.
