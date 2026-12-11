@@ -1,7 +1,7 @@
 //! Read-only slices of binary files for the hex preview.
 //!
-//! The viewer keeps one configurable buffer and reloads it as the user moves
-//! through the file. [`MAX_BYTES`] is only a safety cap for a single request.
+//! The viewer keeps one configurable native buffer and sends only a small
+//! window of it to the web UI. [`MAX_BYTES`] is a safety cap for a single read.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub const DEFAULT_BUFFER_BYTES: u64 = 200 * 1024 * 1024;
 /// Hard upper bound for a single hex-view read (512 MiB).
 pub const MAX_BYTES: u64 = 512 * 1024 * 1024;
+/// Amount of bytes sent to the web UI for one rendered window (4 MiB).
+pub const WINDOW_BYTES: u64 = 4 * 1024 * 1024;
 
 static BUFFER_BYTES: AtomicU64 = AtomicU64::new(DEFAULT_BUFFER_BYTES);
 
@@ -25,25 +27,16 @@ pub fn set_buffer_bytes(value: u64) {
     BUFFER_BYTES.store(value.clamp(1, MAX_BYTES), Ordering::Relaxed);
 }
 
+/// Browser-facing window size. It never exceeds the native cache.
+pub fn window_bytes() -> u64 {
+    WINDOW_BYTES.min(buffer_bytes())
+}
+
 pub struct Slice {
     /// Clamped file offset where the data starts.
     pub offset: u64,
-    /// Total size of the file on disk.
-    pub file_size: u64,
     /// Bytes actually read.
     pub data: Vec<u8>,
-    /// Whether the caller asked for more than [`MAX_BYTES`].
-    pub clipped: bool,
-}
-
-impl Slice {
-    pub fn end(&self) -> u64 {
-        self.offset + self.data.len() as u64
-    }
-
-    pub fn has_more(&self) -> bool {
-        self.end() < self.file_size
-    }
 }
 
 /// Read `length` bytes starting at `offset`, clamped to the file size and to
@@ -53,7 +46,6 @@ pub fn read_slice(path: &Path, offset: u64, length: u64) -> std::io::Result<Slic
     let mut file = File::open(path)?;
     let file_size = file.metadata()?.len();
     let start = offset.min(file_size);
-    let clipped = length > MAX_BYTES;
     let wanted = length.min(MAX_BYTES).min(file_size.saturating_sub(start));
     let mut data = Vec::with_capacity(wanted as usize);
     if wanted > 0 {
@@ -62,9 +54,96 @@ pub fn read_slice(path: &Path, offset: u64, length: u64) -> std::io::Result<Slic
     }
     Ok(Slice {
         offset: start,
+        data,
+    })
+}
+
+/// Native per-tab cache. The web UI only receives a small window of this data.
+pub struct Cache {
+    pub path: std::path::PathBuf,
+    pub start: u64,
+    pub data: Vec<u8>,
+}
+
+impl Cache {
+    fn end(&self) -> u64 {
+        self.start + self.data.len() as u64
+    }
+}
+
+pub struct Window {
+    pub offset: u64,
+    pub file_size: u64,
+    pub data: Vec<u8>,
+    pub cache_start: u64,
+    pub cache_length: usize,
+}
+
+/// Load a browser window, using or refreshing the native cache as needed.
+///
+/// The cache holds up to the configured buffer size; only `window_length`
+/// bytes are copied out for the web UI. A cache miss reads a new region from
+/// disk centred on the requested offset.
+pub fn read_window(
+    path: &Path,
+    cache: &mut Option<Cache>,
+    offset: u64,
+    window_length: u64,
+    cache_bytes: u64,
+) -> std::io::Result<Window> {
+    let file_size = std::fs::metadata(path)?.len();
+    if file_size == 0 {
+        *cache = None;
+        return Ok(Window {
+            offset: 0,
+            file_size: 0,
+            data: Vec::new(),
+            cache_start: 0,
+            cache_length: 0,
+        });
+    }
+    let cache_size = cache_bytes.clamp(1, MAX_BYTES).min(file_size);
+    let max_window = WINDOW_BYTES.min(cache_size);
+    let start = offset.min(file_size);
+    let wanted = window_length
+        .max(1)
+        .min(max_window)
+        .min(file_size.saturating_sub(start));
+
+    let needs_reload = match cache.as_ref() {
+        Some(existing)
+            if existing.path == path
+                && existing.start <= start
+                && start + wanted <= existing.end() =>
+        {
+            false
+        }
+        _ => true,
+    };
+    if needs_reload {
+        let cache_start = if file_size <= cache_size {
+            0
+        } else {
+            let half = cache_size / 2;
+            start.saturating_sub(half).min(file_size - cache_size)
+        };
+        let slice = read_slice(path, cache_start, cache_size)?;
+        *cache = Some(Cache {
+            path: path.to_path_buf(),
+            start: slice.offset,
+            data: slice.data,
+        });
+    }
+    let existing = cache.as_ref().expect("cache was loaded");
+    let begin = (start.saturating_sub(existing.start) as usize).min(existing.data.len());
+    let end = (begin + wanted as usize).min(existing.data.len());
+    let data = existing.data[begin..end].to_vec();
+    Ok(Window {
+        offset: start,
         file_size,
         data,
-        clipped,
+        cache_start: existing.start,
+        cache_length: existing.data.len(),
     })
 }
 
@@ -223,13 +302,11 @@ mod tests {
     }
 
     #[test]
-    fn reads_a_slice_and_reports_the_file_size() {
+    fn reads_a_slice() {
         let path = temp_file(b"0123456789");
         let slice = read_slice(&path, 3, 4).unwrap();
         assert_eq!(slice.offset, 3);
-        assert_eq!(slice.file_size, 10);
         assert_eq!(slice.data, b"3456");
-        assert!(slice.has_more());
         let _ = std::fs::remove_file(path);
     }
 
@@ -246,6 +323,30 @@ mod tests {
     }
 
     #[test]
+    fn serves_windows_from_cache_and_reloads_on_miss() {
+        let path = temp_file(&(0..100u8).collect::<Vec<_>>());
+        let mut cache = None;
+
+        let first = read_window(&path, &mut cache, 10, 4, 20).unwrap();
+        assert_eq!(first.offset, 10);
+        assert_eq!(first.data, vec![10, 11, 12, 13]);
+        let first_cache_start = cache.as_ref().unwrap().start;
+
+        let hit = read_window(&path, &mut cache, 12, 4, 20).unwrap();
+        assert_eq!(hit.data, vec![12, 13, 14, 15]);
+        assert_eq!(cache.as_ref().unwrap().start, first_cache_start);
+
+        let miss = read_window(&path, &mut cache, 80, 4, 20).unwrap();
+        assert_eq!(miss.data, vec![80, 81, 82, 83]);
+        assert_ne!(cache.as_ref().unwrap().start, first_cache_start);
+
+        let capped = read_window(&path, &mut cache, 0, 50, 8).unwrap();
+        assert_eq!(capped.data.len(), 8);
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn clamps_offset_length_and_the_hard_cap() {
         let path = temp_file(b"abcdef");
         let past_end = read_slice(&path, 100, 8).unwrap();
@@ -253,7 +354,6 @@ mod tests {
         assert!(past_end.data.is_empty());
 
         let capped = read_slice(&path, 0, MAX_BYTES + 1).unwrap();
-        assert!(capped.clipped);
         assert_eq!(capped.data, b"abcdef");
         let _ = std::fs::remove_file(path);
     }

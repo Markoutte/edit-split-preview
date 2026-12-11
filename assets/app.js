@@ -5198,6 +5198,7 @@ async function renderDotPreview(source, token) {
  * ------------------------------------------------------------------ */
 const HEX_ROW_BYTES = 16;
 const HEX_ROW_HEIGHT = 22;
+const HEX_WINDOW_BYTES = 4 * 1024 * 1024;
 const HEX_BUFFER_MIN_MB = 1;
 const HEX_BUFFER_MAX_MB = 512;
 const HEX_PRELOAD_BYTES = 512 * 1024;
@@ -5210,6 +5211,10 @@ function clampBinaryBufferMB(value, fallback) {
 
 function binaryBufferBytes() {
   return state.binaryBufferMB * 1024 * 1024;
+}
+
+function binaryWindowBytes() {
+  return Math.min(HEX_WINDOW_BYTES, binaryBufferBytes());
 }
 
 function base64ToBytes(text) {
@@ -5417,7 +5422,7 @@ function scheduleBinaryChunk(offset, immediate, force) {
   const bin = state.binary;
   if (!bin || !bin.fileSize) return;
   if (state.binaryLoading && !force) return;
-  const chunk = binaryBufferBytes();
+  const chunk = binaryWindowBytes();
   let start = Math.max(0, offset - Math.floor(chunk / 2));
   if (start + chunk > bin.fileSize) start = Math.max(0, bin.fileSize - chunk);
   start -= start % HEX_ROW_BYTES;
