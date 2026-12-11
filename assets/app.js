@@ -8988,6 +8988,12 @@ function setupBinaryControls() {
   if (dom.binaryNextLine) {
     dom.binaryNextLine.addEventListener('click', () => binaryScrollByRows(1));
   }
+  if (dom.binaryAsText) {
+    dom.binaryAsText.addEventListener('click', () => {
+      if (state.kind !== 'binary') return;
+      native.send('binary-as-text', {});
+    });
+  }
 }
 
 function setupByteEditor() {
@@ -10884,6 +10890,7 @@ function cacheDom() {
   dom.binaryJump = document.getElementById('binary-jump');
   dom.binaryPrevLine = document.getElementById('binary-prev-line');
   dom.binaryNextLine = document.getElementById('binary-next-line');
+  dom.binaryAsText = document.getElementById('binary-as-text');
   dom.byteEditor = document.getElementById('byte-editor');
   dom.byteEditorTitle = document.getElementById('byte-editor-title');
   dom.byteEditorCurrent = document.getElementById('byte-editor-current');

@@ -1686,8 +1686,8 @@ void mdv_dialog_open(uint64_t win, uint64_t req, const char *dir) {
     panel.canChooseFiles = YES;
     panel.canChooseDirectories = NO;
     panel.allowsMultipleSelection = NO;
-    // Like the GTK chooser's "All files" filter, the panel does not restrict
-    // the selection; unsupported files simply open as plain Markdown.
+    // The panel does not restrict the selection: any file can be opened and is
+    // then shown as a rich document, plain text or the binary viewer.
     NSString *directory = MDVString(dir);
     if (directory.isAbsolutePath) {
         panel.directoryURL = [NSURL fileURLWithPath:directory isDirectory:YES];

@@ -8,6 +8,8 @@
   <link rel="stylesheet" href="landing.css">
 </head>
 <body>
+  <input type="checkbox" id="theme-switch" class="theme-switch-input" aria-label="Dark theme">
+  <div class="page">
   <a class="skip-link" href="#main">Skip to content</a>
 
   <header class="site-header">
@@ -20,10 +22,11 @@
       <a href="#modes">Preview modes</a>
       <a href="#platforms">Platforms</a>
     </nav>
-    <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch to dark theme">
+    <label class="theme-toggle" id="theme-toggle" for="theme-switch">
       <span class="theme-icon" aria-hidden="true">◐</span>
-      <span class="theme-label">Dark</span>
-    </button>
+      <span class="theme-label theme-label-dark">Dark</span>
+      <span class="theme-label theme-label-light">Light</span>
+    </label>
   </header>
 
   <main id="main">
@@ -203,6 +206,7 @@
     <p class="muted">Sample page for the HTML preview: <code>examples/landing.html</code>.</p>
     <p class="muted">© <span id="year">2026</span> ESP</p>
   </footer>
+  </div>
 
   <script src="landing.js"></script>
 </body>

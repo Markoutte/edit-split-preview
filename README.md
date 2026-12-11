@@ -84,7 +84,8 @@ network access required.
   file argument opens that file instead of the saved session.
 - Native open/save dialogs, Save As, and a proper discard/save prompt when
   closing a tab or a window with unsaved changes. Closing the window with
-  several modified tabs offers **Save All**.
+  several modified tabs offers **Save All**. The open dialog lists every file:
+  unknown formats are not filtered out, they open in the text or binary view.
 - Atomic saves. File permissions and the original LF/CRLF line endings are
   preserved.
 - Autosave writes changes to existing files about a second after you stop
@@ -148,8 +149,11 @@ network access required.
   panel to open the byte editor. Enter hex bytes or text (with `\xNN` escapes)
   of the same length as the selection; edits are written to the file
   immediately. The search bar scans the file for text (ASCII case-insensitive)
-  or hex bytes and jumps to the match. Binary tabs remain preview-only for the
-  normal save/export pipeline.
+  or hex bytes and jumps to the match. **Open as text** in the status bar
+  reopens the file in the plain text editor when the binary detection was too
+  strict; switching back to the hex view is not offered. Binary tabs remain
+  preview-only for the normal save/export pipeline until they are opened as
+  text.
 - Encodings are detected on open (UTF-8, UTF-8 with BOM, UTF-16 LE/BE and
   ISO-8859-1) and reused when the file is saved, so UTF-16 and Latin-1 source
   files survive editing without being converted.
@@ -331,7 +335,8 @@ shows priorities, projects, contexts, due dates and completed tasks.
 `examples/graph.dot` shows the Graphviz view and can be edited live.
 `examples/landing.html` is a small HTML/CSS/JS landing page for the app itself:
 open it in split view to check relative stylesheets, images and the sandboxed
-preview.
+preview. Its theme switch is CSS-only, so it also works while preview scripts
+are blocked.
 
 <details>
 <summary>First launch / welcome screen</summary>

@@ -2293,6 +2293,50 @@ impl Window {
         }
     }
 
+    /// Reopen the active binary tab as plain text. This is deliberately
+    /// one-way: the text view has no control to fall back to the hex view.
+    fn open_binary_as_text(win: &SharedWindow, id: u64) {
+        let path = {
+            let state = win.borrow();
+            match state.tabs.iter().find(|tab| tab.id == id) {
+                Some(tab) if tab.kind == "binary" => tab.path.clone(),
+                _ => None,
+            }
+        };
+        let Some(path) = path else {
+            return;
+        };
+        let (text, eol, encoding) = match Window::read_document(&path, "code") {
+            Ok((text, eol, _replaced, encoding)) => (text, eol, encoding),
+            Err(error) => {
+                Window::toast_tab(win, id, &format!("Could not open file: {error}"), "error");
+                return;
+            }
+        };
+        {
+            let mut state = win.borrow_mut();
+            let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == id) else {
+                return;
+            };
+            tab.kind = "code";
+            tab.language = files::language_for(&path);
+            tab.encoding = encoding;
+            tab.eol = eol;
+            tab.saved_text = text.clone();
+            tab.dirty = false;
+            tab.has_doc = true;
+            tab.pending = None;
+            tab.hex_cache = None;
+            tab.external_seen = None;
+        }
+        Window::update_tab_label(win, id);
+        if Window::active_id(win) == Some(id) {
+            Window::update_title(win);
+            Window::update_chrome_state(win);
+        }
+        Window::send_document(win, id, &text, false);
+    }
+
     fn load_empty(win: &SharedWindow, id: u64) {
         {
             let mut state = win.borrow_mut();
@@ -2934,11 +2978,6 @@ impl Window {
             Some("Cancel"),
         );
         chooser.set_modal(true);
-        if win.borrow().project.is_some() {
-            install_project_filters(&chooser);
-        } else {
-            install_filters(&chooser);
-        }
         if let Some(path) = &current {
             if let Some(parent) = path.parent() {
                 chooser.set_current_folder(parent);
@@ -3518,6 +3557,7 @@ impl Window {
                     );
                 }
             }
+            "binary-as-text" => Window::open_binary_as_text(win, id),
             "hex-request" => {
                 let is_binary = win
                     .borrow()
@@ -3954,78 +3994,6 @@ fn window_chip(icon: &str, tooltip: &str, extra_class: Option<&str>) -> gtk::But
         button.style_context().add_class(extra);
     }
     button
-}
-
-fn install_project_filters(chooser: &impl IsA<gtk::FileChooser>) {
-    let text = gtk::FileFilter::new();
-    text.set_name(Some("Text and code files"));
-    for pattern in [
-        "*.md",
-        "*.markdown",
-        "*.mdown",
-        "*.mkd",
-        "*.mdx",
-        "*.txt",
-        "*.text",
-        "*.log",
-        "*.csv",
-        "*.tsv",
-        "*.tab",
-        "*.todo",
-        "*.todotxt",
-        "*.dot",
-        "*.gv",
-        "*.js",
-        "*.mjs",
-        "*.cjs",
-        "*.jsx",
-        "*.ts",
-        "*.tsx",
-        "*.json",
-        "*.jsonc",
-        "*.html",
-        "*.htm",
-        "*.css",
-        "*.scss",
-        "*.less",
-        "*.py",
-        "*.rs",
-        "*.go",
-        "*.c",
-        "*.h",
-        "*.cc",
-        "*.cpp",
-        "*.hpp",
-        "*.cs",
-        "*.java",
-        "*.kt",
-        "*.swift",
-        "*.php",
-        "*.rb",
-        "*.lua",
-        "*.sh",
-        "*.bash",
-        "*.zsh",
-        "*.yml",
-        "*.yaml",
-        "*.toml",
-        "*.ini",
-        "*.cfg",
-        "*.conf",
-        "*.sql",
-        "*.xml",
-        "*.svg",
-        "*.diff",
-        "*.patch",
-        "*.lock",
-        "Dockerfile",
-        "Makefile",
-        "CMakeLists.txt",
-    ] {
-        text.add_pattern(pattern);
-    }
-    chooser.add_filter(text);
-    install_filters(chooser);
 }
 
 fn install_filters(chooser: &impl IsA<gtk::FileChooser>) {

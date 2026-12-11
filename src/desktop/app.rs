@@ -1405,6 +1405,44 @@ impl App {
         }
     }
 
+    /// Reopen a binary tab as plain text. This is deliberately one-way: the
+    /// text view has no control to fall back to the hex view.
+    fn open_binary_as_text(&mut self, id: u64) {
+        let path = match self.tab(id) {
+            Some(tab) if tab.kind == "binary" => tab.path.clone(),
+            _ => None,
+        };
+        let Some(path) = path else {
+            return;
+        };
+        let (text, eol, encoding) = match Self::read_document(&path, "code") {
+            Ok((text, eol, _replaced, encoding)) => (text, eol, encoding),
+            Err(error) => {
+                self.toast_tab(id, &format!("Could not open file: {error}"), "error");
+                return;
+            }
+        };
+        let Some(tab) = self.tab_mut(id) else {
+            return;
+        };
+        tab.kind = "code";
+        tab.language = files::language_for(&path);
+        tab.encoding = encoding;
+        tab.eol = eol;
+        tab.text = text.clone();
+        tab.saved_text = text.clone();
+        tab.dirty = false;
+        tab.has_doc = true;
+        tab.pending = None;
+        tab.hex_cache = None;
+        tab.external_seen = None;
+        self.update_tab_label(id);
+        if self.active == id {
+            self.update_chrome();
+        }
+        self.send_document(id, &text, false);
+    }
+
     fn load_empty(&mut self, id: u64) {
         {
             let Some(tab) = self.tab_mut(id) else {
@@ -2582,6 +2620,7 @@ impl App {
                     );
                 }
             }
+            "binary-as-text" => self.open_binary_as_text(logical),
             "hex-request" => {
                 let is_binary = self
                     .tab(logical)

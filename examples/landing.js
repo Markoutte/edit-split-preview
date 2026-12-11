@@ -24,10 +24,11 @@
   function applyTheme(theme) {
     var dark = theme === 'dark';
     root.setAttribute('data-theme', dark ? 'dark' : 'light');
-    var button = document.getElementById('theme-toggle');
-    if (!button) return;
-    button.querySelector('.theme-label').textContent = dark ? 'Light' : 'Dark';
-    button.setAttribute('aria-label', dark ? 'Switch to light theme' : 'Switch to dark theme');
+    var toggle = document.getElementById('theme-switch');
+    if (toggle) {
+      toggle.checked = dark;
+      toggle.setAttribute('aria-label', dark ? 'Switch to light theme' : 'Switch to dark theme');
+    }
   }
 
   var theme = storedTheme();
@@ -38,10 +39,10 @@
   }
   applyTheme(theme);
 
-  var themeButton = document.getElementById('theme-toggle');
-  if (themeButton) {
-    themeButton.addEventListener('click', function () {
-      var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+  var themeToggle = document.getElementById('theme-switch');
+  if (themeToggle) {
+    themeToggle.addEventListener('change', function () {
+      var next = themeToggle.checked ? 'dark' : 'light';
       applyTheme(next);
       storeTheme(next);
     });

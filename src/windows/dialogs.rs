@@ -59,27 +59,7 @@ pub enum Dialog {
     },
 }
 
-/// Open filters, shared by the picker and the save panel's "all supported" row.
-fn open_filters() -> Vec<(HSTRING, HSTRING)> {
-    let rows = [
-        (
-            "All supported documents",
-            "*.md;*.markdown;*.mdown;*.mkd;*.mdx;*.txt;*.csv;*.tsv;*.tab;*.todo;*.todotxt;*.dot;*.gv",
-        ),
-        (
-            "Markdown",
-            "*.md;*.markdown;*.mdown;*.mkd;*.mdx;*.txt",
-        ),
-        ("CSV tables", "*.csv;*.tsv;*.tab"),
-        ("Todo.txt", "*.todo.txt;*.todotxt;*.todo;todo.txt;done.txt"),
-        ("Graphviz DOT", "*.dot;*.gv"),
-        ("All files", "*.*"),
-    ];
-    rows.iter()
-        .map(|(name, spec)| (HSTRING::from(*name), HSTRING::from(*spec)))
-        .collect()
-}
-
+/// Save filters for the save panel, keyed by document extension.
 fn save_filters(extension: &str) -> Vec<(HSTRING, HSTRING)> {
     let rows: [(&str, &str); 2] = match extension {
         "md" => [("Markdown", "*.md;*.markdown;*.txt"), ("All files", "*.*")],
@@ -123,10 +103,6 @@ unsafe fn open_dialog(hwnd: HWND, request: u64, dir: Option<&str>) {
         let options =
             dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST;
         dialog.SetOptions(options)?;
-        let filters = open_filters();
-        let specs = filter_specs(&filters);
-        dialog.SetFileTypes(&specs)?;
-        dialog.SetFileTypeIndex(1)?;
         if let Some(dir) = dir.filter(|dir| !dir.is_empty()) {
             if let Ok(item) = folder_item(dir) {
                 let _ = dialog.SetFolder(&item);
