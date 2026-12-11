@@ -3441,6 +3441,59 @@ impl Window {
                     Window::send_binary(win, id, request, offset, length, false);
                 }
             }
+            "hex-search" => {
+                let request = payload.get("request").and_then(Value::as_u64).unwrap_or(0);
+                let query = payload.get("query").and_then(Value::as_str).unwrap_or("");
+                let mode = payload
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("text");
+                let start = payload.get("start").and_then(Value::as_u64).unwrap_or(0);
+                let path = win
+                    .borrow()
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id == id)
+                    .filter(|tab| tab.kind == "binary")
+                    .and_then(|tab| tab.path.clone());
+                let response = match path {
+                    Some(path) => match crate::hexview::search(&path, query, mode, start) {
+                        Ok(Some(hit)) => json!({
+                            "request": request,
+                            "ok": true,
+                            "notFound": false,
+                            "offset": hit.offset,
+                            "length": hit.length,
+                            "error": Value::Null,
+                        }),
+                        Ok(None) => json!({
+                            "request": request,
+                            "ok": false,
+                            "notFound": true,
+                            "offset": 0,
+                            "length": 0,
+                            "error": Value::Null,
+                        }),
+                        Err(message) => json!({
+                            "request": request,
+                            "ok": false,
+                            "notFound": false,
+                            "offset": 0,
+                            "length": 0,
+                            "error": message,
+                        }),
+                    },
+                    None => json!({
+                        "request": request,
+                        "ok": false,
+                        "notFound": false,
+                        "offset": 0,
+                        "length": 0,
+                        "error": "No binary file is open",
+                    }),
+                };
+                Window::js_call_tab(win, id, "hexSearchResult", Some(response));
+            }
             "new-request" => {
                 let doc_kind =
                     files::document_kind_from_wire(payload.get("kind").and_then(Value::as_str));

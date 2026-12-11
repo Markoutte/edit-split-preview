@@ -7,8 +7,9 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-/// Largest number of bytes a single hex-view request may read (20 MiB).
-pub const MAX_BYTES: u64 = 20 * 1024 * 1024;
+/// Largest number of bytes a single hex-view request may read. The viewer
+/// keeps one buffer of this size and reloads it as the user scrolls.
+pub const MAX_BYTES: u64 = 5 * 1024 * 1024;
 
 pub struct Slice {
     /// Clamped file offset where the data starts.
@@ -53,6 +54,140 @@ pub fn read_slice(path: &Path, offset: u64, length: u64) -> std::io::Result<Slic
     })
 }
 
+pub struct SearchHit {
+    pub offset: u64,
+    pub length: usize,
+}
+
+const SEARCH_CHUNK: usize = 1024 * 1024;
+const MAX_QUERY: usize = 4096;
+
+/// Turn a search field value into the byte sequence to look for.
+///
+/// * `hex` accepts `48 65 6c`, `0x48 0x65 0x6c` or `48656c`.
+/// * `text` treats the query as UTF-8 text and searches ASCII
+///   case-insensitively.
+pub fn parse_query(query: &str, mode: &str) -> Result<(Vec<u8>, bool), String> {
+    if mode == "hex" {
+        let mut digits = String::new();
+        for token in query.split_whitespace() {
+            let token = token
+                .strip_prefix("0x")
+                .or_else(|| token.strip_prefix("0X"))
+                .unwrap_or(token);
+            if !token.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err("Hex search expects bytes such as 48 65 6c".to_string());
+            }
+            digits.push_str(token);
+        }
+        if digits.is_empty() {
+            return Err("Enter something to search for".to_string());
+        }
+        if digits.len() % 2 != 0 {
+            return Err("Hex search needs an even number of digits".to_string());
+        }
+        if digits.len() / 2 > MAX_QUERY {
+            return Err("Search query is too long".to_string());
+        }
+        let mut bytes = Vec::with_capacity(digits.len() / 2);
+        let raw = digits.as_bytes();
+        for index in (0..raw.len()).step_by(2) {
+            let pair = std::str::from_utf8(&raw[index..index + 2]).unwrap_or("00");
+            bytes.push(u8::from_str_radix(pair, 16).unwrap_or(0));
+        }
+        Ok((bytes, false))
+    } else {
+        let bytes = query.as_bytes().to_vec();
+        if bytes.is_empty() {
+            return Err("Enter something to search for".to_string());
+        }
+        if bytes.len() > MAX_QUERY {
+            return Err("Search query is too long".to_string());
+        }
+        Ok((bytes, true))
+    }
+}
+
+fn matches_at(haystack: &[u8], needle: &[u8], ignore_ascii_case: bool) -> bool {
+    if haystack.len() < needle.len() {
+        return false;
+    }
+    if ignore_ascii_case {
+        haystack[..needle.len()]
+            .iter()
+            .zip(needle)
+            .all(|(left, right)| left.eq_ignore_ascii_case(right))
+    } else {
+        &haystack[..needle.len()] == needle
+    }
+}
+
+/// Scan the file from `start` for `needle` without loading it whole.
+pub fn find(
+    path: &Path,
+    needle: &[u8],
+    start: u64,
+    ignore_ascii_case: bool,
+) -> std::io::Result<Option<SearchHit>> {
+    if needle.is_empty() || needle.len() > MAX_QUERY {
+        return Ok(None);
+    }
+    let mut file = File::open(path)?;
+    let file_size = file.metadata()?.len();
+    if start >= file_size {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(start))?;
+
+    let overlap = needle.len().saturating_sub(1);
+    let mut buffer = vec![0u8; SEARCH_CHUNK + overlap];
+    let mut base = start;
+    let mut carry = 0usize;
+    loop {
+        let read = file.read(&mut buffer[carry..])?;
+        let total = carry + read;
+        if total >= needle.len() {
+            let mut found = None;
+            for position in 0..=total - needle.len() {
+                if matches_at(&buffer[position..], needle, ignore_ascii_case) {
+                    found = Some(position);
+                    break;
+                }
+            }
+            if let Some(position) = found {
+                let offset = base + position as u64;
+                if offset + needle.len() as u64 <= file_size {
+                    return Ok(Some(SearchHit {
+                        offset,
+                        length: needle.len(),
+                    }));
+                }
+            }
+        }
+        if read == 0 {
+            break;
+        }
+        let keep = overlap.min(total);
+        if keep > 0 {
+            buffer.copy_within(total - keep..total, 0);
+        }
+        base += (total - keep) as u64;
+        carry = keep;
+    }
+    Ok(None)
+}
+
+/// Parse a query and scan the file in one step.
+pub fn search(
+    path: &Path,
+    query: &str,
+    mode: &str,
+    start: u64,
+) -> Result<Option<SearchHit>, String> {
+    let (needle, ignore_ascii_case) = parse_query(query, mode)?;
+    find(path, &needle, start, ignore_ascii_case).map_err(|error| error.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,7 +220,7 @@ mod tests {
     }
 
     #[test]
-    fn clamps_offset_length_and_the_twenty_megabyte_cap() {
+    fn clamps_offset_length_and_the_five_megabyte_cap() {
         let path = temp_file(b"abcdef");
         let past_end = read_slice(&path, 100, 8).unwrap();
         assert_eq!(past_end.offset, 6);
@@ -94,6 +229,51 @@ mod tests {
         let capped = read_slice(&path, 0, MAX_BYTES + 1).unwrap();
         assert!(capped.clipped);
         assert_eq!(capped.data, b"abcdef");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn parses_text_and_hex_queries() {
+        assert_eq!(
+            parse_query("deadbeef", "text").unwrap(),
+            (b"deadbeef".to_vec(), true)
+        );
+        assert_eq!(
+            parse_query("48 65 6c 6c 6f", "hex").unwrap(),
+            (b"Hello".to_vec(), false)
+        );
+        assert_eq!(
+            parse_query("0x48 0x65", "hex").unwrap(),
+            (b"He".to_vec(), false)
+        );
+        assert!(parse_query("abc", "hex").is_err());
+        assert!(parse_query("", "text").is_err());
+    }
+
+    #[test]
+    fn finds_text_and_hex_across_chunk_boundaries() {
+        let path = temp_file(b"hello needle world");
+        let hit = find(&path, b"needle", 0, false).unwrap().unwrap();
+        assert_eq!(hit.offset, 6);
+        assert_eq!(hit.length, 6);
+        let _ = std::fs::remove_file(path);
+
+        let boundary = 1024 * 1024 - 3;
+        let mut data = vec![b'x'; boundary];
+        data.extend_from_slice(b"needle");
+        let path = temp_file(&data);
+        let hit = find(&path, b"needle", 0, false).unwrap().unwrap();
+        assert_eq!(hit.offset, boundary as u64);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn text_search_ignores_ascii_case() {
+        let path = temp_file(b"Error and error");
+        let hit = find(&path, b"error", 0, true).unwrap().unwrap();
+        assert_eq!(hit.offset, 0);
+        let second = find(&path, b"error", 1, true).unwrap().unwrap();
+        assert_eq!(second.offset, 10);
         let _ = std::fs::remove_file(path);
     }
 }

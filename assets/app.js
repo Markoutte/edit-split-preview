@@ -476,6 +476,16 @@ const state = {
   binary: null,
   binaryRequest: 0,
   binaryObserver: null,
+  binaryDom: null,
+  binaryTopOffset: 0,
+  binaryLoading: false,
+  binaryTimer: null,
+  binaryMatch: null,
+  binarySearchRequest: 0,
+  binarySearch: null,
+  binarySearchStatus: null,
+  binarySearchQuery: '',
+  binarySearchMode: 'text',
   docProjectRoot: '',
   breadcrumbMenuOpen: false,
   breadcrumbFolder: null,
@@ -5182,6 +5192,8 @@ async function renderDotPreview(source, token) {
 const HEX_ROW_BYTES = 16;
 const HEX_ROW_HEIGHT = 22;
 const HEX_MAX_VIRTUAL_HEIGHT = 12_000_000;
+const HEX_BUFFER_BYTES = 5 * 1024 * 1024;
+const HEX_PRELOAD_BYTES = 512 * 1024;
 
 function base64ToBytes(text) {
   if (!text) return new Uint8Array(0);
@@ -5249,9 +5261,7 @@ function binaryFromPayload(data) {
     offset: Number(bin.offset) || 0,
     length: Number(bin.length) || bytes.length,
     fileSize: Number(bin.fileSize) || 0,
-    maxLength: Number(bin.maxLength) || 20 * 1024 * 1024,
-    clipped: bin.clipped === true,
-    hasMore: bin.hasMore === true,
+    chunkSize: Number(bin.maxLength) || HEX_BUFFER_BYTES,
     data: bytes,
     error,
   };
@@ -5275,19 +5285,36 @@ function binaryCharacter(value) {
   return { text: escapeHtml(String.fromCharCode(value)), cls };
 }
 
+function binaryOffsetDigits(bin) {
+  return Math.max(8, Math.max(1, bin.fileSize).toString(16).length);
+}
+
+function binaryFormatOffset(value, digits) {
+  return value.toString(16).padStart(digits, '0');
+}
+
+function binaryMatchAt(offset) {
+  const match = state.binaryMatch;
+  return !!match && offset >= match.offset && offset < match.offset + match.length;
+}
+
 function binaryRowHtml(bin, row, offsetDigits) {
-  const start = row * HEX_ROW_BYTES;
+  const rowOffset = row * HEX_ROW_BYTES;
+  const chunkStart = bin.offset;
+  const chunkEnd = bin.offset + bin.length;
   let bytes = '';
   let characters = '';
   for (let index = 0; index < HEX_ROW_BYTES; index++) {
     if (index === 8) bytes += '<span class="hex-gap"></span>';
-    const position = start + index;
-    if (position < bin.length) {
-      const value = bin.data[position];
+    const fileOffset = rowOffset + index;
+    if (fileOffset >= chunkStart && fileOffset < chunkEnd) {
+      const value = bin.data[fileOffset - chunkStart];
       const cls = binaryByteClass(value);
+      const matched = binaryMatchAt(fileOffset);
       bytes +=
         '<span class="hex-byte ' +
         cls +
+        (matched ? ' is-match' : '') +
         '">' +
         value.toString(16).padStart(2, '0') +
         '</span>';
@@ -5295,18 +5322,25 @@ function binaryRowHtml(bin, row, offsetDigits) {
       characters +=
         '<span class="hex-char ' +
         character.cls +
+        (matched ? ' is-match' : '') +
         '">' +
         character.text +
         '</span>';
     } else {
-      bytes += '<span class="hex-byte is-empty">&nbsp;&nbsp;</span>';
-      characters += '<span class="hex-char is-empty">&nbsp;</span>';
+      bytes += '<span class="hex-byte is-missing">\u00b7\u00b7</span>';
+      characters += '<span class="hex-char is-missing">\u00b7</span>';
     }
   }
-  const offset = (bin.offset + start).toString(16).padStart(offsetDigits, '0');
+  const match = state.binaryMatch;
+  const rowMatched =
+    !!match &&
+    rowOffset < match.offset + match.length &&
+    rowOffset + HEX_ROW_BYTES > match.offset;
   return (
-    '<div class="hex-row"><span class="hex-offset">' +
-    offset +
+    '<div class="hex-row' +
+    (rowMatched ? ' is-match-row' : '') +
+    '"><span class="hex-offset">' +
+    binaryFormatOffset(rowOffset, offsetDigits) +
     '</span><span class="hex-bytes">' +
     bytes +
     '</span><span class="hex-ascii">' +
@@ -5315,79 +5349,175 @@ function binaryRowHtml(bin, row, offsetDigits) {
   );
 }
 
-function renderBinaryList(scroll, bin) {
-  const totalRows = Math.ceil(bin.length / HEX_ROW_BYTES);
-  if (!totalRows) return;
-  const offsetDigits = Math.max(
-    8,
-    Math.max(bin.fileSize, bin.offset + bin.length).toString(16).length
-  );
-  const naturalHeight = totalRows * HEX_ROW_HEIGHT;
-  const virtualHeight = Math.min(naturalHeight, HEX_MAX_VIRTUAL_HEIGHT);
-
-  const spacer = document.createElement('div');
-  spacer.className = 'binary-spacer';
-  // A little slack keeps the absolutely positioned row window from growing
-  // the scroll range at the very end.
-  spacer.style.height = String(virtualHeight + 4000) + 'px';
-
-  const windowElement = document.createElement('div');
-  windowElement.className = 'binary-window';
-  scroll.append(spacer, windowElement);
-
-  let renderedStart = -1;
-  let renderedCount = 0;
-  let frame = 0;
-
-  const update = () => {
-    frame = 0;
-    const viewport = Math.max(1, scroll.clientHeight);
-    const visible = Math.ceil(viewport / HEX_ROW_HEIGHT) + 8;
-    const maxScroll = Math.max(0, scroll.scrollHeight - viewport);
-    const fraction =
-      maxScroll > 0 ? Math.min(1, Math.max(0, scroll.scrollTop / maxScroll)) : 0;
-    const maxStart = Math.max(0, totalRows - visible);
-    const start = Math.min(maxStart, Math.round(fraction * maxStart));
-    windowElement.style.top = scroll.scrollTop + 'px';
-    if (start === renderedStart && visible === renderedCount) return;
-    renderedStart = start;
-    renderedCount = visible;
-    const end = Math.min(totalRows, start + visible);
-    let html = '';
-    for (let row = start; row < end; row++) {
-      html += binaryRowHtml(bin, row, offsetDigits);
-    }
-    windowElement.innerHTML = html;
+function binaryMetrics(bin, scroll) {
+  const totalRows = Math.ceil(bin.fileSize / HEX_ROW_BYTES);
+  const viewport = Math.max(1, scroll.clientHeight);
+  const visibleRows = Math.ceil(viewport / HEX_ROW_HEIGHT) + 8;
+  const maxScroll = Math.max(0, scroll.scrollHeight - viewport);
+  const fraction =
+    maxScroll > 0 ? Math.min(1, Math.max(0, scroll.scrollTop / maxScroll)) : 0;
+  const maxStart = Math.max(0, totalRows - visibleRows);
+  const startRow = Math.min(maxStart, Math.round(fraction * maxStart));
+  const endRow = Math.min(totalRows, startRow + visibleRows);
+  return {
+    totalRows,
+    visibleRows,
+    maxScroll,
+    maxStart,
+    startRow,
+    endRow,
+    topByte: startRow * HEX_ROW_BYTES,
+    endByte: endRow * HEX_ROW_BYTES,
   };
-
-  const schedule = () => {
-    if (frame) return;
-    frame = window.requestAnimationFrame(update);
-  };
-
-  scroll.addEventListener('scroll', schedule, { passive: true });
-  if (typeof ResizeObserver !== 'undefined') {
-    const observer = new ResizeObserver(schedule);
-    observer.observe(scroll);
-    state.binaryObserver = observer;
-  }
-  schedule();
 }
 
-function binaryRangeLabel(bin) {
-  const digits = Math.max(
-    8,
-    Math.max(bin.fileSize, bin.offset + bin.length).toString(16).length
+function setBinarySearchStatus(text, kind) {
+  state.binarySearchStatus = { text: text || '', kind: kind || '' };
+  const status = state.binaryDom && state.binaryDom.searchStatus;
+  if (!status) return;
+  status.textContent = text || '';
+  status.classList.toggle('is-error', kind === 'error');
+  status.classList.toggle('is-match', kind === 'match');
+}
+
+function binaryChunkCovers(bin, offset, span) {
+  return (
+    bin.length > 0 && offset >= bin.offset && offset + Math.max(1, span) <= bin.offset + bin.length
   );
-  const start = bin.offset.toString(16).padStart(digits, '0');
-  const end = (bin.offset + bin.length).toString(16).padStart(digits, '0');
-  return `${start} \u2013 ${end}`;
+}
+
+function updateBinaryInfo() {
+  const d = state.binaryDom;
+  const bin = state.binary;
+  if (!d || !bin) return;
+  const digits = binaryOffsetDigits(bin);
+  const metrics = binaryMetrics(bin, d.scroll);
+  d.info.textContent =
+    binaryFormatOffset(metrics.topByte, digits) +
+    ' \u2013 ' +
+    binaryFormatOffset(metrics.endByte, digits) +
+    ' \u00b7 ' +
+    formatByteSize(bin.fileSize);
+  d.buffer.textContent =
+    'buffer ' +
+    formatByteSize(bin.chunkSize) +
+    ' \u00b7 ' +
+    (state.binaryLoading
+      ? 'loading\u2026'
+      : '0x' + binaryFormatOffset(bin.offset, digits) + '\u2013' +
+        '0x' + binaryFormatOffset(bin.offset + bin.length, digits));
+}
+
+function renderBinaryRows(d, bin, metrics, offsetDigits) {
+  const start = metrics.startRow;
+  const end = metrics.endRow;
+  let html = '';
+  for (let row = start; row < end; row++) {
+    html += binaryRowHtml(bin, row, offsetDigits);
+  }
+  d.window.innerHTML = html;
+  d.renderedStart = start;
+  d.renderedEnd = end;
+}
+
+function scheduleBinaryChunk(offset, immediate) {
+  const bin = state.binary;
+  if (!bin || !bin.fileSize || state.binaryLoading) return;
+  const chunk = bin.chunkSize || HEX_BUFFER_BYTES;
+  let start = Math.max(0, offset - Math.floor(chunk / 2));
+  if (start + chunk > bin.fileSize) start = Math.max(0, bin.fileSize - chunk);
+  start -= start % HEX_ROW_BYTES;
+  const length = Math.min(chunk, bin.fileSize - start);
+  if (length <= 0) return;
+  if (bin.length > 0 && start === bin.offset && length <= bin.length) return;
+
+  const send = () => {
+    if (state.binaryLoading) return;
+    const current = state.binary;
+    if (!current) return;
+    state.binaryLoading = true;
+    const request = ++state.binaryRequest;
+    native.send('hex-request', { request, offset: start, length });
+    updateBinaryInfo();
+  };
+
+  if (state.binaryTimer) {
+    clearTimeout(state.binaryTimer);
+    state.binaryTimer = null;
+  }
+  if (immediate) send();
+  else state.binaryTimer = setTimeout(send, 120);
+}
+
+function updateBinaryView() {
+  const d = state.binaryDom;
+  const bin = state.binary;
+  if (!d || !bin || !d.scroll.isConnected) return;
+  if (bin.error) {
+    renderBinaryPreview();
+    return;
+  }
+  const metrics = binaryMetrics(bin, d.scroll);
+  state.binaryTopOffset = metrics.topByte;
+  if (document.activeElement !== d.offsetInput) {
+    d.offsetInput.value = '0x' + binaryFormatOffset(metrics.topByte, binaryOffsetDigits(bin));
+  }
+  d.window.style.top = d.scroll.scrollTop + 'px';
+  const span = Math.max(HEX_ROW_BYTES, metrics.endByte - metrics.topByte);
+  const covered = binaryChunkCovers(bin, metrics.topByte, span);
+  const chunkEnd = bin.offset + bin.length;
+  const nearStart = bin.offset > 0 && metrics.topByte < bin.offset + HEX_PRELOAD_BYTES;
+  const nearEnd = chunkEnd < bin.fileSize && metrics.endByte > chunkEnd - HEX_PRELOAD_BYTES;
+  renderBinaryRows(d, bin, metrics, binaryOffsetDigits(bin));
+  updateBinaryInfo();
+  if (!covered || nearStart || nearEnd) {
+    scheduleBinaryChunk(metrics.topByte, !covered);
+  }
+  updateStats();
+}
+
+function setupBinaryScroll(d) {
+  const schedule = () => {
+    if (d.frame) return;
+    d.frame = window.requestAnimationFrame(() => {
+      d.frame = 0;
+      updateBinaryView();
+    });
+  };
+  d.scroll.addEventListener('scroll', schedule, { passive: true });
+  if (typeof ResizeObserver !== 'undefined') {
+    const observer = new ResizeObserver(schedule);
+    observer.observe(d.scroll);
+    state.binaryObserver = observer;
+  }
+}
+
+function revealBinaryOffset(offset, immediate) {
+  const d = state.binaryDom;
+  const bin = state.binary;
+  if (!d || !bin) return;
+  const metrics = binaryMetrics(bin, d.scroll);
+  const row = Math.floor(offset / HEX_ROW_BYTES);
+  const target = Math.min(
+    metrics.maxStart,
+    Math.max(0, row - Math.floor(metrics.visibleRows / 3))
+  );
+  d.scroll.scrollTop =
+    metrics.maxStart > 0 ? (target / metrics.maxStart) * metrics.maxScroll : 0;
+  updateBinaryView();
+  if (!binaryChunkCovers(bin, offset, HEX_ROW_BYTES)) {
+    scheduleBinaryChunk(offset, immediate === true);
+  }
 }
 
 function renderBinaryPreview() {
   if (state.binaryObserver) {
     state.binaryObserver.disconnect();
     state.binaryObserver = null;
+  }
+  if (state.binaryTimer) {
+    clearTimeout(state.binaryTimer);
+    state.binaryTimer = null;
   }
   const bin = state.binary || binaryFromPayload({});
   const view = document.createElement('div');
@@ -5397,15 +5527,8 @@ function renderBinaryPreview() {
 
   const toolbar = document.createElement('div');
   toolbar.className = 'binary-toolbar';
-
   const info = document.createElement('div');
   info.className = 'binary-info';
-  info.textContent =
-    binaryRangeLabel(bin) +
-    ' \u00b7 ' +
-    formatByteSize(bin.length) +
-    ' of ' +
-    formatByteSize(bin.fileSize);
   toolbar.appendChild(info);
 
   const offsetLabel = document.createElement('label');
@@ -5418,87 +5541,106 @@ function renderBinaryPreview() {
   offsetInput.spellcheck = false;
   offsetInput.autocomplete = 'off';
   offsetInput.inputMode = 'numeric';
-  offsetInput.value = String(bin.offset);
-  offsetInput.title = 'Start offset: decimal, 0x hex, or KiB/MiB';
+  offsetInput.value = '0x' + binaryFormatOffset(bin.offset, binaryOffsetDigits(bin));
+  offsetInput.title = 'Jump to offset: decimal, 0x hex, or KiB/MiB';
   offsetLabel.append(offsetCaption, offsetInput);
 
-  const lengthLabel = document.createElement('label');
-  lengthLabel.className = 'binary-field';
-  const lengthCaption = document.createElement('span');
-  lengthCaption.textContent = 'Length';
-  const lengthInput = document.createElement('input');
-  lengthInput.type = 'text';
-  lengthInput.className = 'binary-input';
-  lengthInput.spellcheck = false;
-  lengthInput.autocomplete = 'off';
-  lengthInput.inputMode = 'numeric';
-  lengthInput.value = String(bin.length);
-  lengthInput.title = 'Bytes to read: decimal, 0x hex, or KiB/MiB';
-  lengthLabel.append(lengthCaption, lengthInput);
-
-  const load = () => {
+  const go = () => {
     const offset = parseByteCount(offsetInput.value);
-    let length = parseByteCount(lengthInput.value);
-    if (offset == null || length == null) {
-      showToast('Enter a valid offset and byte length', 'error');
+    if (offset == null) {
+      showToast('Enter a valid offset', 'error');
       return;
     }
-    length = Math.min(length, bin.maxLength || 20 * 1024 * 1024);
-    const request = ++state.binaryRequest;
-    native.send('hex-request', { request, offset, length });
+    revealBinaryOffset(Math.min(offset, Math.max(0, bin.fileSize - 1)), true);
   };
-  const loadButton = document.createElement('button');
-  loadButton.type = 'button';
-  loadButton.className = 'binary-load primary-btn';
-  loadButton.textContent = 'Load';
-  loadButton.addEventListener('click', load);
+  const goButton = document.createElement('button');
+  goButton.type = 'button';
+  goButton.className = 'binary-load primary-btn';
+  goButton.textContent = 'Go';
+  goButton.addEventListener('click', go);
+  offsetInput.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    go();
+  });
 
   const startButton = document.createElement('button');
   startButton.type = 'button';
   startButton.className = 'binary-jump';
   startButton.textContent = 'Start';
-  startButton.addEventListener('click', () => {
-    offsetInput.value = '0';
-    load();
-  });
+  startButton.addEventListener('click', () => revealBinaryOffset(0, true));
 
   const endButton = document.createElement('button');
   endButton.type = 'button';
   endButton.className = 'binary-jump';
   endButton.textContent = 'End';
-  endButton.addEventListener('click', () => {
-    const length = parseByteCount(lengthInput.value);
-    const bytes = length == null ? bin.maxLength : length;
-    offsetInput.value = String(Math.max(0, bin.fileSize - bytes));
-    load();
-  });
+  endButton.addEventListener('click', () =>
+    revealBinaryOffset(Math.max(0, bin.fileSize - 1), true)
+  );
 
-  for (const input of [offsetInput, lengthInput]) {
-    input.addEventListener('keydown', (event) => {
-      if (event.key !== 'Enter') return;
-      event.preventDefault();
-      load();
-    });
-  }
+  const buffer = document.createElement('span');
+  buffer.className = 'binary-buffer';
 
-  toolbar.append(offsetLabel, lengthLabel, loadButton, startButton, endButton);
+  toolbar.append(offsetLabel, goButton, startButton, endButton, buffer);
   view.appendChild(toolbar);
 
-  if (bin.clipped) {
-    const warning = document.createElement('div');
-    warning.className = 'binary-warning';
-    warning.textContent =
-      'Read length was capped at ' + formatByteSize(bin.maxLength) + '.';
-    view.appendChild(warning);
-  } else if (bin.fileSize > bin.maxLength) {
-    const warning = document.createElement('div');
-    warning.className = 'binary-warning';
-    warning.textContent =
-      'Large file: each read is limited to ' +
-      formatByteSize(bin.maxLength) +
-      '. Change the offset to inspect other regions.';
-    view.appendChild(warning);
-  }
+  const searchbar = document.createElement('div');
+  searchbar.className = 'binary-searchbar';
+  const searchMode = document.createElement('select');
+  searchMode.className = 'binary-search-mode';
+  searchMode.setAttribute('aria-label', 'Search type');
+  const textOption = document.createElement('option');
+  textOption.value = 'text';
+  textOption.textContent = 'Text';
+  const hexOption = document.createElement('option');
+  hexOption.value = 'hex';
+  hexOption.textContent = 'Hex';
+  searchMode.append(textOption, hexOption);
+  searchMode.value = state.binarySearchMode === 'hex' ? 'hex' : 'text';
+  searchMode.addEventListener('change', () => {
+    state.binarySearchMode = searchMode.value === 'hex' ? 'hex' : 'text';
+  });
+
+  const searchInput = document.createElement('input');
+  searchInput.type = 'text';
+  searchInput.className = 'binary-search-input';
+  searchInput.placeholder = 'Find text or hex bytes\u2026';
+  searchInput.spellcheck = false;
+  searchInput.autocomplete = 'off';
+  searchInput.setAttribute('aria-label', 'Search this file');
+  searchInput.title = 'Text search is case-insensitive. Hex accepts 48 65 6c or 48656c.';
+  searchInput.value = state.binarySearchQuery || '';
+  searchInput.addEventListener('input', () => {
+    state.binarySearchQuery = searchInput.value;
+  });
+
+  const findButton = document.createElement('button');
+  findButton.type = 'button';
+  findButton.className = 'binary-jump';
+  findButton.textContent = 'Find';
+  findButton.addEventListener('click', () => runBinarySearch(false));
+
+  const nextButton = document.createElement('button');
+  nextButton.type = 'button';
+  nextButton.className = 'binary-jump';
+  nextButton.textContent = 'Next';
+  nextButton.addEventListener('click', () => runBinarySearch(true));
+
+  const searchStatus = document.createElement('span');
+  searchStatus.className = 'binary-search-status';
+  const savedStatus = state.binarySearchStatus || { text: '', kind: '' };
+  searchStatus.textContent = savedStatus.text;
+  searchStatus.classList.toggle('is-error', savedStatus.kind === 'error');
+  searchStatus.classList.toggle('is-match', savedStatus.kind === 'match');
+
+  searchInput.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    runBinarySearch(false);
+  });
+
+  searchbar.append(searchMode, searchInput, findButton, nextButton, searchStatus);
+  view.appendChild(searchbar);
 
   if (bin.error) {
     const error = document.createElement('div');
@@ -5506,29 +5648,81 @@ function renderBinaryPreview() {
     error.textContent = bin.error;
     view.appendChild(error);
     dom.preview.replaceChildren(view);
+    state.binaryDom = null;
     return;
   }
 
-  if (!bin.length) {
+  if (!bin.fileSize) {
     const empty = document.createElement('div');
     empty.className = 'binary-empty';
-    empty.textContent = bin.fileSize
-      ? 'No bytes at this offset.'
-      : 'This file is empty.';
+    empty.textContent = 'This file is empty.';
     view.appendChild(empty);
     dom.preview.replaceChildren(view);
+    state.binaryDom = null;
     return;
   }
 
   const scroll = document.createElement('div');
   scroll.className = 'binary-scroll';
   scroll.tabIndex = 0;
+  const spacer = document.createElement('div');
+  spacer.className = 'binary-spacer';
+  const windowElement = document.createElement('div');
+  windowElement.className = 'binary-window';
+  const totalRows = Math.ceil(bin.fileSize / HEX_ROW_BYTES);
+  const virtualHeight = Math.min(totalRows * HEX_ROW_HEIGHT, HEX_MAX_VIRTUAL_HEIGHT);
+  spacer.style.height = String(virtualHeight + 4000) + 'px';
+  scroll.append(spacer, windowElement);
   view.appendChild(scroll);
   dom.preview.replaceChildren(view);
-  renderBinaryList(scroll, bin);
+
+  state.binaryDom = {
+    info,
+    scroll,
+    window: windowElement,
+    offsetInput,
+    searchInput,
+    searchMode,
+    searchStatus,
+    buffer,
+    frame: 0,
+    renderedStart: -1,
+    renderedEnd: -1,
+  };
+  setupBinaryScroll(state.binaryDom);
+  window.requestAnimationFrame(() => {
+    if (!state.binaryDom) return;
+    updateBinaryView();
+    if (state.binaryMatch) revealBinaryOffset(state.binaryMatch.offset, true);
+  });
+}
+
+function runBinarySearch(fromNext) {
+  const d = state.binaryDom;
+  const bin = state.binary;
+  if (!d || !bin) return;
+  const query = d.searchInput.value.trim();
+  const mode = d.searchMode.value === 'hex' ? 'hex' : 'text';
+  if (!query) {
+    setBinarySearchStatus('Enter something to search for', 'error');
+    d.searchInput.focus();
+    return;
+  }
+  let start = state.binaryTopOffset;
+  if (fromNext && state.binaryMatch) {
+    start = state.binaryMatch.offset + Math.max(1, state.binaryMatch.length);
+  }
+  if (start >= bin.fileSize) start = 0;
+  state.binarySearch = { query, mode, start, wrapped: false };
+  const request = ++state.binarySearchRequest;
+  setBinarySearchStatus('Searching\u2026', '');
+  window.setTimeout(() => {
+    native.send('hex-search', { request, query, mode, start });
+  }, 0);
 }
 
 async function renderPreview(force, options) {
+
   if (!state.hasDoc) return;
   if (state.mode === 'edit' && !force) return;
 
@@ -5617,10 +5811,10 @@ function updateStats() {
       dom.statusStats.textContent =
         formatByteSize(bin.fileSize) +
         ' \u00b7 ' +
-        formatByteSize(bin.length) +
-        ' shown';
+        formatByteSize(bin.chunkSize) +
+        ' buffer';
       dom.statusRead.textContent =
-        'Binary \u00b7 0x' + bin.offset.toString(16).toUpperCase();
+        'Binary \u00b7 0x' + Number(state.binaryTopOffset || 0).toString(16).toUpperCase();
     } else {
       dom.statusStats.textContent = '';
       dom.statusRead.textContent = 'Binary';
@@ -6201,6 +6395,7 @@ function setDocumentKind(kind) {
     state.binaryObserver.disconnect();
     state.binaryObserver = null;
   }
+  if (!isBinary) state.binaryDom = null;
   if (!isDot) {
     cleanupDotNetwork();
     dotCurrent = null;
@@ -9074,8 +9269,47 @@ window.mdtool = {
     const bin = binaryFromPayload(data);
     if (bin.request !== state.binaryRequest) return;
     state.binary = bin;
-    renderBinaryPreview();
+    state.binaryLoading = false;
+    if (state.binaryDom) updateBinaryView();
+    else renderBinaryPreview();
     updateStats();
+  },
+
+  hexSearchResult(payload) {
+    if (state.kind !== 'binary') return;
+    const data = payload || {};
+    const request = Number(data.request) || 0;
+    if (request !== state.binarySearchRequest) return;
+    const search = state.binarySearch;
+    if (data.error) {
+      setBinarySearchStatus(String(data.error), 'error');
+      return;
+    }
+    if (data.ok) {
+      const offset = Number(data.offset) || 0;
+      const length = Number(data.length) || 0;
+      state.binaryMatch = { offset, length };
+      setBinarySearchStatus('Match at 0x' + offset.toString(16), 'match');
+      revealBinaryOffset(offset, true);
+      updateBinaryView();
+      return;
+    }
+    if (data.notFound && search && !search.wrapped && search.start > 0) {
+      search.wrapped = true;
+      search.start = 0;
+      const next = ++state.binarySearchRequest;
+      setBinarySearchStatus('Searching from start\u2026', '');
+      window.setTimeout(() => {
+        native.send('hex-search', {
+          request: next,
+          query: search.query,
+          mode: search.mode,
+          start: 0,
+        });
+      }, 0);
+      return;
+    }
+    setBinarySearchStatus('Not found', 'error');
   },
 
   loadDocument(doc) {
@@ -9121,8 +9355,22 @@ window.mdtool = {
     if (kind === 'binary') {
       state.binary = binaryFromPayload(data);
       state.binaryRequest = state.binary.request;
+      state.binaryTopOffset = 0;
+      state.binaryLoading = false;
+      state.binaryMatch = null;
+      state.binarySearch = null;
+      state.binarySearchStatus = null;
+      state.binarySearchRequest = 0;
+      state.binarySearchQuery = '';
+      state.binarySearchMode = 'text';
+      if (state.binaryTimer) {
+        clearTimeout(state.binaryTimer);
+        state.binaryTimer = null;
+      }
     } else {
       state.binary = null;
+      state.binaryMatch = null;
+      state.binaryLoading = false;
     }
     const previousKind = state.kind;
     if (kind === 'code' && previousKind !== 'code') {

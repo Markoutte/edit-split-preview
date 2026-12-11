@@ -2506,6 +2506,56 @@ impl App {
                     self.send_binary(logical, request, offset, length, false);
                 }
             }
+            "hex-search" => {
+                let request = payload.get("request").and_then(Value::as_u64).unwrap_or(0);
+                let query = payload.get("query").and_then(Value::as_str).unwrap_or("");
+                let mode = payload
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("text");
+                let start = payload.get("start").and_then(Value::as_u64).unwrap_or(0);
+                let path = self
+                    .tab(logical)
+                    .filter(|tab| tab.kind == "binary")
+                    .and_then(|tab| tab.path.clone());
+                let response = match path {
+                    Some(path) => match crate::hexview::search(&path, query, mode, start) {
+                        Ok(Some(hit)) => json!({
+                            "request": request,
+                            "ok": true,
+                            "notFound": false,
+                            "offset": hit.offset,
+                            "length": hit.length,
+                            "error": Value::Null,
+                        }),
+                        Ok(None) => json!({
+                            "request": request,
+                            "ok": false,
+                            "notFound": true,
+                            "offset": 0,
+                            "length": 0,
+                            "error": Value::Null,
+                        }),
+                        Err(message) => json!({
+                            "request": request,
+                            "ok": false,
+                            "notFound": false,
+                            "offset": 0,
+                            "length": 0,
+                            "error": message,
+                        }),
+                    },
+                    None => json!({
+                        "request": request,
+                        "ok": false,
+                        "notFound": false,
+                        "offset": 0,
+                        "length": 0,
+                        "error": "No binary file is open",
+                    }),
+                };
+                self.js_call(logical, "hexSearchResult", Some(response));
+            }
             "list-dir" => {
                 let request = payload.get("id").and_then(Value::as_u64).unwrap_or(0);
                 let path = payload
