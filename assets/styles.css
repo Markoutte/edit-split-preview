@@ -2092,24 +2092,6 @@ body.mode-preview.document-todo #preview {
   outline: none;
 }
 .todo-add-input::placeholder { color: var(--text-faint); }
-.todo-add-date {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 4px;
-  color: var(--text-dim);
-  font-size: 11.5px;
-  white-space: nowrap;
-  cursor: pointer;
-  user-select: none;
-}
-.todo-add-date input {
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
 .todo-add-btn {
   flex: 0 0 auto;
   border: 0;
@@ -2609,7 +2591,6 @@ html[data-theme="dark"] .todo-date-pop {
 @media (max-width: 620px) {
   body.document-todo #preview { padding: 28px 20px 100px; }
   .todo-tools { width: 100%; margin-left: 0; }
-  .todo-add-date { display: none; }
   .todo-add-btn { padding: 6px 11px; }
 }
 

@@ -63,8 +63,9 @@ network access required.
   dates or any `+project` / `@context` / `key:value` chip to change it, or use
   the **+ tag** button and the delete button on each row. Date labels and
   date-valued tags such as `due:2026-12-12` open a small floating calendar with
-  month navigation, **Today** and **Clear/Remove**. Shift-click a date tag to
-  edit its raw text instead.
+  month navigation, **Today** and **Clear/Remove**; typing a date key such as
+  `due:` in a task or tag field opens the same calendar. Shift-click a date tag
+  to edit its raw text instead.
 - CSV/TSV files are edited as raw text with wrapping off; the table preview
   updates live. Word counts become row/column counts.
 - Live word/line count, cursor position and dirty-state indicator.
@@ -183,8 +184,8 @@ open as a live todo.txt task list. The rules follow the
   opens the floating calendar and updates that tag.
 - Completing a task stamps today's date and keeps its priority in the
   recommended `pri:A` form. Un-completing it restores `(A)`.
-- New tasks get a creation date by default; the **Today** checkbox next to the
-  add field turns that off.
+- New tasks get today's creation date automatically; click the **Created**
+  chip to change or clear it.
 
 The todo view is an editing surface for the same plain text file: every change
 is written back to the editor and can be undone with the normal undo command.

@@ -68,7 +68,6 @@ const TODO_ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TODO_DEFAULTS = Object.freeze({
   filter: 'open',
   sort: 'file',
-  addDate: true,
 });
 const TODO_DATE_KEYS = new Set([
   'due',
@@ -1985,7 +1984,6 @@ function loadTodoSettings() {
       sort: ['file', 'priority', 'due', 'newest', 'oldest', 'alpha'].includes(saved.sort)
         ? saved.sort
         : fallback.sort,
-      addDate: saved.addDate === undefined ? fallback.addDate : !!saved.addDate,
     };
   } catch (e) {
     return fallback;
@@ -2576,27 +2574,13 @@ function buildTodoAddForm() {
     }
   });
 
-  const dateLabel = document.createElement('label');
-  dateLabel.className = 'todo-add-date';
-  dateLabel.title = 'Add today\u2019s date to new tasks';
-  const dateCheck = document.createElement('input');
-  dateCheck.type = 'checkbox';
-  dateCheck.checked = !!todoSettings().addDate;
-  dateCheck.addEventListener('change', () => {
-    todoSettings().addDate = dateCheck.checked;
-    saveTodoSettings();
-  });
-  const dateText = document.createElement('span');
-  dateText.textContent = 'Today';
-  dateLabel.append(dateCheck, dateText);
-
   const addButton = document.createElement('button');
   addButton.type = 'submit';
   addButton.className = 'todo-add-btn';
   addButton.textContent = 'Add';
   addButton.disabled = !input.value.trim();
 
-  form.append(plus, input, dateLabel, addButton);
+  form.append(plus, input, addButton);
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     addTodoTask();
@@ -2605,7 +2589,6 @@ function buildTodoAddForm() {
   state.todoDom = Object.assign(state.todoDom || {}, {
     addForm: form,
     addInput: input,
-    addDate: dateCheck,
     addButton,
   });
   return form;
@@ -3134,7 +3117,7 @@ function addTodoTask() {
   if (!task) return;
   if (task.completed) {
     if (!task.completionDate) task.completionDate = todoToday();
-  } else if (!task.creationDate && todoSettings().addDate) {
+  } else if (!task.creationDate) {
     task.creationDate = todoToday();
   }
   const newLine = appendTodoLine(serializeTodoTask(task));
@@ -3157,6 +3140,10 @@ function normalizeTodoTagInput(value) {
   const token = words[0];
   if (token[0] === '+' || token[0] === '@') return token.length > 1 ? token : '';
   if (/^(?:https?|ftp|file|mailto):/i.test(token)) return '';
+  if (/^[^\s:]+:$/.test(token) && TODO_DATE_KEYS.has(token.slice(0, -1).toLowerCase())) {
+    // An incomplete date key is not a tag; it belongs to the calendar picker.
+    return '';
+  }
   if (/^[^\s:]+:[^\s]+$/.test(token)) return token;
   return '@' + token;
 }
@@ -3210,7 +3197,7 @@ function beginTodoTagEdit(label, line, token) {
       finish(false);
     }
   });
-  input.addEventListener('blur', () => finish(true));
+  setupTodoTagDatePicker(input, finish);
 }
 
 function beginTodoAddTag(button, line) {
@@ -3249,7 +3236,7 @@ function beginTodoAddTag(button, line) {
       finish(false);
     }
   });
-  input.addEventListener('blur', () => finish(true));
+  setupTodoTagDatePicker(input, finish);
 }
 
 let todoDatePicker = null;
@@ -3317,6 +3304,7 @@ function closeTodoDatePicker(restoreFocus) {
   if (picker.anchor && picker.anchor.isConnected && restoreFocus) {
     picker.anchor.focus({ preventScroll: true });
   }
+  if (picker.onClose) picker.onClose();
 }
 
 function todoTypedDateToken(input, caret) {
@@ -3368,6 +3356,57 @@ function maybeOpenTodoTypedDatePicker(input) {
   });
 }
 
+// The tag editor only holds one token, so a picked date must finish the edit
+// immediately instead of re-rendering the row while the calendar still has
+// focus. Closing the calendar without a choice drops an incomplete `due:`.
+function setupTodoTagDatePicker(input, finish) {
+  let pickingDate = false;
+  let chosen = false;
+
+  input.addEventListener('input', () => {
+    if (document.activeElement !== input) return;
+    const caret = input.selectionStart;
+    if (caret == null || input.selectionEnd !== caret) return;
+    const token = todoTypedDateToken(input, caret);
+    if (todoDatePicker && todoDatePicker.anchor === input) {
+      if (!token) closeTodoDatePicker(false);
+      return;
+    }
+    if (!token) return;
+
+    pickingDate = true;
+    chosen = false;
+    openTodoDatePicker(input, {
+      current: '',
+      onChoose: (value) => {
+        chosen = true;
+        pickingDate = false;
+        if (!value) {
+          finish(false);
+          return;
+        }
+        const text = input.value;
+        const start = Math.min(caret, text.length);
+        input.value = text.slice(0, start) + value + text.slice(start);
+        finish(true);
+      },
+      onClose: () => {
+        setTimeout(() => {
+          if (chosen || !pickingDate || !input.isConnected) return;
+          pickingDate = false;
+          if (todoDatePicker && todoDatePicker.anchor === input) return;
+          finish(true);
+        }, 0);
+      },
+    });
+  });
+
+  input.addEventListener('blur', () => {
+    if (pickingDate) return;
+    finish(true);
+  });
+}
+
 function openTodoDatePicker(anchor, options) {
   const opts = options || {};
   const line = opts.line;
@@ -3375,6 +3414,7 @@ function openTodoDatePicker(anchor, options) {
   const current = opts.current || '';
   const tagToken = opts.token || null;
   const onChoose = opts.onChoose || null;
+  const onClose = opts.onClose || null;
   if (
     todoDatePicker &&
     todoDatePicker.anchor === anchor &&
@@ -3609,7 +3649,7 @@ function openTodoDatePicker(anchor, options) {
     grid.querySelector('.is-today') ||
     grid.querySelector('.todo-date-day');
   if (initialFocus) initialFocus.focus({ preventScroll: true });
-  todoDatePicker = { element, anchor, highlight, field, token: tagToken, cleanup };
+  todoDatePicker = { element, anchor, highlight, field, token: tagToken, cleanup, onClose };
   setTimeout(() => {
     if (!todoDatePicker || todoDatePicker.element !== element) return;
     document.addEventListener('mousedown', onOutside, true);
@@ -3708,12 +3748,6 @@ function handleTodoPreviewChange(event) {
     state.todoFocusLine = line;
     refreshTodoList();
     return;
-  }
-
-  const addDate = event.target.closest('.todo-add-date input');
-  if (addDate) {
-    todoSettings().addDate = addDate.checked;
-    saveTodoSettings();
   }
 }
 
