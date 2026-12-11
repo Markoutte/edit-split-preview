@@ -5489,17 +5489,28 @@ function binaryScrollByRows(delta) {
 
 function setupBinaryScroll(d) {
   const page = () => Math.max(1, Math.floor(d.scroll.clientHeight / HEX_ROW_HEIGHT) - 2);
+  let wheelRemainder = 0;
+  let wheelFrame = 0;
   d.scroll.addEventListener(
     'wheel',
     (event) => {
       if (event.ctrlKey || !event.deltaY) return;
       event.preventDefault();
-      const visibleRows = Math.max(1, Math.floor(d.scroll.clientHeight / HEX_ROW_HEIGHT));
-      const amount = Math.max(
-        1,
-        Math.min(visibleRows, Math.round(Math.abs(event.deltaY) / HEX_ROW_HEIGHT) || 1)
-      );
-      binaryScrollByRows(event.deltaY > 0 ? amount : -amount);
+      const unit =
+        event.deltaMode === 1
+          ? HEX_ROW_HEIGHT
+          : event.deltaMode === 2
+            ? Math.max(1, d.scroll.clientHeight)
+            : 1;
+      wheelRemainder += event.deltaY * unit;
+      if (wheelFrame) return;
+      wheelFrame = window.requestAnimationFrame(() => {
+        wheelFrame = 0;
+        const rows = Math.trunc(wheelRemainder / HEX_ROW_HEIGHT);
+        if (!rows) return;
+        wheelRemainder -= rows * HEX_ROW_HEIGHT;
+        binaryScrollByRows(rows);
+      });
     },
     { passive: false }
   );
