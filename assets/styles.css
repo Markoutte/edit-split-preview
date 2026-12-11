@@ -64,7 +64,7 @@ html[data-theme="dark"] {
 * { box-sizing: border-box; }
 
 /* Height of the native macOS chrome overlay; the web content scrolls under it. */
-:root { --mdv-top-inset: 0px; }
+:root { --mdv-top-inset: 0px; --mdv-header-inset: 0px; }
 
 html, body {
   height: 100%;
@@ -436,6 +436,9 @@ code {
   cursor: pointer;
 }
 .project-expand-btn[hidden] { display: none; }
+body.project-mode .project-expand-btn {
+  top: calc(var(--mdv-header-inset) + 40px);
+}
 .project-expand-btn:hover { color: var(--text); background: var(--bg-hover); }
 .project-expand-btn svg {
   width: 12px;
@@ -446,6 +449,80 @@ code {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+
+/* Project tabs are part of the stable shell, not the document pane. */
+body.project-mode #app-main { --mdv-top-inset: 0px; }
+.project-tabs {
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  min-height: 32px;
+  padding: var(--mdv-header-inset, 0px) 8px 0;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  position: relative;
+  z-index: 30;
+}
+.project-tabs[hidden] { display: none; }
+.project-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  max-width: 220px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.3;
+  padding: 6px 7px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.project-tab:hover { background: var(--bg-hover); color: var(--text); }
+.project-tab.active {
+  background: var(--bg-subtle);
+  border-color: var(--border);
+  color: var(--text);
+}
+.project-tab.preview .project-tab-title { font-style: italic; }
+.project-tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.project-tab-dirty {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+.project-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  color: var(--text-faint);
+}
+.project-tab-close:hover { background: var(--bg-hover); color: var(--text); }
+.project-tab-close svg {
+  width: 8px;
+  height: 8px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.3;
+  stroke-linecap: round;
+}
+body.project-mode .doc-loading { z-index: 26; }
 
 body.empty #workspace { display: none; }
 #workspace {

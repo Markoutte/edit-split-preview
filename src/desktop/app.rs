@@ -67,6 +67,8 @@ struct Tab {
     language: &'static str,
     encoding: String,
     preview: bool,
+    /// Current editor text, kept so logical tabs can share one WebView.
+    text: String,
     saved_text: String,
     eol: String,
     dirty: bool,
@@ -94,6 +96,11 @@ pub struct App {
     /// Folder opened as a project. Project windows never touch the document
     /// session; each folder runs in its own process/window.
     project: Option<PathBuf>,
+
+    /// In a project window all logical tabs share one native WebView. These
+    /// fields track that view instead of one native tab per document.
+    view_id: u64,
+    view_ready: bool,
 
     saving: bool,
     closing: bool,
@@ -133,6 +140,8 @@ impl App {
             index_uri,
             debug,
             project,
+            view_id: 0,
+            view_ready: false,
             saving: false,
             closing: false,
             force_close: false,
@@ -169,6 +178,14 @@ impl App {
 
         let cli_paths = std::mem::take(&mut self.cli_paths);
         if self.project.is_some() {
+            // One native WebView hosts the whole project: the folder sidebar,
+            // tabs, breadcrumbs and status stay put while documents swap.
+            self.view_id = 1;
+            backend::tab_create(self.win, self.view_id, &self.index_uri);
+            backend::tab_load(self.win, self.view_id, &self.index_uri);
+            backend::tab_set_zoom(self.win, self.view_id, self.zoom);
+            backend::tab_set_background(self.win, self.view_id, background_color(&self.theme));
+            backend::tab_set_bar_visible(self.win, false);
             // A project window starts fresh and never restores the document
             // session of the ordinary window.
             for path in cli_paths {
@@ -341,7 +358,7 @@ impl App {
 
         self.tabs.push(Tab {
             id,
-            ready: false,
+            ready: self.project.is_some() && self.view_ready,
             pending,
             path,
             untitled_kind,
@@ -349,6 +366,7 @@ impl App {
             language,
             encoding: "utf-8".to_string(),
             preview,
+            text: String::new(),
             saved_text: String::new(),
             eol: "\n".to_string(),
             dirty: false,
@@ -358,10 +376,12 @@ impl App {
         });
         self.update_tab_label(id);
 
-        backend::tab_create(self.win, id, &self.index_uri);
-        backend::tab_load(self.win, id, &self.index_uri);
-        backend::tab_set_zoom(self.win, id, self.zoom);
-        backend::tab_set_background(self.win, id, background_color(&self.theme));
+        if self.project.is_none() {
+            backend::tab_create(self.win, id, &self.index_uri);
+            backend::tab_load(self.win, id, &self.index_uri);
+            backend::tab_set_zoom(self.win, id, self.zoom);
+            backend::tab_set_background(self.win, id, background_color(&self.theme));
+        }
         self.update_tab_bar();
 
         if activate {
@@ -375,6 +395,23 @@ impl App {
         if self.tab(id).is_none() {
             return;
         }
+        if self.project.is_some() {
+            if self.active == id {
+                self.update_title();
+                self.update_chrome();
+                self.sync_project_tabs();
+                return;
+            }
+            self.active = id;
+            self.update_title();
+            self.update_chrome();
+            self.sync_project_tabs();
+            self.activate_project_tab(id, None);
+            if self.view_ready {
+                backend::tab_focus(self.win, self.view_id);
+            }
+            return;
+        }
         self.active = id;
         backend::tab_select(self.win, id);
         self.update_title();
@@ -385,9 +422,47 @@ impl App {
         self.save_session();
     }
 
+    fn activate_project_tab(&mut self, id: u64, text: Option<String>) {
+        if let Some(text) = text {
+            if let Some(tab) = self.tab_mut(id) {
+                tab.text = text;
+            }
+        }
+        if !self.view_ready {
+            return;
+        }
+        let (has_doc, pending, path) = match self.tab(id) {
+            Some(tab) => (tab.has_doc, tab.pending.clone(), tab.path.clone()),
+            None => return,
+        };
+        if !has_doc {
+            self.js_call(id, "showWelcome", None);
+            return;
+        }
+        self.unwatch_tab(id);
+        match pending {
+            Some(PendingDoc::Path(path)) | Some(PendingDoc::CodePath(path)) => {
+                self.load_path(id, &path);
+            }
+            Some(PendingDoc::Empty(_)) => {
+                self.load_empty(id);
+            }
+            None => {
+                let text = self.tab(id).map(|tab| tab.text.clone()).unwrap_or_default();
+                self.send_document(id, &text, false);
+                if let Some(path) = path {
+                    self.watch_tab(id, Some(&path));
+                }
+                self.update_title();
+                self.update_chrome();
+            }
+        }
+        self.sync_project_tabs();
+    }
+
     fn top_inset(&self) -> f64 {
         HEADER_HEIGHT
-            + if self.tabs.len() > 1 {
+            + if self.project.is_none() && self.tabs.len() > 1 {
                 TAB_BAR_HEIGHT
             } else {
                 0.0
@@ -395,6 +470,11 @@ impl App {
     }
 
     fn update_tab_bar(&mut self) {
+        if self.project.is_some() {
+            backend::tab_set_bar_visible(self.win, false);
+            self.sync_project_tabs();
+            return;
+        }
         let visible = self.tabs.len() > 1;
         backend::tab_set_bar_visible(self.win, visible);
         let inset = self.top_inset();
@@ -403,6 +483,31 @@ impl App {
             self.js_call(id, "setTopInset", Some(json!({ "inset": inset })));
         }
         self.sync_shell_ui();
+    }
+
+    fn sync_project_tabs(&mut self) {
+        if self.project.is_none() || self.active == 0 {
+            return;
+        }
+        let tabs: Vec<Value> = self
+            .tabs
+            .iter()
+            .map(|tab| {
+                json!({
+                    "id": tab.id,
+                    "title": Self::tab_name(tab),
+                    "dirty": tab.dirty,
+                    "preview": tab.preview,
+                    "active": tab.id == self.active,
+                })
+            })
+            .collect();
+        let active = self.active;
+        self.js_call(
+            active,
+            "setProjectTabs",
+            Some(json!({ "tabs": tabs, "active": self.active })),
+        );
     }
 
     fn update_tab_label(&mut self, id: u64) {
@@ -421,6 +526,10 @@ impl App {
             None => "Welcome screen".to_string(),
         };
         let dirty = tab.dirty;
+        if self.project.is_some() {
+            self.sync_project_tabs();
+            return;
+        }
         backend::tab_update(self.win, id, &name, dirty, &tooltip);
         self.sync_shell_ui();
     }
@@ -483,31 +592,34 @@ impl App {
     fn sync_shell_ui(&mut self) {
         #[cfg(target_os = "windows")]
         {
-            let tabs: Vec<Value> = self
-                .tabs
-                .iter()
-                .map(|tab| {
-                    json!({
-                        "id": tab.id,
-                        "title": Self::tab_name(tab),
-                        "dirty": tab.dirty,
-                        "active": tab.id == self.active,
-                        "hasDoc": tab.has_doc,
-                        "tooltip": tab
-                            .path
-                            .as_ref()
-                            .map(|path| path.to_string_lossy().into_owned())
-                            .unwrap_or_default(),
+            let tabs: Vec<Value> = if self.project.is_some() {
+                Vec::new()
+            } else {
+                self.tabs
+                    .iter()
+                    .map(|tab| {
+                        json!({
+                            "id": tab.id,
+                            "title": Self::tab_name(tab),
+                            "dirty": tab.dirty,
+                            "active": tab.id == self.active,
+                            "hasDoc": tab.has_doc,
+                            "tooltip": tab
+                                .path
+                                .as_ref()
+                                .map(|path| path.to_string_lossy().into_owned())
+                                .unwrap_or_default(),
+                        })
                     })
-                })
-                .collect();
+                    .collect()
+            };
             let (has_doc, has_path, dirty, kind) = match self.active_tab() {
                 Some(tab) => (tab.has_doc, tab.path.is_some(), tab.dirty, tab.kind),
                 None => (false, false, false, "markdown"),
             };
             let payload = json!({
                 "tabs": tabs,
-                "active": self.active,
+                "active": if self.project.is_some() { 0 } else { self.active },
                 "mode": self.mode,
                 "theme": self.theme,
                 "hasDoc": has_doc,
@@ -517,9 +629,15 @@ impl App {
                 "inset": self.top_inset(),
                 "maximized": backend::window_is_maximized(self.win),
             });
-            let ids: Vec<u64> = self.tabs.iter().map(|tab| tab.id).collect();
+            let ids: Vec<u64> = if self.project.is_some() {
+                vec![self.active]
+            } else {
+                self.tabs.iter().map(|tab| tab.id).collect()
+            };
             for id in ids {
-                self.js_call(id, "setUiState", Some(payload.clone()));
+                if id != 0 {
+                    self.js_call(id, "setUiState", Some(payload.clone()));
+                }
             }
         }
     }
@@ -574,21 +692,30 @@ impl App {
         let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
             return;
         };
-        backend::tab_unwatch(self.win, id);
-        backend::tab_remove(self.win, id);
+        self.unwatch_tab(id);
+        if self.project.is_none() {
+            backend::tab_remove(self.win, id);
+        }
         self.tabs.remove(index);
         if self.active == id {
             let next = index
                 .saturating_sub(1)
                 .min(self.tabs.len().saturating_sub(1));
             let next = self.tabs.get(next).map(|tab| tab.id).unwrap_or(0);
-            self.active = next;
-            backend::tab_select(self.win, next);
+            if self.project.is_some() {
+                self.active = 0;
+                self.select_tab(next);
+            } else {
+                self.active = next;
+                backend::tab_select(self.win, next);
+            }
         }
         self.update_tab_bar();
         self.update_title();
         self.update_chrome();
-        if self.active != 0 {
+        if self.project.is_some() {
+            self.sync_project_tabs();
+        } else if self.active != 0 {
             backend::tab_focus(self.win, self.active);
         }
         self.save_session();
@@ -621,6 +748,8 @@ impl App {
             "name": name,
             "baseHref": base,
             "content": text,
+            "savedText": tab.saved_text,
+            "dirty": tab.dirty,
             "preserve": preserve,
             "kind": kind,
             "language": tab.language,
@@ -641,7 +770,9 @@ impl App {
         match files::uri_to_path(uri) {
             Some(path) => {
                 if self.project.is_some() {
-                    self.open_project_file_mode(path, false);
+                    self.capture_active_text(Box::new(move |app| {
+                        app.open_project_file_mode(path, false);
+                    }));
                 } else if files::is_supported(&path) {
                     self.open_path(path);
                 } else {
@@ -658,7 +789,9 @@ impl App {
 
     pub fn open_path(&mut self, path: PathBuf) {
         if self.project.is_some() {
-            self.open_project_file_mode(path, false);
+            self.capture_active_text(Box::new(move |app| {
+                app.open_project_file_mode(path, false);
+            }));
             return;
         }
         let path = files::normalize_path(&path.to_string_lossy());
@@ -740,7 +873,11 @@ impl App {
                 if let Some(tab) = self.tab_mut(id) {
                     tab.preview = false;
                 }
-                self.sync_shell_ui();
+                if self.project.is_some() {
+                    self.sync_project_tabs();
+                } else {
+                    self.sync_shell_ui();
+                }
             }
             return;
         }
@@ -818,6 +955,14 @@ impl App {
         if self.busy() {
             return;
         }
+        if self.project.is_some() {
+            self.capture_active_text(Box::new(move |app| app.new_document_now(kind)));
+            return;
+        }
+        self.new_document_now(kind);
+    }
+
+    fn new_document_now(&mut self, kind: &'static str) {
         let welcome = if self.tabs.len() == 1 {
             let tab = &self.tabs[0];
             if !tab.has_doc && tab.path.is_none() {
@@ -852,6 +997,14 @@ impl App {
         if self.busy() {
             return;
         }
+        if self.project.is_some() {
+            self.capture_active_text(Box::new(|app| app.new_welcome_tab_now()));
+            return;
+        }
+        self.new_welcome_tab_now();
+    }
+
+    fn new_welcome_tab_now(&mut self) {
         if let Some(id) = self
             .tabs
             .iter()
@@ -941,6 +1094,16 @@ impl App {
         if self.active == id {
             self.update_chrome();
         }
+        if self.project.is_some() && self.active != id {
+            if let Some(tab) = self.tab_mut(id) {
+                tab.pending = Some(if force_code {
+                    PendingDoc::CodePath(path)
+                } else {
+                    PendingDoc::Path(path)
+                });
+            }
+            return;
+        }
         if ready {
             self.load_path(id, &path);
         }
@@ -966,6 +1129,12 @@ impl App {
         self.update_tab_label(id);
         if self.active == id {
             self.update_chrome();
+        }
+        if self.project.is_some() && self.active != id {
+            if let Some(tab) = self.tab_mut(id) {
+                tab.pending = Some(PendingDoc::Empty(kind));
+            }
+            return;
         }
         if ready {
             self.load_empty(id);
@@ -1007,6 +1176,7 @@ impl App {
             tab.path = Some(path.to_path_buf());
             tab.eol = eol;
             tab.encoding = encoding;
+            tab.text = text.clone();
             tab.saved_text = text.clone();
             tab.dirty = false;
             tab.has_doc = true;
@@ -1038,6 +1208,7 @@ impl App {
                 return;
             };
             tab.path = None;
+            tab.text.clear();
             tab.saved_text.clear();
             tab.eol = "\n".to_string();
             tab.dirty = false;
@@ -1056,6 +1227,27 @@ impl App {
 
     pub fn on_tab_ready(&mut self, win: u64, id: u64) {
         if win != self.win {
+            return;
+        }
+        if self.project.is_some() {
+            if id != self.view_id {
+                return;
+            }
+            self.view_ready = true;
+            for tab in &mut self.tabs {
+                tab.ready = true;
+            }
+            let active = self.active;
+            if active == 0 {
+                return;
+            }
+            if self.debug {
+                eprintln!("mdview: project view ready");
+            }
+            self.send_init_tab(active);
+            self.sync_project_tabs();
+            self.activate_project_tab(active, None);
+            backend::tab_focus(self.win, self.view_id);
             return;
         }
         let pending = match self.tab_mut(id) {
@@ -1082,7 +1274,13 @@ impl App {
     }
 
     pub fn on_tab_failed(&mut self, win: u64, id: u64, message: &str) {
-        if win != self.win || self.tab(id).is_none() {
+        if win != self.win {
+            return;
+        }
+        if self.project.is_some() && id != self.view_id {
+            return;
+        }
+        if self.project.is_none() && self.tab(id).is_none() {
             return;
         }
         if self.debug {
@@ -1121,6 +1319,12 @@ impl App {
         }
         self.saving = true;
 
+        if self.project.is_some() && id != self.active {
+            let text = self.tab(id).map(|tab| tab.text.clone()).unwrap_or_default();
+            self.save_text(id, text, 0, save_as, autosave, then);
+            return;
+        }
+
         self.eval_js(
             id,
             "window.mdtool.getContent(true)",
@@ -1138,22 +1342,36 @@ impl App {
                     app.toast("Could not read the editor content", "error");
                     return;
                 };
-
-                let path = app.tab(id).and_then(|tab| tab.path.clone());
-                if autosave {
-                    // Autosave never opens a save panel and never prompts; it
-                    // only writes documents that already live on disk.
-                    match path {
-                        Some(path) => app.write_and_finish(id, &path, &text, rev, true, then),
-                        None => app.finish_save(false, then),
-                    }
-                } else if save_as || path.is_none() {
-                    app.ask_save_path(id, text, rev, false, then);
-                } else if let Some(path) = path {
-                    app.write_and_finish(id, &path, &text, rev, false, then);
+                if let Some(tab) = app.tab_mut(id) {
+                    tab.text = text.clone();
                 }
+                app.save_text(id, text, rev, save_as, autosave, then);
             }),
         );
+    }
+
+    fn save_text(
+        &mut self,
+        id: u64,
+        text: String,
+        rev: i64,
+        save_as: bool,
+        autosave: bool,
+        then: Then,
+    ) {
+        let path = self.tab(id).and_then(|tab| tab.path.clone());
+        if autosave {
+            // Autosave never opens a save panel and never prompts; it only
+            // writes documents that already live on disk.
+            match path {
+                Some(path) => self.write_and_finish(id, &path, &text, rev, true, then),
+                None => self.finish_save(false, then),
+            }
+        } else if save_as || path.is_none() {
+            self.ask_save_path(id, text, rev, false, then);
+        } else if let Some(path) = path {
+            self.write_and_finish(id, &path, &text, rev, false, then);
+        }
     }
 
     fn autosave_tab(&mut self, id: u64) {
@@ -1258,6 +1476,7 @@ impl App {
         let updated = match self.tab_mut(id) {
             Some(tab) => {
                 tab.path = Some(path.to_path_buf());
+                tab.text = text.to_string();
                 tab.saved_text = text.to_string();
                 tab.dirty = false;
                 tab.has_doc = true;
@@ -1290,20 +1509,22 @@ impl App {
             .tab(id)
             .map(|tab| (tab.kind, tab.language, tab.encoding.clone()))
             .unwrap_or(("markdown", "text", "utf-8".to_string()));
-        self.js_call(
-            id,
-            "markSaved",
-            Some(json!({
-                "rev": rev,
-                "path": path.to_string_lossy(),
-                "name": name,
-                "baseHref": files::dir_uri(path),
-                "kind": saved_kind,
-                "language": language,
-                "encoding": encoding,
-            })),
-        );
-        if !autosave {
+        if self.project.is_none() || id == self.active {
+            self.js_call(
+                id,
+                "markSaved",
+                Some(json!({
+                    "rev": rev,
+                    "path": path.to_string_lossy(),
+                    "name": name,
+                    "baseHref": files::dir_uri(path),
+                    "kind": saved_kind,
+                    "language": language,
+                    "encoding": encoding,
+                })),
+            );
+        }
+        if !autosave && (self.project.is_none() || id == self.active) {
             self.toast_tab(id, &format!("Saved {name}"), "success");
         }
         self.finish_save(true, then);
@@ -1378,6 +1599,7 @@ impl App {
             };
             tab.eol = eol;
             tab.encoding = encoding;
+            tab.text = text.clone();
             tab.saved_text = text.clone();
             tab.dirty = false;
             tab.has_doc = true;
@@ -1401,21 +1623,36 @@ impl App {
     }
 
     fn watch_tab(&mut self, id: u64, path: Option<&Path>) {
+        let view = if self.project.is_some() {
+            self.view_id
+        } else {
+            id
+        };
         match path {
-            Some(path) => backend::tab_watch(self.win, id, &path.to_string_lossy()),
-            None => backend::tab_unwatch(self.win, id),
+            Some(path) => backend::tab_watch(self.win, view, &path.to_string_lossy()),
+            None => backend::tab_unwatch(self.win, view),
         }
     }
 
     fn unwatch_tab(&mut self, id: u64) {
-        backend::tab_unwatch(self.win, id);
+        let view = if self.project.is_some() {
+            self.view_id
+        } else {
+            id
+        };
+        backend::tab_unwatch(self.win, view);
     }
 
     pub fn on_file_changed(&mut self, win: u64, id: u64) {
         if win != self.win {
             return;
         }
-        self.check_disk(id);
+        let logical = if self.project.is_some() {
+            self.active
+        } else {
+            id
+        };
+        self.check_disk(logical);
     }
 
     fn check_disk(&mut self, id: u64) {
@@ -1514,7 +1751,9 @@ impl App {
             Box::new(|app, chosen| {
                 if let Some(path) = chosen {
                     if app.project.is_some() {
-                        app.open_project_file_mode(path, false);
+                        app.capture_active_text(Box::new(move |app| {
+                            app.open_project_file_mode(path, false);
+                        }));
                     } else {
                         app.open_path(path);
                     }
@@ -1848,6 +2087,13 @@ impl App {
         };
         self.mode = mode.to_string();
         backend::window_sync_mode(self.win, mode);
+        if self.project.is_some() {
+            if source.is_none() {
+                self.js_call_active("setViewMode", Some(json!({"mode": mode})));
+            }
+            self.sync_shell_ui();
+            return;
+        }
         let ids: Vec<u64> = self.tabs.iter().map(|tab| tab.id).collect();
         for id in ids {
             if Some(id) != source {
@@ -1861,6 +2107,14 @@ impl App {
         let theme = if theme == "dark" { "dark" } else { "light" };
         self.theme = theme.to_string();
         backend::window_apply_theme(self.win, theme);
+        if self.project.is_some() {
+            backend::tab_set_background(self.win, self.view_id, background_color(theme));
+            if source.is_none() {
+                self.js_call_active("setTheme", Some(json!({"theme": theme})));
+            }
+            self.sync_shell_ui();
+            return;
+        }
         let ids: Vec<u64> = self.tabs.iter().map(|tab| tab.id).collect();
         for id in ids {
             backend::tab_set_background(self.win, id, background_color(theme));
@@ -1874,6 +2128,13 @@ impl App {
     fn apply_zoom(&mut self, level: f64, source: Option<u64>) {
         let level = level.clamp(0.5, 3.0);
         self.zoom = level;
+        if self.project.is_some() {
+            backend::tab_set_zoom(self.win, self.view_id, level);
+            if source.is_none() {
+                self.js_call_active("setZoomState", Some(json!({"level": level})));
+            }
+            return;
+        }
         let ids: Vec<u64> = self.tabs.iter().map(|tab| tab.id).collect();
         for id in ids {
             backend::tab_set_zoom(self.win, id, level);
@@ -1893,6 +2154,13 @@ impl App {
         self.system_theme = system_theme.to_string();
         if self.debug {
             eprintln!("mdview: system theme changed to {system_theme}");
+        }
+        if self.project.is_some() {
+            self.js_call_active(
+                "systemThemeChanged",
+                Some(json!({ "systemTheme": system_theme })),
+            );
+            return;
         }
         let ids: Vec<u64> = self.tabs.iter().map(|tab| tab.id).collect();
         for id in ids {
@@ -1960,6 +2228,22 @@ impl App {
         let Some(kind) = payload.get("type").and_then(Value::as_str) else {
             return;
         };
+        let logical = if self.project.is_some() {
+            self.active
+        } else {
+            id
+        };
+        let incoming_text = payload
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if self.project.is_some() {
+            if let Some(text) = &incoming_text {
+                if let Some(active) = self.tab_mut(self.active) {
+                    active.text = text.clone();
+                }
+            }
+        }
 
         match kind {
             "changed" => {
@@ -1967,7 +2251,7 @@ impl App {
                     .get("dirty")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let changed = match self.tab_mut(id) {
+                let changed = match self.tab_mut(logical) {
                     Some(tab) if tab.dirty != dirty => {
                         tab.dirty = dirty;
                         true
@@ -1975,8 +2259,8 @@ impl App {
                     _ => false,
                 };
                 if changed {
-                    self.update_tab_label(id);
-                    if self.active == id {
+                    self.update_tab_label(logical);
+                    if self.active == logical {
                         self.update_chrome();
                     }
                 }
@@ -1985,17 +2269,17 @@ impl App {
                 let mode = payload.get("mode").and_then(Value::as_str);
                 let theme = payload.get("theme").and_then(Value::as_str);
                 let has_doc = payload.get("hasDoc").and_then(Value::as_bool);
-                self.update_ui_state(id, mode, theme, has_doc);
+                self.update_ui_state(logical, mode, theme, has_doc);
             }
-            "save-request" => self.request_save_tab(id, false, None),
-            "save-as-request" => self.request_save_tab(id, true, None),
-            "autosave-request" => self.autosave_tab(id),
+            "save-request" => self.request_save_tab(logical, false, None),
+            "save-as-request" => self.request_save_tab(logical, true, None),
+            "autosave-request" => self.autosave_tab(logical),
             "open-request" => self.ask_open(),
             "open-folder-request" => self.ask_open_folder(),
             "code-options" => {
                 if let Some(encoding) = payload.get("encoding").and_then(Value::as_str) {
                     if is_known_encoding(encoding) {
-                        if let Some(tab) = self.tab_mut(id) {
+                        if let Some(tab) = self.tab_mut(logical) {
                             tab.encoding = encoding.to_string();
                         }
                     }
@@ -2009,7 +2293,7 @@ impl App {
                     .map(PathBuf::from);
                 let entries = path.as_deref().map(directory_entries).unwrap_or_default();
                 self.js_call(
-                    id,
+                    logical,
                     "projectDir",
                     Some(json!({
                         "id": request,
@@ -2024,21 +2308,33 @@ impl App {
                 self.new_document(doc_kind);
             }
             "new-tab-request" => self.new_welcome_tab(),
-            "reload-request" => self.reload_tab(id, true),
+            "reload-request" => self.reload_tab(logical, true),
             "close-request" => {
                 if self.tabs.len() > 1 {
-                    self.close_tab_by_id(id);
+                    self.close_tab_by_id(logical);
                 } else {
                     self.request_close();
                 }
             }
             "select-tab" => {
                 if let Some(tab) = payload.get("tab").and_then(Value::as_u64) {
+                    if let Some(text) = incoming_text.clone() {
+                        if let Some(active) = self.tab_mut(self.active) {
+                            active.text = text;
+                        }
+                    }
                     self.select_tab(tab);
                 }
             }
             "close-tab" => {
                 if let Some(tab) = payload.get("tab").and_then(Value::as_u64) {
+                    if tab == self.active {
+                        if let Some(text) = incoming_text.clone() {
+                            if let Some(active) = self.tab_mut(self.active) {
+                                active.text = text;
+                            }
+                        }
+                    }
                     self.close_tab_by_id(tab);
                 }
             }
@@ -2063,6 +2359,11 @@ impl App {
                     .unwrap_or(false);
                 if let Some(value) = value {
                     if self.project.is_some() {
+                        if let Some(text) = incoming_text.clone() {
+                            if let Some(active) = self.tab_mut(self.active) {
+                                active.text = text;
+                            }
+                        }
                         if let Some(path) = files::uri_to_path(value) {
                             self.open_project_file_mode(path, preview);
                         }
@@ -2078,7 +2379,7 @@ impl App {
             }
             "zoom" => {
                 if let Some(level) = payload.get("level").and_then(Value::as_f64) {
-                    self.apply_zoom(level, Some(id));
+                    self.apply_zoom(level, Some(logical));
                 }
             }
             "export-data" => self.handle_export_data(&payload),
@@ -2146,6 +2447,26 @@ impl App {
         self.next_req
     }
 
+    fn capture_active_text(&mut self, then: Box<dyn FnOnce(&mut App)>) {
+        if self.project.is_none() || self.active == 0 || !self.view_ready {
+            then(self);
+            return;
+        }
+        let id = self.active;
+        self.eval_js(
+            id,
+            "window.mdtool.getContent(false)",
+            Box::new(move |app, raw| {
+                if let Some(text) = parse_editor_text(raw.as_deref()) {
+                    if let Some(tab) = app.tab_mut(id) {
+                        tab.text = text;
+                    }
+                }
+                then(app);
+            }),
+        );
+    }
+
     fn eval_js(&mut self, id: u64, script: &str, callback: JsCallback) {
         let ready = self.tab(id).map(|tab| tab.ready).unwrap_or(false);
         if !ready {
@@ -2157,7 +2478,12 @@ impl App {
         }
         let request = self.new_request();
         self.js_callbacks.insert(request, callback);
-        backend::tab_eval(self.win, id, script, request, true);
+        let view = if self.project.is_some() {
+            self.view_id
+        } else {
+            id
+        };
+        backend::tab_eval(self.win, view, script, request, true);
     }
 
     fn js_call(&mut self, id: u64, function: &str, payload: Option<Value>) {
@@ -2283,6 +2609,11 @@ fn is_known_encoding(value: &str) -> bool {
         value,
         "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be" | "latin1"
     )
+}
+
+fn parse_editor_text(raw: Option<&str>) -> Option<String> {
+    let value: Value = serde_json::from_str(raw?).ok()?;
+    value.get("text")?.as_str().map(str::to_string)
 }
 
 /// Directory listing for the web project sidebar. Directories sort before

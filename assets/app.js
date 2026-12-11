@@ -139,6 +139,7 @@ function applyTopInset(value) {
   const inset = Number(value);
   const clamped = Number.isFinite(inset) ? Math.max(0, Math.min(240, inset)) : 0;
   document.documentElement.style.setProperty('--mdv-top-inset', clamped + 'px');
+  document.documentElement.style.setProperty('--mdv-header-inset', clamped + 'px');
   if (editor) {
     window.requestAnimationFrame(() => editor.refresh());
   }
@@ -455,6 +456,8 @@ const state = {
   projectOpen: true,
   projectSeq: 0,
   projectDirRequests: new Map(),
+  projectTabs: [],
+  projectActive: 0,
   docProjectRoot: '',
   breadcrumbMenuOpen: false,
   breadcrumbFolder: null,
@@ -6091,7 +6094,7 @@ function handlePreviewClick(event) {
     if (url.protocol === 'file:') {
       const path = decodeURIComponent(url.pathname);
       if (/\.(md|markdown|mdown|mkd|mdx|txt|csv|tsv|tab|todo|todotxt|dot|gv)$/i.test(path)) {
-        native.send('open-path', { uri: url.href });
+        native.send('open-path', { uri: url.href, text: currentText() });
       } else {
         native.send('open-external', { uri: url.href });
       }
@@ -7848,17 +7851,112 @@ function setupProjectSidebar() {
         return;
       }
       event.preventDefault();
-      native.send('open-path', { path: node.dataset.path, preview: true });
+      native.send('open-path', { path: node.dataset.path, preview: true, text: currentText() });
     });
     dom.projectTree.addEventListener('dblclick', (event) => {
       const row = event.target.closest('.project-row');
       const node = row && row.parentElement;
       if (!row || !node || node.dataset.dir === '1') return;
       event.preventDefault();
-      native.send('open-path', { path: node.dataset.path, preview: false });
+      native.send('open-path', { path: node.dataset.path, preview: false, text: currentText() });
     });
   }
   applyProjectSidebar();
+}
+
+/* ------------------------------------------------------------------ *
+ * Project tabs (stable shell)
+ * ------------------------------------------------------------------ */
+function renderProjectTabs() {
+  const host = dom.projectTabs;
+  if (!host) return;
+  const show = !!state.project && state.projectTabs.length > 0;
+  host.hidden = !show;
+  document.body.classList.toggle('project-mode', show);
+  if (!show) {
+    host.textContent = '';
+    return;
+  }
+  host.textContent = '';
+  for (const tab of state.projectTabs) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'project-tab';
+    button.dataset.tab = String(tab.id);
+    button.setAttribute('role', 'tab');
+    button.setAttribute(
+      'aria-selected',
+      String(Number(tab.id) === Number(state.projectActive))
+    );
+    if (Number(tab.id) === Number(state.projectActive)) {
+      button.classList.add('active');
+    }
+    if (tab.preview) button.classList.add('preview');
+    button.title = tab.title || '';
+
+    if (tab.dirty) {
+      const dot = document.createElement('span');
+      dot.className = 'project-tab-dirty';
+      dot.setAttribute('aria-label', 'Unsaved');
+      button.appendChild(dot);
+    }
+
+    const title = document.createElement('span');
+    title.className = 'project-tab-title';
+    title.textContent = tab.title || 'Untitled';
+    button.appendChild(title);
+
+    const close = document.createElement('span');
+    close.className = 'project-tab-close';
+    close.dataset.close = String(tab.id);
+    close.setAttribute('role', 'button');
+    close.setAttribute('aria-label', `Close ${tab.title || 'tab'}`);
+    close.innerHTML =
+      '<svg viewBox="0 0 8 8" aria-hidden="true"><path d="m1.6 1.6 4.8 4.8M6.4 1.6 1.6 6.4"/></svg>';
+    button.appendChild(close);
+    host.appendChild(button);
+  }
+  const active = host.querySelector('.project-tab.active');
+  if (active && active.scrollIntoView) {
+    active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+}
+
+function setupProjectTabs() {
+  if (!dom.projectTabs) return;
+  dom.projectTabs.addEventListener('click', (event) => {
+    const close = event.target.closest('.project-tab-close');
+    const tab = event.target.closest('.project-tab');
+    if (!tab) return;
+    event.preventDefault();
+    if (close) {
+      event.stopPropagation();
+      native.send('close-tab', {
+        tab: Number(close.dataset.close),
+        text: currentText(),
+      });
+      return;
+    }
+    native.send('select-tab', {
+      tab: Number(tab.dataset.tab),
+      text: currentText(),
+    });
+  });
+  dom.projectTabs.addEventListener(
+    'auxclick',
+    (event) => {
+      if (event.button !== 1) return;
+      const tab = event.target.closest('.project-tab');
+      if (!tab) return;
+      event.preventDefault();
+      native.send('close-tab', {
+        tab: Number(tab.dataset.tab),
+        text: currentText(),
+      });
+    },
+    { passive: false }
+  );
+  renderProjectTabs();
 }
 
 /* ------------------------------------------------------------------ *
@@ -7999,7 +8097,7 @@ function openBreadcrumbMenu(folder, anchor) {
         button.title = entry.path || '';
         button.addEventListener('click', () => {
           closeBreadcrumbMenu();
-          native.send('open-path', { path: entry.path, preview: true });
+          native.send('open-path', { path: entry.path, preview: true, text: currentText() });
         });
         dom.breadcrumbMenu.appendChild(button);
       }
@@ -8090,7 +8188,7 @@ function closeNewDocumentPicker() {
 
 function chooseNewDocument(kind) {
   closeNewDocumentPicker();
-  native.send('new-request', { kind });
+  native.send('new-request', { kind, text: currentText() });
 }
 
 window.mdtool = {
@@ -8144,6 +8242,7 @@ window.mdtool = {
     sendZoomState();
     renderChrome();
     renderProjectSidebar();
+    renderProjectTabs();
     if (data.welcome === false) showDocumentLoading();
     if (data.welcome !== false) showWelcomeScreen();
   },
@@ -8165,6 +8264,13 @@ window.mdtool = {
     if (!callback) return;
     state.projectDirRequests.delete(id);
     callback(Array.isArray(data.entries) ? data.entries : []);
+  },
+
+  setProjectTabs(payload) {
+    const data = payload || {};
+    state.projectTabs = Array.isArray(data.tabs) ? data.tabs : [];
+    state.projectActive = Number(data.active) || 0;
+    renderProjectTabs();
   },
 
   loadDocument(doc) {
@@ -8234,9 +8340,10 @@ window.mdtool = {
       editor.setValue(content);
       editor.clearHistory();
     }
-    state.savedText = content;
+    state.savedText =
+      data.savedText == null ? content : String(data.savedText);
     state.pendingSave = null;
-    state.dirty = false;
+    state.dirty = content !== state.savedText;
     state.rev++;
     cancelAutosave();
     updateDirtyUI();
@@ -8274,7 +8381,7 @@ window.mdtool = {
     if (kind !== 'code' && state.mode !== 'edit') scheduleRender(true);
 
     sendUiState();
-    native.send('changed', { dirty: false });
+    native.send('changed', { dirty: state.dirty });
 
     window.requestAnimationFrame(() => {
       if (kind === 'code') {
@@ -8658,7 +8765,7 @@ function setupKeyboard() {
         return;
       }
       if (lower === 'n') { event.preventDefault(); openNewDocumentPicker(); return; }
-      if (lower === 't') { event.preventDefault(); native.send('new-tab-request'); return; }
+      if (lower === 't') { event.preventDefault(); native.send('new-tab-request', { text: currentText() }); return; }
       if (lower === 'r') { event.preventDefault(); native.send('reload-request'); return; }
       if (key === ',') { event.preventDefault(); openSettings(); return; }
       if (lower === 'w' || lower === 'q') {
@@ -8749,6 +8856,7 @@ function cacheDom() {
   dom.projectSidebar = document.getElementById('project-sidebar');
   dom.projectTitle = document.getElementById('project-title');
   dom.projectTree = document.getElementById('project-tree');
+  dom.projectTabs = document.getElementById('project-tabs');
   dom.projectCollapse = document.getElementById('project-collapse');
   dom.projectExpand = document.getElementById('project-expand');
   dom.projectRefresh = document.getElementById('project-refresh');
@@ -8832,6 +8940,7 @@ function boot() {
   setupCsvSettings();
   setupCodeControls();
   setupProjectSidebar();
+  setupProjectTabs();
   setupBreadcrumbs();
   setupCsvChart();
   setupCsvFilters();
