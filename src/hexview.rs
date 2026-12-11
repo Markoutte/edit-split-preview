@@ -1,15 +1,29 @@
 //! Read-only slices of binary files for the hex preview.
 //!
-//! The viewer never loads an unbounded amount of data: each request reads at
-//! most [`MAX_BYTES`] from a caller-selected offset.
+//! The viewer keeps one configurable buffer and reloads it as the user moves
+//! through the file. [`MAX_BYTES`] is only a safety cap for a single request.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Largest number of bytes a single hex-view request may read. The viewer
-/// keeps one buffer of this size and reloads it as the user scrolls.
-pub const MAX_BYTES: u64 = 5 * 1024 * 1024;
+/// Default binary viewer buffer (200 MiB).
+pub const DEFAULT_BUFFER_BYTES: u64 = 200 * 1024 * 1024;
+/// Hard upper bound for a single hex-view read (512 MiB).
+pub const MAX_BYTES: u64 = 512 * 1024 * 1024;
+
+static BUFFER_BYTES: AtomicU64 = AtomicU64::new(DEFAULT_BUFFER_BYTES);
+
+/// Currently configured viewer buffer in bytes.
+pub fn buffer_bytes() -> u64 {
+    BUFFER_BYTES.load(Ordering::Relaxed).clamp(1, MAX_BYTES)
+}
+
+/// Set the viewer buffer, clamped to the safety range.
+pub fn set_buffer_bytes(value: u64) {
+    BUFFER_BYTES.store(value.clamp(1, MAX_BYTES), Ordering::Relaxed);
+}
 
 pub struct Slice {
     /// Clamped file offset where the data starts.
@@ -220,7 +234,19 @@ mod tests {
     }
 
     #[test]
-    fn clamps_offset_length_and_the_five_megabyte_cap() {
+    fn buffer_size_is_clamped() {
+        let original = buffer_bytes();
+        set_buffer_bytes(50 * 1024 * 1024);
+        assert_eq!(buffer_bytes(), 50 * 1024 * 1024);
+        set_buffer_bytes(0);
+        assert_eq!(buffer_bytes(), 1);
+        set_buffer_bytes(MAX_BYTES + 1);
+        assert_eq!(buffer_bytes(), MAX_BYTES);
+        set_buffer_bytes(original);
+    }
+
+    #[test]
+    fn clamps_offset_length_and_the_hard_cap() {
         let path = temp_file(b"abcdef");
         let past_end = read_slice(&path, 100, 8).unwrap();
         assert_eq!(past_end.offset, 6);

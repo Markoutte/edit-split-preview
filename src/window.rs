@@ -767,7 +767,7 @@ impl Window {
                 missing_notified: false,
                 external_seen: None,
                 hex_offset: 0,
-                hex_length: hexview::MAX_BYTES,
+                hex_length: hexview::buffer_bytes(),
             });
         }
         Window::update_tab_label(win, id);
@@ -1733,7 +1733,7 @@ impl Window {
                         "offset": slice.offset,
                         "length": slice.data.len(),
                         "fileSize": slice.file_size,
-                        "maxLength": crate::hexview::MAX_BYTES,
+                        "maxLength": crate::hexview::buffer_bytes(),
                         "clipped": slice.clipped,
                         "hasMore": slice.has_more(),
                         "data": base64::engine::general_purpose::STANDARD.encode(&slice.data),
@@ -1748,7 +1748,7 @@ impl Window {
                     "offset": offset,
                     "length": 0,
                     "fileSize": 0,
-                    "maxLength": crate::hexview::MAX_BYTES,
+                    "maxLength": crate::hexview::buffer_bytes(),
                     "clipped": false,
                     "hasMore": false,
                     "data": "",
@@ -2170,7 +2170,7 @@ impl Window {
                 tab.missing_notified = false;
                 tab.external_seen = files::file_signature(path);
                 tab.hex_offset = 0;
-                tab.hex_length = crate::hexview::MAX_BYTES;
+                tab.hex_length = crate::hexview::buffer_bytes();
             }
             Window::update_tab_label(win, id);
             if Window::active_id(win) == Some(id) {
@@ -2178,7 +2178,7 @@ impl Window {
                 Window::update_chrome_state(win);
             }
             Window::watch_tab(win, id, Some(path));
-            Window::send_binary(win, id, 0, 0, crate::hexview::MAX_BYTES, true);
+            Window::send_binary(win, id, 0, 0, crate::hexview::buffer_bytes(), true);
             Window::add_recent(path);
             return;
         }
@@ -2596,7 +2596,7 @@ impl Window {
             .iter()
             .find(|tab| tab.id == id)
             .map(|tab| (tab.kind, tab.hex_offset, tab.hex_length))
-            .unwrap_or(("markdown", 0, crate::hexview::MAX_BYTES));
+            .unwrap_or(("markdown", 0, crate::hexview::buffer_bytes()));
         if kind == "binary" {
             if let Some(tab) = win.borrow_mut().tabs.iter_mut().find(|tab| tab.id == id) {
                 tab.external_seen = files::file_signature(path);
@@ -3422,6 +3422,11 @@ impl Window {
                     })),
                 );
             }
+            "binary-options" => {
+                if let Some(mb) = payload.get("bufferMB").and_then(Value::as_u64) {
+                    crate::hexview::set_buffer_bytes(mb.saturating_mul(1024 * 1024));
+                }
+            }
             "hex-request" => {
                 let is_binary = win
                     .borrow()
@@ -3436,7 +3441,7 @@ impl Window {
                     let length = payload
                         .get("length")
                         .and_then(Value::as_u64)
-                        .unwrap_or(crate::hexview::MAX_BYTES);
+                        .unwrap_or(crate::hexview::buffer_bytes());
                     Window::send_binary(win, id, request, offset, length, false);
                 }
             }

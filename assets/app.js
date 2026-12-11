@@ -46,6 +46,7 @@ const STORE = {
   editorFontSize: 'mdview.editorFontSize',
   previewFontFamily: 'mdview.previewFontFamily',
   previewFontSize: 'mdview.previewFontSize',
+  binaryBuffer: 'mdview.binaryBuffer',
   jqFilter: 'mdview.jqFilter',
 };
 
@@ -478,6 +479,7 @@ const state = {
   binaryObserver: null,
   binaryDom: null,
   binaryTopOffset: 0,
+  binaryBufferMB: 200,
   binaryLoading: false,
   binaryTimer: null,
   binaryMatch: null,
@@ -5196,8 +5198,19 @@ async function renderDotPreview(source, token) {
  * ------------------------------------------------------------------ */
 const HEX_ROW_BYTES = 16;
 const HEX_ROW_HEIGHT = 22;
-const HEX_BUFFER_BYTES = 5 * 1024 * 1024;
+const HEX_BUFFER_MIN_MB = 1;
+const HEX_BUFFER_MAX_MB = 512;
 const HEX_PRELOAD_BYTES = 512 * 1024;
+
+function clampBinaryBufferMB(value, fallback) {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return fallback || 200;
+  return Math.min(HEX_BUFFER_MAX_MB, Math.max(HEX_BUFFER_MIN_MB, Math.round(parsed)));
+}
+
+function binaryBufferBytes() {
+  return state.binaryBufferMB * 1024 * 1024;
+}
 
 function base64ToBytes(text) {
   if (!text) return new Uint8Array(0);
@@ -5265,7 +5278,6 @@ function binaryFromPayload(data) {
     offset: Number(bin.offset) || 0,
     length: Number(bin.length) || bytes.length,
     fileSize: Number(bin.fileSize) || 0,
-    chunkSize: Number(bin.maxLength) || HEX_BUFFER_BYTES,
     data: bytes,
     error,
   };
@@ -5389,28 +5401,6 @@ function binaryChunkCovers(bin, offset, span) {
   );
 }
 
-function updateBinaryInfo() {
-  const d = state.binaryDom;
-  const bin = state.binary;
-  if (!d || !bin) return;
-  const digits = binaryOffsetDigits(bin);
-  const metrics = binaryMetrics(bin, d.scroll);
-  d.info.textContent =
-    binaryFormatOffset(metrics.topByte, digits) +
-    ' \u2013 ' +
-    binaryFormatOffset(metrics.endByte, digits) +
-    ' \u00b7 ' +
-    formatByteSize(bin.fileSize);
-  d.buffer.textContent =
-    'buffer ' +
-    formatByteSize(bin.chunkSize) +
-    ' \u00b7 ' +
-    (state.binaryLoading
-      ? 'loading\u2026'
-      : '0x' + binaryFormatOffset(bin.offset, digits) + '\u2013' +
-        '0x' + binaryFormatOffset(bin.offset + bin.length, digits));
-}
-
 function renderBinaryRows(d, bin, metrics, offsetDigits) {
   const start = metrics.startRow;
   const end = metrics.endRow;
@@ -5423,25 +5413,26 @@ function renderBinaryRows(d, bin, metrics, offsetDigits) {
   d.renderedEnd = end;
 }
 
-function scheduleBinaryChunk(offset, immediate) {
+function scheduleBinaryChunk(offset, immediate, force) {
   const bin = state.binary;
-  if (!bin || !bin.fileSize || state.binaryLoading) return;
-  const chunk = bin.chunkSize || HEX_BUFFER_BYTES;
+  if (!bin || !bin.fileSize) return;
+  if (state.binaryLoading && !force) return;
+  const chunk = binaryBufferBytes();
   let start = Math.max(0, offset - Math.floor(chunk / 2));
   if (start + chunk > bin.fileSize) start = Math.max(0, bin.fileSize - chunk);
   start -= start % HEX_ROW_BYTES;
   const length = Math.min(chunk, bin.fileSize - start);
   if (length <= 0) return;
-  if (bin.length > 0 && start === bin.offset && length <= bin.length) return;
+  if (!force && bin.length > 0 && start === bin.offset && length <= bin.length) return;
 
   const send = () => {
-    if (state.binaryLoading) return;
+    if (state.binaryLoading && !force) return;
     const current = state.binary;
     if (!current) return;
     state.binaryLoading = true;
     const request = ++state.binaryRequest;
     native.send('hex-request', { request, offset: start, length });
-    updateBinaryInfo();
+    updateStats();
   };
 
   if (state.binaryTimer) {
@@ -5463,7 +5454,7 @@ function updateBinaryView() {
   const metrics = binaryMetrics(bin, d.scroll);
   state.binaryTopOffset = metrics.topByte;
   if (document.activeElement !== d.offsetInput) {
-    d.offsetInput.value = '0x' + binaryFormatOffset(metrics.topByte, binaryOffsetDigits(bin));
+    d.offsetInput.value = String(metrics.topByte);
   }
   const span = Math.max(HEX_ROW_BYTES, metrics.endByte - metrics.topByte);
   const covered = binaryChunkCovers(bin, metrics.topByte, span);
@@ -5471,7 +5462,6 @@ function updateBinaryView() {
   const nearStart = bin.offset > 0 && metrics.topByte < bin.offset + HEX_PRELOAD_BYTES;
   const nearEnd = chunkEnd < bin.fileSize && metrics.endByte > chunkEnd - HEX_PRELOAD_BYTES;
   renderBinaryRows(d, bin, metrics, binaryOffsetDigits(bin));
-  updateBinaryInfo();
   if (!covered || nearStart || nearEnd) {
     scheduleBinaryChunk(metrics.topByte, !covered);
   }
@@ -5574,9 +5564,6 @@ function renderBinaryPreview() {
 
   const toolbar = document.createElement('div');
   toolbar.className = 'binary-toolbar';
-  const info = document.createElement('div');
-  info.className = 'binary-info';
-  toolbar.appendChild(info);
 
   const offsetLabel = document.createElement('label');
   offsetLabel.className = 'binary-field';
@@ -5588,7 +5575,7 @@ function renderBinaryPreview() {
   offsetInput.spellcheck = false;
   offsetInput.autocomplete = 'off';
   offsetInput.inputMode = 'numeric';
-  offsetInput.value = '0x' + binaryFormatOffset(bin.offset, binaryOffsetDigits(bin));
+  offsetInput.value = String(bin.offset);
   offsetInput.title = 'Jump to offset: decimal, 0x hex, or KiB/MiB';
   offsetLabel.append(offsetCaption, offsetInput);
 
@@ -5611,24 +5598,23 @@ function renderBinaryPreview() {
     go();
   });
 
-  const startButton = document.createElement('button');
-  startButton.type = 'button';
-  startButton.className = 'binary-jump';
-  startButton.textContent = 'Start';
-  startButton.addEventListener('click', () => revealBinaryOffset(0, true, 'start'));
+  const previousLine = document.createElement('button');
+  previousLine.type = 'button';
+  previousLine.className = 'binary-jump binary-line';
+  previousLine.textContent = '<<';
+  previousLine.title = 'Previous line (16 bytes)';
+  previousLine.setAttribute('aria-label', 'Previous line');
+  previousLine.addEventListener('click', () => binaryScrollByRows(-1));
 
-  const endButton = document.createElement('button');
-  endButton.type = 'button';
-  endButton.className = 'binary-jump';
-  endButton.textContent = 'End';
-  endButton.addEventListener('click', () =>
-    revealBinaryOffset(Math.max(0, bin.fileSize - 1), true, 'end')
-  );
+  const nextLine = document.createElement('button');
+  nextLine.type = 'button';
+  nextLine.className = 'binary-jump binary-line';
+  nextLine.textContent = '>>';
+  nextLine.title = 'Next line (16 bytes)';
+  nextLine.setAttribute('aria-label', 'Next line');
+  nextLine.addEventListener('click', () => binaryScrollByRows(1));
 
-  const buffer = document.createElement('span');
-  buffer.className = 'binary-buffer';
-
-  toolbar.append(offsetLabel, goButton, startButton, endButton, buffer);
+  toolbar.append(offsetLabel, goButton, previousLine, nextLine);
   view.appendChild(toolbar);
 
   const searchbar = document.createElement('div');
@@ -5721,14 +5707,12 @@ function renderBinaryPreview() {
   dom.preview.replaceChildren(view);
 
   state.binaryDom = {
-    info,
     scroll,
     window: windowElement,
     offsetInput,
     searchInput,
     searchMode,
     searchStatus,
-    buffer,
     renderedStart: -1,
     renderedEnd: -1,
   };
@@ -6228,14 +6212,20 @@ function updateStats() {
   if (!editor) return;
   if (state.kind === 'binary') {
     const bin = state.binary;
-    if (bin) {
+    if (bin && state.binaryDom) {
+      const metrics = binaryMetrics(bin, state.binaryDom.scroll);
+      const digits = binaryOffsetDigits(bin);
       dom.statusStats.textContent =
-        formatByteSize(bin.fileSize) +
+        '0x' +
+        binaryFormatOffset(metrics.topByte, digits) +
+        ' \u2013 0x' +
+        binaryFormatOffset(metrics.endByte, digits) +
         ' \u00b7 ' +
-        formatByteSize(bin.chunkSize) +
-        ' buffer';
-      dom.statusRead.textContent =
-        'Binary \u00b7 0x' + Number(state.binaryTopOffset || 0).toString(16).toUpperCase();
+        formatByteSize(bin.fileSize);
+      dom.statusRead.textContent = 'Binary';
+    } else if (bin) {
+      dom.statusStats.textContent = formatByteSize(bin.fileSize);
+      dom.statusRead.textContent = 'Binary';
     } else {
       dom.statusStats.textContent = '';
       dom.statusRead.textContent = 'Binary';
@@ -8540,6 +8530,7 @@ function openSettings() {
   closeNewDocumentPicker();
   syncAutosaveControl();
   syncFontControls();
+  syncBinaryBufferControl();
   dom.settings.hidden = false;
   if (dom.autosaveToggle) dom.autosaveToggle.focus({ preventScroll: true });
 }
@@ -8627,7 +8618,32 @@ function syncFontControls() {
   if (dom.previewFontSize) dom.previewFontSize.value = String(state.previewFontSize);
 }
 
+function syncBinaryBufferControl() {
+  if (dom.binaryBufferInput) dom.binaryBufferInput.value = String(state.binaryBufferMB);
+}
+
+function setBinaryBufferMB(value) {
+  const next = clampBinaryBufferMB(value, state.binaryBufferMB);
+  if (next === state.binaryBufferMB) {
+    syncBinaryBufferControl();
+    return;
+  }
+  state.binaryBufferMB = next;
+  store(STORE.binaryBuffer, String(next));
+  native.send('binary-options', { bufferMB: next });
+  syncBinaryBufferControl();
+  if (state.kind === 'binary' && state.binary) {
+    state.binaryLoading = false;
+    scheduleBinaryChunk(state.binaryTopOffset, true, true);
+  }
+}
+
 function setupFontSettings() {
+  if (dom.binaryBufferInput) {
+    dom.binaryBufferInput.addEventListener('change', () => {
+      setBinaryBufferMB(dom.binaryBufferInput.value);
+    });
+  }
   if (dom.editorFontFamily) {
     dom.editorFontFamily.addEventListener('input', () => {
       state.editorFontFamily = sanitizeFontFamily(dom.editorFontFamily.value);
@@ -8659,6 +8675,7 @@ function setupFontSettings() {
     });
   }
   syncFontControls();
+  syncBinaryBufferControl();
 }
 
 function closeOverlays() {
@@ -9785,6 +9802,7 @@ window.mdtool = {
       state.binaryRequest = state.binary.request;
       state.binaryTopOffset = 0;
       state.binaryLoading = false;
+      state.binaryDom = null;
       state.binaryMatch = null;
       state.binarySearch = null;
       state.binarySearchStatus = null;
@@ -10419,6 +10437,7 @@ function cacheDom() {
   dom.editorFontSize = document.getElementById('setting-font-size');
   dom.previewFontFamily = document.getElementById('setting-preview-font-family');
   dom.previewFontSize = document.getElementById('setting-preview-font-size');
+  dom.binaryBufferInput = document.getElementById('setting-binary-buffer');
   dom.newDocOverlay = document.getElementById('new-doc-overlay');
   dom.dotLayoutBtn = document.getElementById('dot-layout-btn');
   dom.dotSearchBtn = document.getElementById('dot-search-btn');
@@ -10477,6 +10496,8 @@ function boot() {
   state.editorFontSize = clampFontSize(stored(STORE.editorFontSize, '14'), 14);
   state.previewFontFamily = sanitizeFontFamily(stored(STORE.previewFontFamily, ''));
   state.previewFontSize = clampFontSize(stored(STORE.previewFontSize, '16'), 16);
+  state.binaryBufferMB = clampBinaryBufferMB(stored(STORE.binaryBuffer, '200'), 200);
+  native.send('binary-options', { bufferMB: state.binaryBufferMB });
   state.jqFilter = stored(STORE.jqFilter, '.') || '.';
 
   createEditor();

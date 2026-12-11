@@ -388,7 +388,7 @@ impl App {
             missing_notified: false,
             external_seen: None,
             hex_offset: 0,
-            hex_length: crate::hexview::MAX_BYTES,
+            hex_length: crate::hexview::buffer_bytes(),
         });
         self.update_tab_label(id);
 
@@ -826,7 +826,7 @@ impl App {
                         "offset": slice.offset,
                         "length": slice.data.len(),
                         "fileSize": slice.file_size,
-                        "maxLength": crate::hexview::MAX_BYTES,
+                        "maxLength": crate::hexview::buffer_bytes(),
                         "clipped": slice.clipped,
                         "hasMore": slice.has_more(),
                         "data": base64::engine::general_purpose::STANDARD.encode(&slice.data),
@@ -841,7 +841,7 @@ impl App {
                     "offset": offset,
                     "length": 0,
                     "fileSize": 0,
-                    "maxLength": crate::hexview::MAX_BYTES,
+                    "maxLength": crate::hexview::buffer_bytes(),
                     "clipped": false,
                     "hasMore": false,
                     "data": "",
@@ -1291,14 +1291,14 @@ impl App {
                 tab.missing_notified = false;
                 tab.external_seen = files::file_signature(path);
                 tab.hex_offset = 0;
-                tab.hex_length = crate::hexview::MAX_BYTES;
+                tab.hex_length = crate::hexview::buffer_bytes();
             }
             self.update_tab_label(id);
             if self.active == id {
                 self.update_chrome();
             }
             self.watch_tab(id, Some(path));
-            self.send_binary(id, 0, 0, crate::hexview::MAX_BYTES, true);
+            self.send_binary(id, 0, 0, crate::hexview::buffer_bytes(), true);
             recents::add(path);
             return;
         }
@@ -1735,7 +1735,7 @@ impl App {
         let (kind, offset, length) = self
             .tab(id)
             .map(|tab| (tab.kind, tab.hex_offset, tab.hex_length))
-            .unwrap_or(("markdown", 0, crate::hexview::MAX_BYTES));
+            .unwrap_or(("markdown", 0, crate::hexview::buffer_bytes()));
         if kind == "binary" {
             if let Some(tab) = self.tab_mut(id) {
                 tab.external_seen = files::file_signature(path);
@@ -2491,6 +2491,11 @@ impl App {
                     })),
                 );
             }
+            "binary-options" => {
+                if let Some(mb) = payload.get("bufferMB").and_then(Value::as_u64) {
+                    crate::hexview::set_buffer_bytes(mb.saturating_mul(1024 * 1024));
+                }
+            }
             "hex-request" => {
                 let is_binary = self
                     .tab(logical)
@@ -2502,7 +2507,7 @@ impl App {
                     let length = payload
                         .get("length")
                         .and_then(Value::as_u64)
-                        .unwrap_or(crate::hexview::MAX_BYTES);
+                        .unwrap_or(crate::hexview::buffer_bytes());
                     self.send_binary(logical, request, offset, length, false);
                 }
             }
