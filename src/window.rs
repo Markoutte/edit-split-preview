@@ -1462,7 +1462,7 @@ impl Window {
             }
         }
         if let Some(action) = state.actions.get("export") {
-            action.set_enabled(has_doc && kind != "code" && !read_only_binary);
+            action.set_enabled(has_doc && kind != "code" && kind != "html" && !read_only_binary);
         }
         if let Some(action) = state.actions.get("reload") {
             action.set_enabled(has_doc && has_path);
@@ -1860,7 +1860,8 @@ impl Window {
         let rich = files::is_todoish(&path)
             || files::is_dotish(&path)
             || files::is_csvish(&path)
-            || files::is_markdownish(&path);
+            || files::is_markdownish(&path)
+            || files::is_htmlish(&path);
         let kind = if rich {
             files::OpenKind::Auto
         } else if files::is_probably_text_file(&path) {
@@ -1890,7 +1891,8 @@ impl Window {
         let rich = files::is_todoish(&path)
             || files::is_dotish(&path)
             || files::is_csvish(&path)
-            || files::is_markdown_source(&path);
+            || files::is_markdown_source(&path)
+            || files::is_htmlish(&path);
         let kind = if rich {
             files::OpenKind::Auto
         } else if files::is_probably_text_file(&path) {

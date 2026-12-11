@@ -5994,6 +5994,61 @@ function runBinarySearch(fromNext) {
   }, 0);
 }
 
+function htmlPreviewDocument(source, base) {
+  const text = String(source == null ? '' : source);
+  const hasBase = /<base[\s>]/i.test(text);
+  const baseTag =
+    !hasBase && base
+      ? '<base href="' + escapeHtml(base) + '">'
+      : '';
+  if (/<html[\s>]/i.test(text)) {
+    if (/<head[\s>]/i.test(text)) {
+      return text.replace(/<head([^>]*)>/i, '<head$1>' + baseTag);
+    }
+    return text.replace(/<html([^>]*)>/i, '<html$1><head>' + baseTag + '</head>');
+  }
+  return (
+    '<!doctype html><html><head><meta charset="utf-8">' +
+    baseTag +
+    '</head><body>' +
+    text +
+    '</body></html>'
+  );
+}
+
+function renderHtmlPreview(source) {
+  let frame = dom.preview.querySelector('iframe.html-preview');
+  if (!frame) {
+    dom.preview.replaceChildren();
+    frame = document.createElement('iframe');
+    frame.className = 'html-preview';
+    frame.setAttribute('sandbox', 'allow-same-origin');
+    frame.setAttribute('title', 'HTML preview');
+    dom.preview.appendChild(frame);
+  }
+  const base = state.baseHref || state.cwdHref || document.baseURI;
+  const html = htmlPreviewDocument(source, base);
+  let scrollTop = 0;
+  try {
+    scrollTop = frame.contentWindow ? frame.contentWindow.scrollY : 0;
+  } catch (e) {}
+  try {
+    const doc = frame.contentDocument;
+    if (!doc) throw new Error('No preview document');
+    doc.open();
+    doc.write(html);
+    doc.close();
+    setTimeout(() => {
+      try {
+        frame.contentWindow.scrollTo(0, scrollTop);
+      } catch (e) {}
+    }, 0);
+  } catch (e) {
+    // WebKitGTK can refuse document.write() in some sandbox setups.
+    frame.srcdoc = html;
+  }
+}
+
 async function renderPreview(force, options) {
 
   if (!state.hasDoc) return;
@@ -6005,6 +6060,11 @@ async function renderPreview(force, options) {
 
   if (state.kind === 'binary') {
     renderBinaryPreview();
+    return;
+  }
+
+  if (state.kind === 'html') {
+    renderHtmlPreview(source);
     return;
   }
 
@@ -6476,6 +6536,20 @@ function updateStats() {
       dom.statusStats.textContent = '';
       dom.statusRead.textContent = 'Binary';
     }
+    return;
+  }
+  if (state.kind === 'html') {
+    const text = currentText();
+    const trimmed = text.trim();
+    const words = trimmed ? trimmed.split(/\s+/).length : 0;
+    const lines = codeLineCount(text);
+    dom.statusStats.textContent =
+      formatCount(words) +
+      (words === 1 ? ' word' : ' words') +
+      ' \u00b7 ' +
+      formatCount(lines) +
+      (lines === 1 ? ' line' : ' lines');
+    dom.statusRead.textContent = 'HTML';
     return;
   }
   if (state.kind === 'code') {
@@ -7041,13 +7115,16 @@ function setDocumentKind(kind) {
             ? 'code'
             : kind === 'binary'
               ? 'binary'
-              : 'markdown';
+              : kind === 'html'
+                ? 'html'
+                : 'markdown';
   state.kind = next;
   const isCsv = next === 'csv';
   const isTodo = next === 'todo';
   const isDot = next === 'dot';
   const isCode = next === 'code';
   const isBinary = next === 'binary';
+  const isHtml = next === 'html';
   if (next !== 'markdown' && state.previewSearch && state.previewSearch.open) {
     closePreviewSearch();
   }
@@ -7076,6 +7153,7 @@ function setDocumentKind(kind) {
   document.body.classList.toggle('document-dot', isDot);
   document.body.classList.toggle('document-code', isCode);
   document.body.classList.toggle('document-binary', isBinary);
+  document.body.classList.toggle('document-html', isHtml);
   if (dom.binaryControls) dom.binaryControls.hidden = !isBinary;
   if (isBinary && dom.binaryOffsetInput) {
     dom.binaryOffsetInput.value = String(state.binary ? state.binary.offset : 0);
@@ -7083,7 +7161,10 @@ function setDocumentKind(kind) {
 
   if (editor) {
     if (!isCode) {
-      editor.setOption('mode', next === 'markdown' ? MARKDOWN_MODE : null);
+      editor.setOption(
+        'mode',
+        next === 'markdown' ? MARKDOWN_MODE : next === 'html' ? HTML_MODE : null
+      );
       editor.setOption('lineWrapping', !isCsv);
       editor.setOption(
         'extraKeys',
@@ -7093,7 +7174,9 @@ function setDocumentKind(kind) {
             ? TODO_EXTRA_KEYS
             : isDot
               ? DOT_EXTRA_KEYS
-              : MARKDOWN_EXTRA_KEYS
+              : isHtml
+                ? HTML_EXTRA_KEYS
+                : MARKDOWN_EXTRA_KEYS
       );
     }
     editor.refresh();
@@ -7256,6 +7339,7 @@ function handleEnter(cm) {
 }
 
 const MARKDOWN_MODE = { name: 'markdown', highlightFormatting: true };
+const HTML_MODE = { name: 'xml', htmlMode: true };
 
 const MARKDOWN_EXTRA_KEYS = {
   Enter: handleEnter,
@@ -7280,6 +7364,11 @@ const TODO_EXTRA_KEYS = {
 };
 
 const DOT_EXTRA_KEYS = {
+  Tab: (cm) => cm.execCommand('indentMore'),
+  'Shift-Tab': (cm) => cm.execCommand('indentLess'),
+};
+
+const HTML_EXTRA_KEYS = {
   Tab: (cm) => cm.execCommand('indentMore'),
   'Shift-Tab': (cm) => cm.execCommand('indentLess'),
 };
@@ -10131,7 +10220,9 @@ window.mdtool = {
               ? 'code'
               : data.kind === 'binary'
                 ? 'binary'
-                : 'markdown';
+                : data.kind === 'html'
+                  ? 'html'
+                  : 'markdown';
     state.codeLanguage = data.language || 'text';
     state.codeEncoding = data.encoding || 'utf-8';
     if (kind === 'binary') {
@@ -10281,7 +10372,9 @@ window.mdtool = {
             ? 'dot'
             : data.kind === 'code'
               ? 'code'
-              : (data.kind === 'markdown' ? 'markdown' : state.kind);
+              : data.kind === 'html'
+                ? 'html'
+                : (data.kind === 'markdown' ? 'markdown' : state.kind);
     const kindChanged = nextKind !== state.kind;
     if (data.encoding) {
       state.codeEncoding = data.encoding;
@@ -10459,6 +10552,10 @@ window.mdtool = {
     }
     if (state.kind === 'binary') {
       showToast('Binary files cannot be exported as HTML', 'error');
+      return;
+    }
+    if (state.kind === 'html') {
+      showToast('HTML pages cannot be exported as HTML', 'error');
       return;
     }
     if (state.kind === 'dot') {

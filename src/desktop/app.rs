@@ -966,7 +966,8 @@ impl App {
         let rich = files::is_todoish(&path)
             || files::is_dotish(&path)
             || files::is_csvish(&path)
-            || files::is_markdownish(&path);
+            || files::is_markdownish(&path)
+            || files::is_htmlish(&path);
         let kind = if rich {
             files::OpenKind::Auto
         } else if files::is_probably_text_file(&path) {
@@ -1019,7 +1020,8 @@ impl App {
         let rich = files::is_todoish(&path)
             || files::is_dotish(&path)
             || files::is_csvish(&path)
-            || files::is_markdown_source(&path);
+            || files::is_markdown_source(&path)
+            || files::is_htmlish(&path);
         let kind = if rich {
             files::OpenKind::Auto
         } else if files::is_probably_text_file(&path) {

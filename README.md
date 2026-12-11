@@ -1,6 +1,6 @@
 # ESP
 
-A small, fast, **native** Markdown, CSV, **todo.txt** and **Graphviz DOT**
+A small, fast, **native** Markdown, CSV, **todo.txt**, **HTML** and **Graphviz DOT**
 reader and editor for **Linux, macOS and Windows**, written in **Rust**. The
 window is GTK 3 + WebKit2GTK on Linux, AppKit + WKWebView on macOS, and
 Win32 + WebView2 on Windows. Rendering is powered by bundled Mermaid,
@@ -78,7 +78,7 @@ network access required.
 - A **New tab** button and **File → New Tab** (<kbd>Ctrl</kbd> <kbd>T</kbd>)
   open the welcome screen with its file chooser and recent-file list.
 - **New Document** (<kbd>Ctrl</kbd> <kbd>N</kbd>) asks whether to create a
-  Markdown, CSV, todo.txt or Graphviz DOT document.
+  Markdown, CSV, todo.txt, HTML or Graphviz DOT document.
 - The last open file tabs and the active tab are remembered and reopened on
   the next launch. Missing files are skipped and a launch with an explicit
   file argument opens that file instead of the saved session.
@@ -95,11 +95,12 @@ network access required.
 - Automatic reload when a file changes on disk while clean; a banner offers a
   reload when local edits would be lost.
 - Recent files, drag and drop, single-instance handling and opening files from
-  the file manager. Markdown, CSV, TSV, todo.txt and Graphviz DOT files are
-  supported.
+  the file manager. Markdown, CSV, TSV, todo.txt, HTML and Graphviz DOT
+  files are supported.
   A file named `todo.txt`, `done.txt`, `*.todo.txt`, `*.todotxt` or `*.todo`
   opens in the todo view; every other `.txt` file stays a Markdown document.
-  `.dot` and `.gv` files open in the Graphviz view.
+  `.dot` and `.gv` files open in the Graphviz view; `.html`, `.htm` and
+  `.xhtml` files open as editable HTML pages.
 - Export the rendered document as one portable HTML file. Local images and
   KaTeX fonts are embedded; remote images stay remote. CSV tables export as
   static HTML tables.
@@ -118,9 +119,9 @@ network access required.
   and the folder name/refresh actions live at the top of the tree. A single
   click opens a file in a reusable preview tab; double-clicking opens a
   persistent tab.
-- Markdown, CSV, todo.txt and Graphviz DOT files keep their rich views. Every
-  other readable text or source file opens in a plain code view with local
-  syntax highlighting, line numbers and no split preview. Choose the encoding,
+- Markdown, CSV, todo.txt, HTML and Graphviz DOT files keep their rich views.
+  Every other readable text or source file opens in a plain code view with
+  local syntax highlighting, line numbers and no split preview. Choose the encoding,
   syntax type, toggle visible whitespace and wrap long lines from the status
   bar. Picking the type by hand is useful for extension-less files. Common
   languages (JavaScript/TypeScript/JSX, HTML, CSS, JSON, XML, Python, Rust,
@@ -130,6 +131,10 @@ network access required.
   JSON, the **jq** button runs a filter locally through the `jq` executable
   without modifying the document; if `jq` is missing, the panel shows the
   install command for the current platform.
+- HTML pages open in the normal editor with a live visual preview in split or
+  preview mode. The preview is sandboxed and does not execute scripts; a
+  `<base>` for the page directory is added so relative images and stylesheets
+  load. HTML pages are editable and save like Markdown documents.
 - Binary and other unsupported files open in a read-only hex preview instead of
   being rejected. It follows the layout of `hexyl` with an offset column, two
   groups of eight hex bytes, an ASCII panel and distinct colours for printable
@@ -432,7 +437,7 @@ close it.
 | Open | <kbd>Ctrl</kbd> <kbd>O</kbd> |
 | Save | <kbd>Ctrl</kbd> <kbd>S</kbd> |
 | Save as | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>S</kbd> |
-| New document… (choose Markdown, CSV, Todo.txt or DOT) | <kbd>Ctrl</kbd> <kbd>N</kbd> |
+| New document… (choose Markdown, HTML, CSV, Todo.txt or DOT) | <kbd>Ctrl</kbd> <kbd>N</kbd> |
 | New tab (welcome screen) | <kbd>Ctrl</kbd> <kbd>T</kbd> |
 | Reload from disk | <kbd>Ctrl</kbd> <kbd>R</kbd> |
 | Close tab / close window | <kbd>Ctrl</kbd> <kbd>W</kbd> (closes the window when one tab remains) |

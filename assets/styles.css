@@ -3019,6 +3019,25 @@ body.document-binary.mode-preview #preview {
 .hex-byte.is-nonascii,
 .hex-char.is-nonascii { color: var(--hex-nonascii); }
 
+/* ---------- HTML page preview ---------- */
+body.document-html #preview-pane { overflow: hidden; }
+body.document-html #preview,
+body.document-html.mode-preview #preview {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+.html-preview {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+}
+
 /* ---------- Graphviz DOT preview ---------- */
 body.document-dot #preview-pane {
   display: flex;

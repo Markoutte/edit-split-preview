@@ -14,6 +14,8 @@ pub const CSV_EXTENSIONS: &[&str] = &[".csv", ".tsv", ".tab"];
 /// Graphviz source files. `.dot` is the canonical extension; `.gv` is the other
 /// common one.
 pub const DOT_EXTENSIONS: &[&str] = &[".dot", ".gv"];
+/// HTML pages, previewed live in the split view.
+pub const HTML_EXTENSIONS: &[&str] = &[".html", ".htm", ".xhtml"];
 /// Todo.txt has no registered extension. The conventional names are `todo.txt`
 /// (and its completed archive `done.txt`), plus the explicit `.todo.txt`,
 /// `.todotxt` and `.todo` spellings used by other clients.
@@ -45,8 +47,17 @@ pub fn is_todoish(path: &Path) -> bool {
     TODO_EXTENSIONS.iter().any(|ext| name.ends_with(ext))
 }
 
+pub fn is_htmlish(path: &Path) -> bool {
+    let name = path.to_string_lossy().to_lowercase();
+    HTML_EXTENSIONS.iter().any(|ext| name.ends_with(ext))
+}
+
 pub fn is_supported(path: &Path) -> bool {
-    is_markdownish(path) || is_csvish(path) || is_todoish(path) || is_dotish(path)
+    is_markdownish(path)
+        || is_csvish(path)
+        || is_todoish(path)
+        || is_dotish(path)
+        || is_htmlish(path)
 }
 
 /// Markdown source files proper. `.txt` is deliberately excluded: outside a
@@ -404,6 +415,7 @@ pub fn document_kind(path: Option<&Path>) -> &'static str {
         Some(path) if is_todoish(path) => "todo",
         Some(path) if is_dotish(path) => "dot",
         Some(path) if is_csvish(path) => "csv",
+        Some(path) if is_htmlish(path) => "html",
         _ => "markdown",
     }
 }
@@ -414,6 +426,7 @@ pub fn document_kind_from_wire(kind: Option<&str>) -> &'static str {
         Some("csv") => "csv",
         Some("todo") => "todo",
         Some("dot") => "dot",
+        Some("html") => "html",
         _ => "markdown",
     }
 }
@@ -424,6 +437,7 @@ pub fn default_untitled_name(kind: &str) -> &'static str {
         "csv" => "Untitled.csv",
         "todo" => "Untitled.todo.txt",
         "dot" => "Untitled.dot",
+        "html" => "Untitled.html",
         _ => "Untitled.md",
     }
 }
@@ -434,6 +448,7 @@ pub fn default_extension(kind: &str) -> &'static str {
         "csv" => "csv",
         "todo" => "todo.txt",
         "dot" => "dot",
+        "html" => "html",
         _ => "md",
     }
 }
@@ -966,6 +981,7 @@ mod tests {
         assert_eq!(document_kind_from_wire(Some("csv")), "csv");
         assert_eq!(document_kind_from_wire(Some("todo")), "todo");
         assert_eq!(document_kind_from_wire(Some("markdown")), "markdown");
+        assert_eq!(document_kind_from_wire(Some("html")), "html");
         assert_eq!(document_kind_from_wire(None), "markdown");
         assert_eq!(default_untitled_name("markdown"), "Untitled.md");
         assert_eq!(default_untitled_name("csv"), "Untitled.csv");
@@ -973,6 +989,21 @@ mod tests {
         assert_eq!(default_extension("markdown"), "md");
         assert_eq!(default_extension("csv"), "csv");
         assert_eq!(default_extension("todo"), "todo.txt");
+        assert_eq!(default_untitled_name("html"), "Untitled.html");
+        assert_eq!(default_extension("html"), "html");
+    }
+
+    #[test]
+    fn html_files_are_recognized() {
+        for path in ["/tmp/page.html", "/tmp/PAGE.HTM", "/tmp/page.xhtml"] {
+            assert!(is_htmlish(Path::new(path)), "not HTML: {path}");
+            assert_eq!(
+                document_kind(Some(Path::new(path))),
+                "html",
+                "wrong kind: {path}"
+            );
+        }
+        assert!(!is_htmlish(Path::new("/tmp/page.txt")));
     }
 
     #[test]
