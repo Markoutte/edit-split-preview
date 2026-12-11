@@ -291,6 +291,7 @@ launcher works on Linux and macOS:
 ./mdview examples/sales.csv   # multi-column chart demo
 ./mdview examples/todo.txt    # todo.txt task view
 ./mdview examples/graph.dot   # Graphviz graph
+./mdview examples/landing.html # HTML page with live preview
 ./mdview --version
 ```
 
@@ -328,6 +329,9 @@ cargo run -- examples\demo.md
 then press **Chart** for a combined multi-series chart. `examples/todo.txt`
 shows priorities, projects, contexts, due dates and completed tasks.
 `examples/graph.dot` shows the Graphviz view and can be edited live.
+`examples/landing.html` is a small HTML/CSS/JS landing page for the app itself:
+open it in split view to check relative stylesheets, images and the sandboxed
+preview.
 
 <details>
 <summary>First launch / welcome screen</summary>
@@ -569,6 +573,9 @@ examples/
   graph.dot        Graphviz graph with a light embedded palette
   graph-dark.dot   Graphviz graph with a dark embedded palette
   graph-plain.dot  Graphviz graph that follows the app theme
+  landing.html     HTML/CSS/JS landing page sample for the live preview
+  landing.css      styles used by landing.html
+  landing.js       small progressive-enhancement script
 tools/
   make-macos-icon.py  regenerates the macOS Dock icon (Pillow)
   make-windows-icon.py regenerates the Windows 11 icon and assets/icon.ico (Pillow)

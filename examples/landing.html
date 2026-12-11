@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ESP — a small, fast, native reader and editor</title>
+  <meta name="description" content="ESP is a native Markdown, CSV, todo.txt, HTML and Graphviz DOT reader for Linux, macOS and Windows.">
+  <link rel="stylesheet" href="landing.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <a class="brand" href="#top" aria-label="ESP home">
+      <span class="brand-mark" aria-hidden="true">M↓</span>
+      <span class="brand-name">ESP</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <a href="#features">Features</a>
+      <a href="#modes">Preview modes</a>
+      <a href="#platforms">Platforms</a>
+    </nav>
+    <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch to dark theme">
+      <span class="theme-icon" aria-hidden="true">◐</span>
+      <span class="theme-label">Dark</span>
+    </button>
+  </header>
+
+  <main id="main">
+    <section class="hero" id="top">
+      <div class="hero-copy">
+        <p class="eyebrow">Native · offline · no Electron</p>
+        <h1>Everything you write,<br><span class="accent">readable at a glance.</span></h1>
+        <p class="lede">
+          ESP is a small, fast reader and editor for Markdown, CSV, todo.txt,
+          HTML and Graphviz DOT — with live split previews on Linux, macOS and
+          Windows.
+        </p>
+        <div class="hero-actions">
+          <a class="button primary" href="#features">Explore features</a>
+          <a class="button ghost" href="#modes">See the split view</a>
+        </div>
+        <dl class="hero-stats">
+          <div><dt>25+</dt><dd>unit tests</dd></div>
+          <div><dt>0</dt><dd>network calls</dd></div>
+          <div><dt>3</dt><dd>platforms</dd></div>
+        </dl>
+      </div>
+
+      <figure class="hero-art" aria-label="Preview of the ESP split view">
+        <div class="mock" id="mock">
+          <div class="mock-titlebar">
+            <span class="dot red"></span><span class="dot amber"></span><span class="dot green"></span>
+            <span class="mock-title">demo.md — ESP</span>
+            <span class="mock-modes" aria-hidden="true">Edit · Split · Preview</span>
+          </div>
+          <div class="mock-body">
+            <div class="mock-editor" aria-hidden="true">
+              <div class="mock-tab">demo.md</div>
+              <pre><code><span class="tok-h"># ESP</span>
+<span class="tok-p">A fast native reader.</span>
+
+<span class="tok-k">- [x]</span> Split preview
+<span class="tok-k">- [x]</span> <span class="tok-i">*Mermaid*</span> diagrams
+<span class="tok-k">- [ ]</span> Write more docs
+
+<span class="tok-b">```mermaid</span>
+<span class="tok-p">graph LR; A--&gt;B</span>
+<span class="tok-b">```</span></code></pre>
+            </div>
+            <div class="mock-preview">
+              <div class="mock-rendered">
+                <h2>ESP</h2>
+                <p>A fast native reader.</p>
+                <ul class="checklist">
+                  <li class="done">Split preview</li>
+                  <li class="done"><em>Mermaid</em> diagrams</li>
+                  <li>Write more docs</li>
+                </ul>
+                <div class="mock-diagram">
+                  <span>Markdown</span><span class="arrow">→</span><span>Preview</span>
+                </div>
+                <img src="sample-image.svg" alt="ESP banner" width="720" height="240">
+              </div>
+            </div>
+          </div>
+        </div>
+        <figcaption>Relative images, styles and fonts all load from the page folder.</figcaption>
+      </figure>
+    </section>
+
+    <section class="section" id="features">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">What it does</p>
+          <h2>One window for the files you actually open</h2>
+        </div>
+        <label class="filter">
+          <span class="sr-only">Filter features</span>
+          <input id="feature-filter" type="search" placeholder="Filter features…" autocomplete="off">
+        </label>
+      </div>
+
+      <div class="feature-grid" id="feature-grid">
+        <article class="feature" data-keywords="markdown split live scroll preview editing">
+          <span class="feature-mark" aria-hidden="true">¶</span>
+          <h3>Live split preview</h3>
+          <p>Type on the left, read on the right. Drag the divider, follow synchronised scrolling and switch to full preview with one click.</p>
+        </article>
+        <article class="feature" data-keywords="mermaid diagram graph flowchart theme lazy">
+          <span class="feature-mark" aria-hidden="true">◇</span>
+          <h3>Mermaid diagrams</h3>
+          <p>Flowcharts, sequence diagrams and more render lazily, cached and theme-aware — with clear errors when a diagram is invalid.</p>
+        </article>
+        <article class="feature" data-keywords="katex math latex formula inline display">
+          <span class="feature-mark" aria-hidden="true">∑</span>
+          <h3>KaTeX math</h3>
+          <p>Inline and display math with <code>$…$</code>, <code>$$…$$</code>, <code>\(…\)</code> and <code>\[…\]</code>. Code is never mistaken for math.</p>
+        </article>
+        <article class="feature" data-keywords="csv tsv table filter sort chart column numeric">
+          <span class="feature-mark" aria-hidden="true">▦</span>
+          <h3>CSV tables and charts</h3>
+          <p>Sort columns, filter rows with numeric or regex rules, then chart one column or compare several numeric series on a shared scale.</p>
+        </article>
+        <article class="feature" data-keywords="todo tasks priority project context autosave">
+          <span class="feature-mark" aria-hidden="true">✓</span>
+          <h3>todo.txt</h3>
+          <p>Priorities, projects, contexts and due dates stay readable. Task checkboxes in the Markdown preview write straight back to the source.</p>
+        </article>
+        <article class="feature" data-keywords="html page web live preview css relative sandbox">
+          <span class="feature-mark" aria-hidden="true">H</span>
+          <h3>HTML pages</h3>
+          <p>Edit the markup with syntax highlighting and see the rendered page beside it. Relative CSS and images resolve from the file folder.</p>
+        </article>
+        <article class="feature" data-keywords="dot graphviz graph nodes edges export svg">
+          <span class="feature-mark" aria-hidden="true">⬡</span>
+          <h3>Graphviz DOT</h3>
+          <p>Open <code>.dot</code> and <code>.gv</code> files as live graphs, then export a static SVG from the same view.</p>
+        </article>
+        <article class="feature" data-keywords="binary hex ascii edit bytes viewer large file">
+          <span class="feature-mark" aria-hidden="true">01</span>
+          <h3>Binary viewer</h3>
+          <p>Inspect large files with a cached hex and ASCII view. Click or drag bytes to edit them in place, without loading the whole file.</p>
+        </article>
+      </div>
+      <p class="filter-empty" id="filter-empty" hidden>No features match that filter.</p>
+    </section>
+
+    <section class="section modes" id="modes">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">Preview modes</p>
+          <h2>Your layout, remembered per tab</h2>
+        </div>
+        <div class="segmented" role="group" aria-label="Preview mode">
+          <button type="button" data-mode="edit" aria-pressed="false">Edit</button>
+          <button type="button" data-mode="split" aria-pressed="true">Split</button>
+          <button type="button" data-mode="preview" aria-pressed="false">Preview</button>
+        </div>
+      </div>
+
+      <div class="mode-demo" id="mode-demo" data-mode="split">
+        <div class="mode-pane mode-editor">
+          <div class="pane-label">Editor</div>
+          <pre><code><span class="tok-h">## Release notes</span>
+<span class="tok-p">- Faster startup</span>
+<span class="tok-p">- Native dialogs</span>
+<span class="tok-p">- Tabs per document</span></code></pre>
+        </div>
+        <div class="mode-pane mode-preview">
+          <div class="pane-label">Preview</div>
+          <h3>Release notes</h3>
+          <ul>
+            <li>Faster startup</li>
+            <li>Native dialogs</li>
+            <li>Tabs per document</li>
+          </ul>
+          <p class="mode-note">Edits appear here as you type.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section platforms" id="platforms">
+      <div>
+        <p class="eyebrow">Everywhere you work</p>
+        <h2>Small binary, native shell</h2>
+        <p class="lede">
+          GTK 3 + WebKit2GTK on Linux, AppKit + WKWebView on macOS, and Win32 +
+          WebView2 on Windows. Rendering is bundled, so the app works with no
+          Node runtime and no network.
+        </p>
+      </div>
+      <ul class="platform-list">
+        <li><span aria-hidden="true">🐧</span> Linux</li>
+        <li><span aria-hidden="true">⌘</span> macOS</li>
+        <li><span aria-hidden="true">⊞</span> Windows</li>
+      </ul>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <p><strong>ESP</strong> — Markdown, CSV, todo.txt, HTML and DOT. Built in Rust.</p>
+    <p class="muted">Sample page for the HTML preview: <code>examples/landing.html</code>.</p>
+    <p class="muted">© <span id="year">2026</span> ESP</p>
+  </footer>
+
+  <script src="landing.js"></script>
+</body>
+</html>
