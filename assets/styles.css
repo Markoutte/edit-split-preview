@@ -2060,7 +2060,7 @@ body.mode-preview.document-todo #preview {
   background: transparent;
   color: var(--text-faint);
   cursor: grab;
-  opacity: 0;
+  opacity: 0.4;
   transition: opacity 100ms linear, color 100ms linear;
   -webkit-user-drag: element;
   user-select: none;
@@ -2072,7 +2072,11 @@ body.mode-preview.document-todo #preview {
 .todo-drag:active { cursor: grabbing; }
 .todo-drag:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .todo-drag svg { width: 14px; height: 16px; }
-.todo-drag.is-disabled { cursor: default; opacity: 0 !important; pointer-events: none; }
+.todo-drag.is-disabled {
+  cursor: pointer;
+  opacity: 0.3 !important;
+  pointer-events: auto;
+}
 .todo-item.is-dragging { opacity: 0.45; }
 .todo-item.drop-before { border-color: var(--accent); box-shadow: 0 -2px 0 0 var(--accent); }
 .todo-item.drop-after { border-color: var(--accent); box-shadow: 0 2px 0 0 var(--accent); }

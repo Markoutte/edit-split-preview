@@ -2658,6 +2658,7 @@ function renderTodoList() {
   const stats = todoSummary(entries);
 
   const settings = todoSettings();
+  if (state.todoDom.sort) state.todoDom.sort.value = settings.sort;
   Object.entries(state.todoDom.tabs).forEach(([key, button]) => {
     button.classList.toggle('is-active', settings.filter === key);
     button.setAttribute('aria-selected', String(settings.filter === key));
@@ -2730,6 +2731,16 @@ function makeTodoRow(entry) {
     event.preventDefault();
     reorderTodoAdjacent(entry.line, event.key === 'ArrowUp' ? -1 : 1);
   });
+  if (!reorderable) {
+    drag.addEventListener('click', () => {
+      const settings = todoSettings();
+      if (settings.sort === 'file') return;
+      settings.sort = 'file';
+      saveTodoSettings();
+      renderTodoList();
+      showToast('Switched to File order — drag tasks to reorder', '', 1600);
+    });
+  }
 
   const check = document.createElement('button');
   check.type = 'button';
@@ -2909,8 +2920,17 @@ function moveTodoTask(fromLine, targetLine, after) {
   return true;
 }
 
+function visibleTodoEntries() {
+  const settings = todoSettings();
+  const query = state.todoQuery.trim().toLowerCase();
+  const filtered = state.todoEntries.filter((entry) =>
+    todoEntryMatches(entry, settings.filter, query)
+  );
+  return sortTodoEntries(filtered, settings.sort);
+}
+
 function reorderTodoAdjacent(line, delta) {
-  const tasks = state.todoEntries;
+  const tasks = visibleTodoEntries();
   const index = tasks.findIndex((entry) => entry.line === line);
   const target = index === -1 ? null : tasks[index + delta];
   if (!target) return;
