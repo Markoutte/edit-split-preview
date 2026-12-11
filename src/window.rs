@@ -654,6 +654,16 @@ impl Window {
             settings.set_enable_developer_extras(debug);
             settings.set_enable_write_console_messages_to_stdout(debug);
             settings.set_javascript_can_access_clipboard(true);
+            // Under XWayland, WebKit's accelerated compositing path is several
+            // milliseconds slower per scroll frame than software rendering on
+            // Ubuntu (measured with the Markdown preview). Keep the X11 backend
+            // for window placement, but fall back to software rendering there.
+            let forced_x11 = std::env::var("GDK_BACKEND")
+                .map(|value| value == "x11")
+                .unwrap_or(false);
+            if forced_x11 && std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
+            }
         }
         if let Ok(rgba) = gdk::RGBA::parse(background_color(&theme)) {
             webview.set_background_color(&rgba);
