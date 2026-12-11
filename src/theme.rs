@@ -133,6 +133,48 @@ notebook.doc-tabs button.tab-close:hover {
 notebook.doc-tabs button.tab-close:active {
     background-color: @ACTIVE@;
 }
+paned.project-paned > separator {
+    background-color: @GROUP_BG@;
+    min-width: 1px;
+}
+box.project-sidebar {
+    background-color: @BG@;
+    border-right: 1px solid @GROUP_BG@;
+}
+box.project-sidebar-header {
+    background-color: transparent;
+    border-bottom: 1px solid @GROUP_BG@;
+}
+label.project-sidebar-title {
+    color: @FG@;
+    font-weight: 600;
+}
+button.project-refresh {
+    background-color: transparent;
+    background-image: none;
+    border-width: 0;
+    box-shadow: none;
+    color: @MUTED@;
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0;
+    border-radius: 4px;
+}
+button.project-refresh:hover {
+    background-color: @HOVER@;
+    color: @FG@;
+}
+treeview.project-tree {
+    background-color: transparent;
+    color: @FG@;
+}
+treeview.project-tree:hover {
+    background-color: @HOVER@;
+}
+treeview.project-tree:selected {
+    background-color: @CHECKED@;
+    color: @FG@;
+}
 "#;
 
 pub fn chrome_css(theme: &str) -> String {

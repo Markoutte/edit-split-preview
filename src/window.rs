@@ -24,6 +24,7 @@ use crate::theme;
 use crate::{APP_NAME, VERSION};
 
 pub type SharedWindow = Rc<RefCell<Window>>;
+pub type WindowRegistry = Rc<RefCell<Vec<SharedWindow>>>;
 type SaveThen = Option<Box<dyn FnOnce(bool)>>;
 type ActionCallback = fn(&SharedWindow);
 
@@ -37,6 +38,9 @@ struct WindowGeometry {
 #[derive(Clone)]
 enum PendingDoc {
     Path(PathBuf),
+    /// A text or source file opened from a project folder. These always use the
+    /// plain code view, even when the extension would otherwise be Markdown.
+    CodePath(PathBuf),
     Empty(&'static str),
 }
 
@@ -50,6 +54,9 @@ struct Tab {
     pending: Option<PendingDoc>,
     path: Option<PathBuf>,
     untitled_kind: &'static str,
+    kind: &'static str,
+    language: &'static str,
+    encoding: String,
     saved_text: String,
     eol: String,
     dirty: bool,
@@ -67,6 +74,7 @@ pub struct Window {
     theme_button: gtk::Button,
     max_button: gtk::Button,
     menu_button: gtk::MenuButton,
+    mode_box: gtk::Box,
     mode_buttons: HashMap<&'static str, gtk::ToggleButton>,
     actions: HashMap<&'static str, gio::SimpleAction>,
     css_provider: gtk::CssProvider,
@@ -90,6 +98,18 @@ pub struct Window {
     force_close: bool,
     syncing_modes: bool,
     geometry: WindowGeometry,
+
+    /// `Some` for a folder-based project window.
+    pub project: Option<PathBuf>,
+    sidebar: Option<gtk::Box>,
+    paned: Option<gtk::Paned>,
+    tree: Option<gtk::TreeView>,
+    sidebar_button: Option<gtk::Button>,
+    sidebar_anim: Option<glib::SourceId>,
+    sidebar_width: i32,
+    sidebar_animating: bool,
+    sidebar_open: bool,
+    windows: std::rc::Weak<RefCell<Vec<SharedWindow>>>,
 }
 
 impl Window {
@@ -98,7 +118,33 @@ impl Window {
         assets: &Path,
         debug: bool,
         restore_session: bool,
+        windows: std::rc::Weak<RefCell<Vec<SharedWindow>>>,
     ) -> SharedWindow {
+        Window::build(app, assets, debug, restore_session, None, windows)
+    }
+
+    pub fn new_project(
+        app: &gtk::Application,
+        assets: &Path,
+        debug: bool,
+        root: PathBuf,
+        windows: std::rc::Weak<RefCell<Vec<SharedWindow>>>,
+    ) -> SharedWindow {
+        Window::build(app, assets, debug, false, Some(root), windows)
+    }
+
+    fn build(
+        app: &gtk::Application,
+        assets: &Path,
+        debug: bool,
+        restore_session: bool,
+        project: Option<PathBuf>,
+        windows: std::rc::Weak<RefCell<Vec<SharedWindow>>>,
+    ) -> SharedWindow {
+        let project = project.map(|root| {
+            let text = root.to_string_lossy();
+            crate::files::normalize_path(&text)
+        });
         let system_theme = detect_system_theme();
         let saved_geometry = load_saved_window_geometry().unwrap_or(WindowGeometry {
             width: 1180,
@@ -112,6 +158,13 @@ impl Window {
         }
         window.set_size_request(620, 460);
         window.set_title(APP_NAME);
+        if let Some(root) = &project {
+            let name = root
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| root.to_string_lossy().into_owned());
+            window.set_title(&format!("{name} — {APP_NAME}"));
+        }
         window.style_context().add_class("flat-window");
 
         let notebook = gtk::Notebook::new();
@@ -125,6 +178,13 @@ impl Window {
         let header = gtk::HeaderBar::new();
         header.set_show_close_button(false);
         header.style_context().add_class("flat-header");
+
+        let mut sidebar_button = None;
+        if project.is_some() {
+            let button = header_button("view-list-symbolic", "Toggle file browser");
+            header.pack_start(&button);
+            sidebar_button = Some(button);
+        }
 
         let new_tab_button = header_button("tab-new-symbolic", "New tab (Ctrl+T)");
         header.pack_start(&new_tab_button);
@@ -206,6 +266,14 @@ impl Window {
 
         let index_uri = files::file_uri(&assets.join("index.html"));
 
+        let paned = project.as_ref().map(|_| {
+            let paned = gtk::Paned::new(gtk::Orientation::Horizontal);
+            paned.style_context().add_class("project-paned");
+            paned.set_position(260);
+            paned.pack2(&notebook, true, false);
+            paned
+        });
+
         let shared = Rc::new(RefCell::new(Window {
             window: window.clone(),
             notebook: notebook.clone(),
@@ -213,6 +281,7 @@ impl Window {
             theme_button: theme_button.clone(),
             max_button: max_button.clone(),
             menu_button: menu_button.clone(),
+            mode_box: mode_box.clone(),
             mode_buttons,
             actions: HashMap::new(),
             css_provider,
@@ -233,7 +302,56 @@ impl Window {
             force_close: false,
             syncing_modes: false,
             geometry: saved_geometry,
+            project: project.clone(),
+            sidebar: None,
+            paned: paned.clone(),
+            tree: None,
+            sidebar_button: sidebar_button.clone(),
+            sidebar_anim: None,
+            sidebar_width: 260,
+            sidebar_animating: false,
+            sidebar_open: project.is_some(),
+            windows,
         }));
+
+        if let (Some(root), Some(paned)) = (&project, &paned) {
+            let weak = Rc::downgrade(&shared);
+            let browser = crate::project::FileBrowser::new(root, move |path| {
+                if let Some(win) = weak.upgrade() {
+                    Window::open_project_path(&win, path);
+                }
+            });
+            paned.pack1(&browser.widget, false, true);
+            browser.widget.show_all();
+            shared.borrow_mut().sidebar = Some(browser.widget.clone());
+            shared.borrow_mut().tree = Some(browser.tree.clone());
+        }
+
+        if let Some(button) = sidebar_button {
+            let weak = Rc::downgrade(&shared);
+            button.connect_clicked(move |_| {
+                if let Some(win) = weak.upgrade() {
+                    Window::toggle_sidebar(&win);
+                }
+            });
+        }
+        if let Some(paned) = &paned {
+            let weak = Rc::downgrade(&shared);
+            paned.connect_notify_local(Some("position"), move |paned, _| {
+                if let Some(win) = weak.upgrade() {
+                    let mut state = win.borrow_mut();
+                    let visible = state
+                        .sidebar
+                        .as_ref()
+                        .map(|sidebar| sidebar.is_visible())
+                        .unwrap_or(false);
+                    let position = paned.position();
+                    if !state.sidebar_animating && visible && position > 80 {
+                        state.sidebar_width = position;
+                    }
+                }
+            });
+        }
 
         {
             let weak = Rc::downgrade(&shared);
@@ -383,7 +501,11 @@ impl Window {
 
         Window::create_actions(&shared);
         Window::build_menu(&shared);
-        window.add(&notebook);
+        if let Some(paned) = &paned {
+            window.add(paned);
+        } else {
+            window.add(&notebook);
+        }
 
         let restored = if restore_session {
             session::load()
@@ -417,6 +539,9 @@ impl Window {
 
     /// Remember the ordered document tabs and the active one for the next run.
     fn save_session(win: &SharedWindow) {
+        if win.borrow().project.is_some() {
+            return;
+        }
         if !win.borrow().session_ready {
             return;
         }
@@ -546,13 +671,35 @@ impl Window {
             id
         };
         let (label, title_label) = Window::build_tab_label(win, id);
-        let (path, has_doc, pending, untitled_kind) = match pending {
+        let (path, has_doc, pending, untitled_kind, kind, language) = match pending {
             Some(PendingDoc::Path(path)) => {
                 let kind = files::document_kind(Some(&path));
-                (Some(path.clone()), true, Some(PendingDoc::Path(path)), kind)
+                (
+                    Some(path.clone()),
+                    true,
+                    Some(PendingDoc::Path(path.clone())),
+                    kind,
+                    kind,
+                    files::language_for(&path),
+                )
             }
-            Some(PendingDoc::Empty(kind)) => (None, true, Some(PendingDoc::Empty(kind)), kind),
-            None => (None, false, None, "markdown"),
+            Some(PendingDoc::CodePath(path)) => (
+                Some(path.clone()),
+                true,
+                Some(PendingDoc::CodePath(path.clone())),
+                "code",
+                "code",
+                files::language_for(&path),
+            ),
+            Some(PendingDoc::Empty(kind)) => (
+                None,
+                true,
+                Some(PendingDoc::Empty(kind)),
+                kind,
+                kind,
+                "text",
+            ),
+            None => (None, false, None, "markdown", "markdown", "text"),
         };
 
         {
@@ -567,6 +714,9 @@ impl Window {
                 pending,
                 path,
                 untitled_kind,
+                kind,
+                language,
+                encoding: "utf-8".to_string(),
                 saved_text: String::new(),
                 eol: "\n".to_string(),
                 dirty: false,
@@ -647,6 +797,7 @@ impl Window {
                 Window::send_init_tab(&win, id);
                 match pending {
                     Some(PendingDoc::Path(path)) => Window::load_path(&win, id, &path),
+                    Some(PendingDoc::CodePath(path)) => Window::load_path(&win, id, &path),
                     Some(PendingDoc::Empty(_)) => Window::load_empty(&win, id),
                     None => {}
                 }
@@ -778,7 +929,7 @@ impl Window {
                 let mut paths = Vec::new();
                 for uri in data.uris() {
                     if let Some(path) = files::uri_to_path(&uri) {
-                        if path.is_file() && files::is_supported(&path) {
+                        if path.is_file() {
                             paths.push(path);
                         }
                     }
@@ -790,9 +941,19 @@ impl Window {
                 let Some(win) = weak.upgrade() else {
                     return;
                 };
-                let path = paths.into_iter().next().unwrap();
+                let is_project = win.borrow().project.is_some();
+                let path = paths
+                    .into_iter()
+                    .find(|path| is_project || files::is_supported(path));
+                let Some(path) = path else {
+                    return;
+                };
                 glib::idle_add_local_once(move || {
-                    Window::open_path(&win, path);
+                    if is_project {
+                        Window::open_project_path(&win, path);
+                    } else {
+                        Window::open_path(&win, path);
+                    }
                 });
                 glib::signal::signal_stop_emission_by_name(widget, "drag-data-received");
             });
@@ -925,10 +1086,11 @@ impl Window {
     // Actions, header and menu
     // ------------------------------------------------------------------
     fn create_actions(win: &SharedWindow) {
-        let specs: [(&'static str, ActionCallback); 12] = [
+        let specs: [(&'static str, ActionCallback); 13] = [
             ("new", Window::action_new),
             ("new-tab", Window::action_new_tab),
             ("open", Window::action_open),
+            ("open-folder", Window::action_open_folder),
             ("save", Window::action_save),
             ("save-as", Window::action_save_as),
             ("reload", Window::action_reload),
@@ -982,6 +1144,7 @@ impl Window {
         add_item("New Tab", "new-tab");
         add_item("New Document…", "new");
         add_item("Open…", "open");
+        add_item("Open Folder…", "open-folder");
         add_item("Save", "save");
         add_item("Save As…", "save-as");
         add_separator();
@@ -1006,6 +1169,9 @@ impl Window {
     }
     fn action_open(win: &SharedWindow) {
         Window::ask_open(win);
+    }
+    fn action_open_folder(win: &SharedWindow) {
+        Window::ask_open_folder(win);
     }
     fn action_save(win: &SharedWindow) {
         Window::request_save(win, false, None);
@@ -1092,6 +1258,101 @@ impl Window {
         button.set_tooltip_text(Some(label));
     }
 
+    fn toggle_sidebar(win: &SharedWindow) {
+        let (sidebar, paned, button, tree, open, width, previous_anim) = {
+            let mut state = win.borrow_mut();
+            (
+                state.sidebar.clone(),
+                state.paned.clone(),
+                state.sidebar_button.clone(),
+                state.tree.clone(),
+                !state.sidebar_open,
+                state.sidebar_width,
+                state.sidebar_anim.take(),
+            )
+        };
+        let (Some(sidebar), Some(paned)) = (sidebar, paned) else {
+            return;
+        };
+        if let Some(source) = previous_anim {
+            source.remove();
+        }
+        {
+            let mut state = win.borrow_mut();
+            state.sidebar_open = open;
+            state.sidebar_anim = None;
+        }
+        if let Some(button) = &button {
+            button.set_tooltip_text(Some(if open {
+                "Hide file browser"
+            } else {
+                "Show file browser"
+            }));
+        }
+
+        if open {
+            let target = if width > 80 { width } else { 260 };
+            paned.set_position(0);
+            sidebar.set_visible(true);
+            Window::animate_sidebar(win, paned, sidebar, 0, target, false);
+            if let Some(tree) = tree {
+                tree.grab_focus();
+            }
+        } else {
+            let start = paned.position().max(0);
+            let saved = if start > 80 { start } else { width };
+            if let Some(button) = button {
+                button.set_tooltip_text(Some("Show file browser"));
+            }
+            {
+                let mut state = win.borrow_mut();
+                state.sidebar_width = saved;
+            }
+            Window::animate_sidebar(win, paned, sidebar, start, 0, true);
+            if let Some(tree) = tree {
+                tree.grab_focus();
+            }
+        }
+    }
+
+    fn animate_sidebar(
+        win: &SharedWindow,
+        paned: gtk::Paned,
+        sidebar: gtk::Box,
+        from: i32,
+        to: i32,
+        hide_at_end: bool,
+    ) {
+        let duration = 170.0_f64;
+        let started = std::time::Instant::now();
+        win.borrow_mut().sidebar_animating = true;
+        let weak = Rc::downgrade(win);
+        let paned_for_anim = paned.clone();
+        let source = glib::timeout_add_local(Duration::from_millis(16), move || {
+            let Some(win) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+            let progress = (elapsed / duration).clamp(0.0, 1.0);
+            let eased = 1.0 - (1.0 - progress).powi(3);
+            let position = from as f64 + (to - from) as f64 * eased;
+            paned_for_anim.set_position(position.round() as i32);
+            if progress < 1.0 {
+                return glib::ControlFlow::Continue;
+            }
+            if hide_at_end {
+                sidebar.set_visible(false);
+                let width = win.borrow().sidebar_width;
+                paned_for_anim.set_position(width);
+            }
+            let mut state = win.borrow_mut();
+            state.sidebar_animating = false;
+            state.sidebar_anim = None;
+            glib::ControlFlow::Break
+        });
+        win.borrow_mut().sidebar_anim = Some(source);
+    }
+
     // ------------------------------------------------------------------
     // Chrome and themes
     // ------------------------------------------------------------------
@@ -1108,16 +1369,38 @@ impl Window {
         };
         if has_doc {
             let mark = if dirty { "• " } else { "" };
+            let project = win.borrow().project.clone();
+            match project {
+                Some(root) => {
+                    let folder = root
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| root.to_string_lossy().into_owned());
+                    win.borrow()
+                        .window
+                        .set_title(&format!("{mark}{name} — {folder} — {APP_NAME}"));
+                }
+                None => {
+                    win.borrow()
+                        .window
+                        .set_title(&format!("{mark}{name} — {APP_NAME}"));
+                }
+            }
+        } else if let Some(root) = win.borrow().project.clone() {
+            let folder = root
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| root.to_string_lossy().into_owned());
             win.borrow()
                 .window
-                .set_title(&format!("{mark}{name} — {APP_NAME}"));
+                .set_title(&format!("{folder} — {APP_NAME}"));
         } else {
             win.borrow().window.set_title(APP_NAME);
         }
     }
 
     fn update_chrome_state(win: &SharedWindow) {
-        let (has_doc, has_path) = {
+        let (has_doc, has_path, kind) = {
             let state = win.borrow();
             let Some(index) = state.notebook.current_page().map(|index| index as usize) else {
                 return;
@@ -1125,19 +1408,25 @@ impl Window {
             let Some(tab) = state.tabs.get(index) else {
                 return;
             };
-            (tab.has_doc, tab.path.is_some())
+            (tab.has_doc, tab.path.is_some(), tab.kind)
         };
         let state = win.borrow();
-        for name in ["save", "save-as", "export"] {
+        for name in ["save", "save-as"] {
             if let Some(action) = state.actions.get(name) {
                 action.set_enabled(has_doc);
             }
+        }
+        if let Some(action) = state.actions.get("export") {
+            action.set_enabled(has_doc && kind != "code");
         }
         if let Some(action) = state.actions.get("reload") {
             action.set_enabled(has_doc && has_path);
         }
         state.save_button.set_sensitive(has_doc);
+        let show_modes = kind != "code";
+        state.mode_box.set_visible(show_modes);
         for button in state.mode_buttons.values() {
+            button.set_visible(show_modes);
             button.set_sensitive(has_doc);
         }
     }
@@ -1308,10 +1597,7 @@ impl Window {
     // Document lifecycle
     // ------------------------------------------------------------------
     fn document_payload(tab: &Tab, text: &str, preserve: bool) -> Value {
-        let kind = match &tab.path {
-            Some(path) => files::document_kind(Some(path)),
-            None => tab.untitled_kind,
-        };
+        let kind = tab.kind;
         let (name, base) = match &tab.path {
             Some(path) => (
                 path.file_name()
@@ -1331,6 +1617,8 @@ impl Window {
             "content": text,
             "preserve": preserve,
             "kind": kind,
+            "language": tab.language,
+            "encoding": tab.encoding,
         })
     }
 
@@ -1346,6 +1634,38 @@ impl Window {
     }
 
     pub fn open_path(win: &SharedWindow, path: PathBuf) {
+        Window::open_document(win, path, false);
+    }
+
+    /// Open a file from the project tree. Markdown, CSV, todo.txt and DOT keep
+    /// their rich views; every other readable text file opens in the plain code
+    /// view, including `.txt`.
+    pub fn open_project_path(win: &SharedWindow, path: PathBuf) {
+        let path = files::normalize_path(&path.to_string_lossy());
+        if !path.is_file() {
+            Window::toast(win, &format!("File not found: {}", path.display()), "error");
+            return;
+        }
+        let rich = files::is_todoish(&path)
+            || files::is_dotish(&path)
+            || files::is_csvish(&path)
+            || files::is_markdown_source(&path);
+        if rich {
+            Window::open_document(win, path, false);
+            return;
+        }
+        if !files::is_probably_text_file(&path) {
+            Window::toast(
+                win,
+                &format!("{} does not look like a text file", path.display()),
+                "error",
+            );
+            return;
+        }
+        Window::open_document(win, path, true);
+    }
+
+    fn open_document(win: &SharedWindow, path: PathBuf, force_code: bool) {
         let path = files::normalize_path(&path.to_string_lossy());
         if !path.is_file() {
             Window::toast(win, &format!("File not found: {}", path.display()), "error");
@@ -1384,9 +1704,14 @@ impl Window {
         };
 
         if let Some(id) = welcome {
-            Window::assign_path(win, id, path);
+            Window::assign_path_kind(win, id, path, force_code);
         } else {
-            Window::add_tab(win, Some(PendingDoc::Path(path)), true);
+            let pending = if force_code {
+                PendingDoc::CodePath(path)
+            } else {
+                PendingDoc::Path(path)
+            };
+            Window::add_tab(win, Some(pending), true);
         }
     }
 
@@ -1449,7 +1774,7 @@ impl Window {
         Window::add_tab(win, None, true);
     }
 
-    fn assign_path(win: &SharedWindow, id: u64, path: PathBuf) {
+    fn assign_path_kind(win: &SharedWindow, id: u64, path: PathBuf, force_code: bool) {
         let (ready, active) = {
             let mut state = win.borrow_mut();
             let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == id) else {
@@ -1458,8 +1783,18 @@ impl Window {
             tab.path = Some(path.clone());
             tab.has_doc = true;
             tab.dirty = false;
+            tab.kind = if force_code {
+                "code"
+            } else {
+                files::document_kind(Some(&path))
+            };
+            tab.language = files::language_for(&path);
             if !tab.ready {
-                tab.pending = Some(PendingDoc::Path(path.clone()));
+                tab.pending = Some(if force_code {
+                    PendingDoc::CodePath(path.clone())
+                } else {
+                    PendingDoc::Path(path.clone())
+                });
             }
             (tab.ready, state.notebook.current_page())
         };
@@ -1482,6 +1817,8 @@ impl Window {
             };
             tab.path = None;
             tab.untitled_kind = kind;
+            tab.kind = kind;
+            tab.language = "text";
             tab.has_doc = true;
             tab.dirty = false;
             if !tab.ready {
@@ -1505,8 +1842,28 @@ impl Window {
         Ok((text, eol, replaced))
     }
 
+    /// Read a document for its tab kind. Code files keep their detected
+    /// encoding so a later save can reproduce it.
+    fn read_document(path: &Path, kind: &str) -> std::io::Result<(String, String, bool, String)> {
+        if kind == "code" {
+            let (raw, encoding) = files::read_text_with_encoding(path)?;
+            let (text, eol) = files::normalize_newlines(&raw);
+            Ok((text, eol, false, encoding.to_string()))
+        } else {
+            let (text, eol, replaced) = Window::read_normalized(path)?;
+            Ok((text, eol, replaced, "utf-8".to_string()))
+        }
+    }
+
     fn load_path(win: &SharedWindow, id: u64, path: &Path) {
-        let (text, eol, replaced) = match Window::read_normalized(path) {
+        let (kind, language) = {
+            let state = win.borrow();
+            match state.tabs.iter().find(|tab| tab.id == id) {
+                Some(tab) => (tab.kind, tab.language),
+                None => return,
+            }
+        };
+        let (text, eol, replaced, encoding) = match Window::read_document(path, kind) {
             Ok(value) => value,
             Err(error) => {
                 Window::toast_tab(win, id, &format!("Could not open file: {}", error), "error");
@@ -1526,6 +1883,9 @@ impl Window {
             tab.dirty = false;
             tab.has_doc = true;
             tab.pending = None;
+            tab.kind = kind;
+            tab.language = language;
+            tab.encoding = encoding;
             tab.missing_notified = false;
             tab.external_seen = None;
         }
@@ -1536,7 +1896,9 @@ impl Window {
         }
         Window::watch_tab(win, id, Some(path));
         Window::send_document(win, id, &text, false);
-        Window::add_recent(path);
+        if kind != "code" {
+            Window::add_recent(path);
+        }
         if replaced {
             Window::toast_tab(
                 win,
@@ -1556,6 +1918,7 @@ impl Window {
             tab.path = None;
             tab.saved_text.clear();
             tab.eol = "\n".to_string();
+            tab.encoding = "utf-8".to_string();
             tab.dirty = false;
             tab.has_doc = true;
             tab.pending = None;
@@ -1768,19 +2131,24 @@ impl Window {
         autosave: bool,
         then: SaveThen,
     ) {
-        let eol = win
+        let (eol, encoding, kind) = win
             .borrow()
             .tabs
             .iter()
             .find(|tab| tab.id == id)
-            .map(|tab| tab.eol.clone())
-            .unwrap_or_else(|| "\n".to_string());
+            .map(|tab| (tab.eol.clone(), tab.encoding.clone(), tab.kind))
+            .unwrap_or_else(|| ("\n".to_string(), "utf-8".to_string(), "markdown"));
         let disk_text = if eol == "\n" {
             text.to_string()
         } else {
             text.replace('\n', &eol)
         };
-        if let Err(error) = files::write_text(path, &disk_text) {
+        let saved = if kind == "code" {
+            files::write_text_with_encoding(path, &disk_text, &encoding)
+        } else {
+            files::write_text(path, &disk_text)
+        };
+        if let Err(error) = saved {
             Window::finish_save(win, false, then);
             Window::show_error(win, "Could not save the file", &error.to_string());
             return;
@@ -1812,7 +2180,9 @@ impl Window {
         }
         Window::watch_tab(win, id, Some(path));
         if !autosave {
-            Window::add_recent(path);
+            if kind != "code" {
+                Window::add_recent(path);
+            }
             Window::save_session(win);
         }
 
@@ -1820,6 +2190,13 @@ impl Window {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let (saved_kind, language, encoding) = win
+            .borrow()
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .map(|tab| (tab.kind, tab.language, tab.encoding.clone()))
+            .unwrap_or(("markdown", "text", "utf-8".to_string()));
         Window::js_call_tab(
             win,
             id,
@@ -1829,7 +2206,9 @@ impl Window {
                 "path": path.to_string_lossy(),
                 "name": name,
                 "baseHref": files::dir_uri(path),
-                "kind": files::document_kind(Some(path)),
+                "kind": saved_kind,
+                "language": language,
+                "encoding": encoding,
             })),
         );
         if !autosave {
@@ -1886,7 +2265,14 @@ impl Window {
     }
 
     fn reload_tab_now(win: &SharedWindow, id: u64, path: &Path) {
-        let (text, eol, replaced) = match Window::read_normalized(path) {
+        let kind = win
+            .borrow()
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .map(|tab| tab.kind)
+            .unwrap_or("markdown");
+        let (text, eol, replaced, encoding) = match Window::read_document(path, kind) {
             Ok(value) => value,
             Err(error) => {
                 Window::toast_tab(
@@ -1904,6 +2290,7 @@ impl Window {
                 return;
             };
             tab.eol = eol;
+            tab.encoding = encoding;
             tab.saved_text = text.clone();
             tab.dirty = false;
             tab.has_doc = true;
@@ -2035,8 +2422,15 @@ impl Window {
             tab.missing_notified = false;
         }
 
-        let (text, eol) = match Window::read_normalized(&path) {
-            Ok((text, eol, _)) => (text, eol),
+        let kind = win
+            .borrow()
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .map(|tab| tab.kind)
+            .unwrap_or("markdown");
+        let (text, eol, _, encoding) = match Window::read_document(&path, kind) {
+            Ok(value) => value,
             Err(_) => return,
         };
         let (dirty, saved) = {
@@ -2048,6 +2442,7 @@ impl Window {
         };
         if let Some(tab) = win.borrow_mut().tabs.iter_mut().find(|tab| tab.id == id) {
             tab.eol = eol;
+            tab.encoding = encoding;
         }
 
         if text == saved {
@@ -2115,7 +2510,11 @@ impl Window {
             Some("Cancel"),
         );
         chooser.set_modal(true);
-        install_filters(&chooser);
+        if win.borrow().project.is_some() {
+            install_project_filters(&chooser);
+        } else {
+            install_filters(&chooser);
+        }
         if let Some(path) = &current {
             if let Some(parent) = path.parent() {
                 chooser.set_current_folder(parent);
@@ -2137,10 +2536,82 @@ impl Window {
             dialog.destroy();
             Window::focus_active(&win);
             if let Some(path) = path {
-                Window::open_path(&win, path);
+                if win.borrow().project.is_some() {
+                    Window::open_project_path(&win, path);
+                } else {
+                    Window::open_path(&win, path);
+                }
             }
         });
         chooser.show();
+    }
+
+    fn ask_open_folder(win: &SharedWindow) {
+        let (busy, window, start) = {
+            let state = win.borrow();
+            let start = state.project.clone().or_else(|| {
+                state
+                    .notebook
+                    .current_page()
+                    .and_then(|index| state.tabs.get(index as usize))
+                    .and_then(|tab| tab.path.as_ref())
+                    .and_then(|path| path.parent().map(|parent| parent.to_path_buf()))
+            });
+            (Window::busy_state(&state), state.window.clone(), start)
+        };
+        if busy {
+            return;
+        }
+        let chooser = gtk::FileChooserNative::new(
+            Some("Open Folder"),
+            Some(&window),
+            gtk::FileChooserAction::SelectFolder,
+            Some("Open"),
+            Some("Cancel"),
+        );
+        chooser.set_modal(true);
+        if let Some(start) = start {
+            chooser.set_current_folder(start);
+        }
+        win.borrow_mut().dialog = Some(chooser.clone().upcast());
+
+        let weak = Rc::downgrade(win);
+        chooser.connect_response(move |dialog, response| {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            win.borrow_mut().dialog = None;
+            let path = if response == gtk::ResponseType::Accept {
+                dialog.filename()
+            } else {
+                None
+            };
+            dialog.destroy();
+            Window::focus_active(&win);
+            if let Some(path) = path {
+                Window::launch_project_window(&win, path);
+            }
+        });
+        chooser.show();
+    }
+
+    fn launch_project_window(win: &SharedWindow, path: PathBuf) {
+        let (app, assets, debug, registry) = {
+            let state = win.borrow();
+            (
+                state.window.application(),
+                state.assets.clone(),
+                state.debug,
+                state.windows.clone(),
+            )
+        };
+        let Some(app) = app else {
+            return;
+        };
+        let Some(registry) = registry.upgrade() else {
+            return;
+        };
+        crate::open_project_window(&app, &registry, &assets, debug, path);
     }
 
     fn confirm_replace_tab(
@@ -2554,6 +3025,17 @@ impl Window {
             "save-as-request" => Window::request_save_tab(win, id, true, None),
             "autosave-request" => Window::autosave_tab(win, id),
             "open-request" => Window::ask_open(win),
+            "open-folder-request" => Window::ask_open_folder(win),
+            "code-options" => {
+                if let Some(encoding) = payload.get("encoding").and_then(Value::as_str) {
+                    if is_known_encoding(encoding) {
+                        if let Some(tab) = win.borrow_mut().tabs.iter_mut().find(|tab| tab.id == id)
+                        {
+                            tab.encoding = encoding.to_string();
+                        }
+                    }
+                }
+            }
             "new-request" => {
                 let doc_kind =
                     files::document_kind_from_wire(payload.get("kind").and_then(Value::as_str));
@@ -2576,7 +3058,11 @@ impl Window {
                     .or_else(|| payload.get("path"))
                     .and_then(Value::as_str);
                 if let Some(path) = value.and_then(files::uri_to_path) {
-                    Window::open_path(win, path);
+                    if win.borrow().project.is_some() {
+                        Window::open_project_path(win, path);
+                    } else {
+                        Window::open_path(win, path);
+                    }
                 }
             }
             "open-external" => {
@@ -2833,6 +3319,13 @@ fn is_external_scheme(uri: &str) -> bool {
     scheme == "http" || scheme == "https" || scheme == "mailto"
 }
 
+fn is_known_encoding(value: &str) -> bool {
+    matches!(
+        value,
+        "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be" | "latin1"
+    )
+}
+
 fn background_color(theme: &str) -> &'static str {
     if theme == "dark" {
         "#0e1116"
@@ -2875,6 +3368,78 @@ fn window_chip(icon: &str, tooltip: &str, extra_class: Option<&str>) -> gtk::But
         button.style_context().add_class(extra);
     }
     button
+}
+
+fn install_project_filters(chooser: &impl IsA<gtk::FileChooser>) {
+    let text = gtk::FileFilter::new();
+    text.set_name(Some("Text and code files"));
+    for pattern in [
+        "*.md",
+        "*.markdown",
+        "*.mdown",
+        "*.mkd",
+        "*.mdx",
+        "*.txt",
+        "*.text",
+        "*.log",
+        "*.csv",
+        "*.tsv",
+        "*.tab",
+        "*.todo",
+        "*.todotxt",
+        "*.dot",
+        "*.gv",
+        "*.js",
+        "*.mjs",
+        "*.cjs",
+        "*.jsx",
+        "*.ts",
+        "*.tsx",
+        "*.json",
+        "*.jsonc",
+        "*.html",
+        "*.htm",
+        "*.css",
+        "*.scss",
+        "*.less",
+        "*.py",
+        "*.rs",
+        "*.go",
+        "*.c",
+        "*.h",
+        "*.cc",
+        "*.cpp",
+        "*.hpp",
+        "*.cs",
+        "*.java",
+        "*.kt",
+        "*.swift",
+        "*.php",
+        "*.rb",
+        "*.lua",
+        "*.sh",
+        "*.bash",
+        "*.zsh",
+        "*.yml",
+        "*.yaml",
+        "*.toml",
+        "*.ini",
+        "*.cfg",
+        "*.conf",
+        "*.sql",
+        "*.xml",
+        "*.svg",
+        "*.diff",
+        "*.patch",
+        "*.lock",
+        "Dockerfile",
+        "Makefile",
+        "CMakeLists.txt",
+    ] {
+        text.add_pattern(pattern);
+    }
+    chooser.add_filter(text);
+    install_filters(chooser);
 }
 
 fn install_filters(chooser: &impl IsA<gtk::FileChooser>) {

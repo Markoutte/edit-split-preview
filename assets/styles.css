@@ -177,6 +177,22 @@ code {
   box-shadow: 0 0 0 3px var(--selection), 0 2px 10px rgba(53, 132, 228, 0.28);
 }
 
+.secondary-btn {
+  margin-left: 8px;
+  background: var(--bg-subtle);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 9px 18px;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.secondary-btn:hover { background: var(--bg-hover); }
+.secondary-btn:active { transform: translateY(0.5px); }
+.secondary-btn:focus { outline: none; }
+.secondary-btn:focus-visible { box-shadow: 0 0 0 3px var(--selection); }
+
 .welcome-drop {
   color: var(--text-faint);
   font-size: 12px;
@@ -279,6 +295,113 @@ body.mode-preview #split { grid-template-columns: 1fr; }
 body.mode-preview #divider,
 body.mode-preview #editor-pane { display: none; }
 
+/* Code documents are always a single editor pane: no split, no preview. */
+body.document-code #split { grid-template-columns: 1fr; }
+body.document-code #divider,
+body.document-code #preview-pane { display: none; }
+body.document-code #editor-pane { display: flex; }
+body.document-code #editor { display: none; }
+
+/* Plain-text code view: a transparent textarea over a locally highlighted
+   <pre>. This keeps editing native and avoids any online syntax service. */
+.code-editor {
+  display: none;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+body.document-code .code-editor { display: flex; }
+.code-gutter {
+  flex: 0 0 auto;
+  min-width: 44px;
+  overflow: hidden;
+  border-right: 1px solid var(--border);
+  user-select: none;
+}
+.code-gutter-inner {
+  padding: calc(26px + var(--mdv-top-inset)) 10px 160px 0;
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  line-height: 1.62;
+  text-align: right;
+  color: var(--text-faint);
+  white-space: pre;
+}
+.code-surface {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.code-input,
+.code-highlight {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  margin: 0;
+  border: 0;
+  padding: calc(26px + var(--mdv-top-inset)) 26px 160px;
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  line-height: 1.62;
+  tab-size: 4;
+  -moz-tab-size: 4;
+}
+.code-input {
+  z-index: 2;
+  resize: none;
+  overflow: auto;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--text);
+  outline: none;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.code-input::selection { background: var(--selection); color: transparent; }
+.code-highlight {
+  z-index: 1;
+  overflow: hidden;
+  pointer-events: none;
+  white-space: pre;
+  overflow-wrap: normal;
+  background: transparent;
+  color: var(--text);
+}
+.code-highlight.hljs {
+  overflow: hidden;
+  background: transparent;
+  padding: calc(26px + var(--mdv-top-inset)) 26px 160px;
+}
+.code-highlight code.hljs {
+  background: transparent;
+  padding: 0;
+  overflow: visible;
+}
+body.code-wrap-on .code-input,
+body.code-wrap-on .code-highlight {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+body.code-wrap-on .code-input { overflow-y: scroll; }
+body.code-wrap-on .code-highlight { padding-right: 37px; }
+body.code-wrap-on .code-gutter { display: none; }
+
+/* Visible whitespace is overlaid without changing the underlying advance. */
+.ws-space,
+.ws-tab { position: relative; }
+.ws-space::after,
+.ws-tab::after {
+  position: absolute;
+  left: 0;
+  top: 0;
+  color: var(--text-faint);
+  opacity: 0.45;
+  pointer-events: none;
+}
+.ws-space::after { content: '·'; }
+.ws-tab::after { content: '→'; }
+
 #editor-pane {
   min-width: 0;
   min-height: 0;
@@ -363,6 +486,86 @@ body.mode-preview #status-pos { display: none; }
 .status-btn:hover { color: var(--text); background: var(--bg-hover); }
 .status-btn[hidden] { display: none; }
 .status-btn.has-filters { color: var(--accent); }
+.status-btn.is-active { color: var(--accent); background: var(--bg-hover); }
+.status-code-lang {
+  color: var(--text-dim);
+  font-weight: 600;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.status-select {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background-color: transparent;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Cpath d='M1 2.5 4 5.5 7 2.5' fill='none' stroke='%238b949e' stroke-width='1.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 3px center;
+  background-size: 8px 8px;
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.2;
+  padding: 2px 15px 2px 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.status-menu-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.status-menu-wrap[hidden],
+.status-menu[hidden] { display: none; }
+.status-menu {
+  position: absolute;
+  left: 0;
+  right: auto;
+  bottom: calc(100% + 6px);
+  z-index: 60;
+  min-width: 168px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+}
+.status-menu button {
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.3;
+  padding: 6px 10px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.status-menu button:hover { background: var(--bg-hover); }
+.status-menu button[aria-selected="true"] { color: var(--accent); background: var(--bg-hover); }
+.status-select:hover { color: var(--text); background: var(--bg-hover); }
+.status-select[hidden] { display: none; }
+.status-select option { background: var(--bg); color: var(--text); }
+
+/* In a project window the web view only gets the editor pane; keep the code
+   controls usable when the sidebar leaves little horizontal room. */
+@media (max-width: 700px) {
+  body.document-code #status-stats { display: none; }
+  body.document-code #statusbar .status-sep { display: none; }
+}
+body.document-code #status-read-sep { display: none; }
+@media (max-width: 480px) {
+  body.document-code #status-pos { display: none; }
+  body.document-code .status-code-lang { display: none; }
+}
 .status-gear { font-size: 12px; line-height: 1; }
 .status-chart-icon { width: 12px; height: 12px; fill: currentColor; flex-shrink: 0; }
 .status-filter-icon { width: 12px; height: 12px; fill: currentColor; flex-shrink: 0; }
@@ -2248,6 +2451,33 @@ body.mode-preview.document-dot #preview {
   gap: 8px;
   z-index: 50;
   pointer-events: none;
+}
+
+/* Opaque cover shown while a document is being built and laid out. It hides
+   the intermediate empty/editor states when a file is opened. */
+.doc-loading {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+  opacity: 1;
+  transition: opacity 120ms ease;
+}
+.doc-loading[hidden] { display: none; }
+.doc-loading.is-fading { opacity: 0; pointer-events: none; }
+.doc-loading-spinner {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--accent);
+  animation: doc-loading-spin 700ms linear infinite;
+}
+@keyframes doc-loading-spin {
+  to { transform: rotate(360deg); }
 }
 .toast {
   max-width: 380px;

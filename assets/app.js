@@ -39,6 +39,8 @@ const STORE = {
   csv: 'mdview.csv',
   todo: 'mdview.todo',
   autosave: 'mdview.autosave',
+  codeWrap: 'mdview.codeWrap',
+  codeWhitespace: 'mdview.codeWhitespace',
 };
 
 // Autosave waits for this quiet period after the last edit before writing.
@@ -277,7 +279,7 @@ function renderChrome() {
   chrome.classList.toggle('chrome-solid', chromeState.kind === 'csv');
 
   const mode = chromeElement('chrome-mode');
-  if (mode) mode.hidden = !chromeState.hasDoc;
+  if (mode) mode.hidden = !chromeState.hasDoc || chromeState.kind === 'code';
   document.querySelectorAll('.chrome-mode-btn').forEach((button) => {
     button.setAttribute('aria-pressed', String(button.dataset.mode === chromeState.mode));
     button.disabled = !chromeState.hasDoc;
@@ -443,6 +445,11 @@ const state = {
   taskMap: [],
   taskFocus: null,
   kind: 'markdown',
+  codeLanguage: 'text',
+  codeEncoding: 'utf-8',
+  codeWrap: false,
+  codeWhitespace: false,
+  modeBeforeCode: null,
   csvSettings: null,
   csvStats: null,
   csvSort: null,
@@ -5163,6 +5170,20 @@ async function renderPreview(force, options) {
 let statsTimer = null;
 function updateStats() {
   if (!editor) return;
+  if (state.kind === 'code') {
+    const text = currentText();
+    const trimmed = text.trim();
+    const words = trimmed ? trimmed.split(/\s+/).length : 0;
+    const lines = codeLineCount(text);
+    dom.statusStats.textContent =
+      formatCount(words) +
+      (words === 1 ? ' word' : ' words') +
+      ' · ' +
+      formatCount(lines) +
+      (lines === 1 ? ' line' : ' lines');
+    dom.statusRead.textContent = '';
+    return;
+  }
   if (state.kind === 'dot') {
     if (dotCurrent && dotCurrent.graph) {
       const nodes = dotCurrent.graph.nodes.length;
@@ -5232,6 +5253,381 @@ function updateStats() {
   dom.statusRead.textContent = reading || 'Markdown';
 }
 
+// The code view uses the bundled highlight.js build. Everything is local:
+// no runtime download and no external syntax service.
+const HLJS_LANGUAGES = {
+  'text/javascript': 'javascript',
+  'text/jsx': 'javascript',
+  'application/typescript': 'typescript',
+  'application/json': 'json',
+  'text/html': 'xml',
+  'application/xml': 'xml',
+  'text/css': 'css',
+  'text/x-python': 'python',
+  'text/x-rustsrc': 'rust',
+  'text/x-go': 'go',
+  'text/x-csrc': 'c',
+  'text/x-c++src': 'cpp',
+  'text/x-objectivec': 'objectivec',
+  'text/x-csharp': 'csharp',
+  'text/x-java': 'java',
+  'text/x-kotlin': 'kotlin',
+  'text/x-scala': 'java',
+  'text/x-swift': 'swift',
+  'application/x-httpd-php': 'php',
+  'text/x-ruby': 'ruby',
+  'text/x-lua': 'lua',
+  'text/x-sh': 'bash',
+  'text/x-sql': 'sql',
+  'text/x-yaml': 'yaml',
+  'text/x-toml': 'ini',
+  'text/x-properties': 'ini',
+  'text/x-diff': 'diff',
+  'text/x-cmake': null,
+  'text/x-rsrc': 'r',
+  'text/x-dockerfile': null,
+  'text/markdown': 'markdown',
+  text: null,
+};
+
+function hljsLanguageFor(language) {
+  return Object.prototype.hasOwnProperty.call(HLJS_LANGUAGES, language)
+    ? HLJS_LANGUAGES[language]
+    : null;
+}
+
+let codeHighlighterPromise = null;
+let codeHighlightTimer = null;
+
+async function ensureCodeHighlighter() {
+  if (!codeHighlighterPromise) {
+    codeHighlighterPromise = ensureHljs()
+      .catch(() => {
+        // Plain text remains usable without the highlighter.
+      })
+      .then(() => {
+        renderCodeHighlight();
+      });
+  }
+  return codeHighlighterPromise;
+}
+
+let documentLoadToken = 0;
+
+function showDocumentLoading() {
+  documentLoadToken++;
+  const load = { token: documentLoadToken, started: performance.now() };
+  if (dom.docLoading) {
+    dom.docLoading.classList.remove('is-fading');
+    dom.docLoading.hidden = false;
+    // Force the opaque cover to exist before the body classes and content
+    // change, so the intermediate empty/editor states are never painted.
+    void dom.docLoading.offsetWidth;
+  }
+  return load;
+}
+
+function hideDocumentLoading(load) {
+  if (!load || load.token !== documentLoadToken || !dom.docLoading) return;
+  const elapsed = performance.now() - load.started;
+  const wait = Math.max(0, 120 - elapsed);
+  setTimeout(() => {
+    if (load.token !== documentLoadToken || !dom.docLoading) return;
+    dom.docLoading.classList.add('is-fading');
+    setTimeout(() => {
+      if (load.token !== documentLoadToken || !dom.docLoading) return;
+      dom.docLoading.hidden = true;
+      dom.docLoading.classList.remove('is-fading');
+    }, 130);
+  }, wait);
+}
+
+function codeText() {
+  return state.kind === 'code' && dom.codeInput ? dom.codeInput.value : '';
+}
+
+function currentText() {
+  return state.kind === 'code' ? codeText() : (editor ? editor.getValue() : '');
+}
+
+function codeLineCount(text) {
+  return text ? text.split('\n').length : 1;
+}
+
+function codeCursorFromInput() {
+  const input = dom.codeInput;
+  if (!input) return { line: 0, ch: 0 };
+  const before = input.value.slice(0, input.selectionStart);
+  const line = (before.match(/\n/g) || []).length;
+  const lastBreak = before.lastIndexOf('\n');
+  return { line, ch: before.length - lastBreak - 1 };
+}
+
+function syncCodeScroll() {
+  if (!dom.codeInput || !dom.codeHighlight) return;
+  dom.codeHighlight.scrollTop = dom.codeInput.scrollTop;
+  dom.codeHighlight.scrollLeft = dom.codeInput.scrollLeft;
+  if (dom.codeGutterInner) {
+    dom.codeGutterInner.style.transform =
+      'translateY(' + -dom.codeInput.scrollTop + 'px)';
+  }
+}
+
+function updateCodeGutter(text) {
+  if (!dom.codeGutterInner) return;
+  const lines = codeLineCount(text);
+  if (lines > 20000) {
+    dom.codeGutterInner.textContent = '';
+    return;
+  }
+  const numbers = new Array(lines);
+  for (let index = 0; index < lines; index++) numbers[index] = String(index + 1);
+  dom.codeGutterInner.textContent = numbers.join('\n');
+}
+
+function decorateCodeWhitespace(html) {
+  if (!html || (!html.includes(' ') && !html.includes('\t'))) return html;
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  for (const node of nodes) {
+    const value = node.nodeValue;
+    if (!value || (!value.includes(' ') && !value.includes('\t'))) continue;
+    const fragment = document.createDocumentFragment();
+    let buffer = '';
+    const flush = () => {
+      if (!buffer) return;
+      fragment.appendChild(document.createTextNode(buffer));
+      buffer = '';
+    };
+    for (const ch of value) {
+      if (ch === ' ' || ch === '\t') {
+        flush();
+        const span = document.createElement('span');
+        span.className = ch === ' ' ? 'ws-space' : 'ws-tab';
+        span.textContent = ch;
+        fragment.appendChild(span);
+      } else {
+        buffer += ch;
+      }
+    }
+    flush();
+    node.replaceWith(fragment);
+  }
+  return template.innerHTML;
+}
+
+function renderCodeHighlight() {
+  if (!dom.codeHighlightCode || !dom.codeInput) return;
+  const text = dom.codeInput.value;
+  const language = hljsLanguageFor(state.codeLanguage);
+  let html;
+  if (window.hljs && language) {
+    try {
+      html = window.hljs.highlight(text, {
+        language,
+        ignoreIllegals: true,
+      }).value;
+    } catch (error) {
+      html = escapeHtml(text);
+    }
+  } else {
+    html = escapeHtml(text);
+  }
+  if (state.codeWhitespace) html = decorateCodeWhitespace(html);
+  dom.codeHighlightCode.innerHTML = html;
+  updateCodeGutter(text);
+  syncCodeScroll();
+}
+
+function scheduleCodeHighlight() {
+  clearTimeout(codeHighlightTimer);
+  codeHighlightTimer = setTimeout(renderCodeHighlight, 50);
+}
+
+function applyCodeWrap() {
+  document.body.classList.toggle(
+    'code-wrap-on',
+    state.kind === 'code' && !!state.codeWrap
+  );
+  renderCodeHighlight();
+}
+
+function setCodeValue(text, preserve, selection, scrollTop) {
+  if (!dom.codeInput) return;
+  dom.codeInput.value = text;
+  if (preserve && selection) {
+    const max = text.length;
+    dom.codeInput.selectionStart = Math.min(selection[0], max);
+    dom.codeInput.selectionEnd = Math.min(selection[1], max);
+  } else {
+    dom.codeInput.selectionStart = 0;
+    dom.codeInput.selectionEnd = 0;
+  }
+  dom.codeInput.scrollTop = preserve && scrollTop ? scrollTop : 0;
+  dom.codeInput.scrollLeft = 0;
+  renderCodeHighlight();
+  ensureCodeHighlighter();
+}
+
+function handleCodeKeydown(event) {
+  const input = event.target;
+  if (!input || input !== dom.codeInput) return;
+
+  if (event.key === 'Tab') {
+    event.preventDefault();
+    const start = input.selectionStart;
+    const end = input.selectionEnd;
+    if (event.shiftKey) {
+      const lineStart = input.value.lastIndexOf('\n', start - 1) + 1;
+      const lineEnd = input.value.indexOf('\n', lineStart);
+      const line = input.value.slice(lineStart, lineEnd === -1 ? undefined : lineEnd);
+      const indent = line.match(/^[ \t]*/);
+      if (indent && indent[0].length) {
+        const remove = indent[0].startsWith('\t')
+          ? 1
+          : Math.min(2, indent[0].length);
+        input.setRangeText('', lineStart, lineStart + remove, 'preserve');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      return;
+    }
+    input.setRangeText('  ', start, end, 'end');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return;
+  }
+
+  if (event.key === 'Enter' && !event.shiftKey) {
+    const start = input.selectionStart;
+    const end = input.selectionEnd;
+    const before = input.value.slice(0, start);
+    const lineStart = before.lastIndexOf('\n') + 1;
+    const line = before.slice(lineStart);
+    const indent = (line.match(/^[ \t]*/) || [''])[0];
+    const extra = /[{\[(]\s*$/.test(line) ? '  ' : '';
+    event.preventDefault();
+    input.setRangeText('\n' + indent + extra, start, end, 'end');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+}
+
+
+function updateCodeControls() {
+  const isCode = state.kind === 'code';
+  if (dom.codeEditor) dom.codeEditor.hidden = !isCode;
+  document.body.classList.toggle('code-wrap-on', isCode && !!state.codeWrap);
+  if (dom.codeEncodingWrap) dom.codeEncodingWrap.hidden = !isCode;
+  if (!isCode) setEncodingMenuOpen(false);
+  syncEncodingMenu();
+  if (dom.codeLanguage) {
+    dom.codeLanguage.hidden = !isCode;
+    dom.codeLanguage.textContent = codeLanguageLabel(state.codeLanguage);
+  }
+  if (dom.codeWrap) {
+    dom.codeWrap.hidden = !isCode;
+    dom.codeWrap.setAttribute('aria-pressed', String(!!state.codeWrap));
+    dom.codeWrap.classList.toggle('is-active', !!state.codeWrap);
+  }
+  if (dom.codeWhitespace) {
+    dom.codeWhitespace.hidden = !isCode;
+    dom.codeWhitespace.setAttribute('aria-pressed', String(!!state.codeWhitespace));
+    dom.codeWhitespace.classList.toggle('is-active', !!state.codeWhitespace);
+  }
+  if (dom.codeSep) dom.codeSep.hidden = !isCode;
+}
+
+function syncEncodingMenu() {
+  if (dom.codeEncodingLabel) {
+    dom.codeEncodingLabel.textContent = encodingLabel(state.codeEncoding);
+  }
+  if (dom.codeEncodingMenu) {
+    dom.codeEncodingMenu.querySelectorAll('[data-encoding]').forEach((button) => {
+      button.setAttribute(
+        'aria-selected',
+        String(button.dataset.encoding === state.codeEncoding)
+      );
+    });
+  }
+}
+
+function setEncodingMenuOpen(open) {
+  if (!dom.codeEncodingMenu) return;
+  if (!open) {
+    dom.codeEncodingMenu.hidden = true;
+    if (dom.codeEncoding) {
+      dom.codeEncoding.setAttribute('aria-expanded', 'false');
+    }
+    return;
+  }
+  dom.codeEncodingMenu.hidden = false;
+  dom.codeEncodingMenu.style.left = '0px';
+  if (dom.codeEncodingWrap) {
+    const wrap = dom.codeEncodingWrap.getBoundingClientRect();
+    const width = dom.codeEncodingMenu.offsetWidth;
+    const viewport = window.innerWidth;
+    let left = 0;
+    if (wrap.left + width > viewport - 8) {
+      left = viewport - 8 - width - wrap.left;
+    }
+    if (wrap.left + left < 8) {
+      left = 8 - wrap.left;
+    }
+    dom.codeEncodingMenu.style.left = left + 'px';
+  }
+  if (dom.codeEncoding) {
+    dom.codeEncoding.setAttribute('aria-expanded', 'true');
+  }
+}
+
+function codeLanguageLabel(language) {
+  const labels = {
+    'text/javascript': 'JavaScript',
+    'text/jsx': 'JSX',
+    'application/typescript': 'TypeScript',
+    'application/json': 'JSON',
+    'text/html': 'HTML',
+    'application/xml': 'XML',
+    'text/css': 'CSS',
+    'text/x-python': 'Python',
+    'text/x-rustsrc': 'Rust',
+    'text/x-go': 'Go',
+    'text/x-csrc': 'C',
+    'text/x-c++src': 'C++',
+    'text/x-objectivec': 'Objective-C',
+    'text/x-csharp': 'C#',
+    'text/x-java': 'Java',
+    'text/x-kotlin': 'Kotlin',
+    'text/x-scala': 'Scala',
+    'text/x-swift': 'Swift',
+    'application/x-httpd-php': 'PHP',
+    'text/x-ruby': 'Ruby',
+    'text/x-lua': 'Lua',
+    'text/x-sh': 'Shell',
+    'text/x-sql': 'SQL',
+    'text/x-yaml': 'YAML',
+    'text/x-toml': 'TOML',
+    'text/x-properties': 'Properties',
+    'text/x-diff': 'Diff',
+    'text/x-cmake': 'CMake',
+    'text/x-rsrc': 'R',
+    'text/x-dockerfile': 'Dockerfile',
+  };
+  return labels[language] || 'Text';
+}
+
+function encodingLabel(encoding) {
+  const labels = {
+    'utf-8': 'UTF-8',
+    'utf-8-bom': 'UTF-8 BOM',
+    'utf-16le': 'UTF-16 LE',
+    'utf-16be': 'UTF-16 BE',
+    latin1: 'ISO-8859-1',
+  };
+  return labels[encoding] || 'UTF-8';
+}
+
 function setDocumentKind(kind) {
   closeTodoDatePicker(false);
   const next =
@@ -5241,11 +5637,14 @@ function setDocumentKind(kind) {
         ? 'todo'
         : kind === 'dot'
           ? 'dot'
-          : 'markdown';
+          : kind === 'code'
+            ? 'code'
+            : 'markdown';
   state.kind = next;
   const isCsv = next === 'csv';
   const isTodo = next === 'todo';
   const isDot = next === 'dot';
+  const isCode = next === 'code';
   if (!isDot) {
     cleanupDotNetwork();
     dotCurrent = null;
@@ -5261,21 +5660,27 @@ function setDocumentKind(kind) {
   document.body.classList.toggle('document-csv', isCsv);
   document.body.classList.toggle('document-todo', isTodo);
   document.body.classList.toggle('document-dot', isDot);
+  document.body.classList.toggle('document-code', isCode);
 
   if (editor) {
-    editor.setOption('mode', next === 'markdown' ? MARKDOWN_MODE : null);
-    editor.setOption('lineWrapping', !isCsv);
-    editor.setOption(
-      'extraKeys',
-      isCsv
-        ? CSV_EXTRA_KEYS
-        : isTodo
-          ? TODO_EXTRA_KEYS
-          : isDot
-            ? DOT_EXTRA_KEYS
-            : MARKDOWN_EXTRA_KEYS
-    );
+    if (!isCode) {
+      editor.setOption('mode', next === 'markdown' ? MARKDOWN_MODE : null);
+      editor.setOption('lineWrapping', !isCsv);
+      editor.setOption(
+        'extraKeys',
+        isCsv
+          ? CSV_EXTRA_KEYS
+          : isTodo
+            ? TODO_EXTRA_KEYS
+            : isDot
+              ? DOT_EXTRA_KEYS
+              : MARKDOWN_EXTRA_KEYS
+      );
+    }
+    editor.refresh();
   }
+  if (dom.codeEditor) dom.codeEditor.hidden = !isCode;
+  document.body.classList.toggle('code-wrap-on', isCode && !!state.codeWrap);
 
   if (dom.csvSettingsBtn) dom.csvSettingsBtn.hidden = !isCsv;
   syncCsvFilterButton();
@@ -5290,11 +5695,22 @@ function setDocumentKind(kind) {
   }
   if (!isDot) closeDotPanels();
   syncDotControls();
+  updateCodeControls();
+  if (isCode) {
+    renderCodeHighlight();
+    ensureCodeHighlighter();
+  }
   updateStats();
 }
 
 function updateCursor() {
-  if (!editor || !dom.statusPos) return;
+  if (!dom.statusPos) return;
+  if (state.kind === 'code' && dom.codeInput) {
+    const position = codeCursorFromInput();
+    dom.statusPos.textContent = `Ln ${position.line + 1}, Col ${position.ch + 1}`;
+    return;
+  }
+  if (!editor) return;
   const c = editor.getCursor();
   dom.statusPos.textContent = `Ln ${c.line + 1}, Col ${c.ch + 1}`;
 }
@@ -5309,7 +5725,7 @@ function scheduleDirtyCheck() {
   clearTimeout(dirtyTimer);
   dirtyTimer = setTimeout(() => {
     if (!state.hasDoc) return;
-    const dirty = editor.getValue() !== state.savedText;
+    const dirty = currentText() !== state.savedText;
     if (dirty !== state.dirty) {
       state.dirty = dirty;
       updateDirtyUI();
@@ -5575,6 +5991,7 @@ function applyMode(mode, opts) {
   closeTodoDatePicker(false);
   const options = opts || {};
   if (!['edit', 'split', 'preview'].includes(mode)) mode = 'split';
+  if (state.kind === 'code') mode = 'edit';
   state.mode = mode;
   document.body.classList.remove('mode-edit', 'mode-split', 'mode-preview');
   document.body.classList.add('mode-' + mode);
@@ -5583,9 +6000,10 @@ function applyMode(mode, opts) {
   if (options.persist !== false) store(STORE.mode, mode);
 
   window.requestAnimationFrame(() => {
-    if (editor) editor.refresh();
+    if (editor && state.kind !== 'code') editor.refresh();
     if (options.focus) {
-      if (mode === 'preview') dom.previewPane.focus();
+      if (state.kind === 'code' && dom.codeInput) dom.codeInput.focus();
+      else if (mode === 'preview') dom.previewPane.focus();
       else if (editor) editor.focus();
     }
   });
@@ -7199,6 +7617,84 @@ function setupCsvSettings() {
 }
 
 /* ------------------------------------------------------------------ *
+ * Code view options
+ * ------------------------------------------------------------------ */
+function setupCodeControls() {
+  if (dom.codeInput) {
+    dom.codeInput.addEventListener('input', () => {
+      if (state.kind !== 'code') return;
+      state.rev++;
+      scheduleDirtyCheck();
+      clearTimeout(statsTimer);
+      statsTimer = setTimeout(updateStats, 120);
+      scheduleCodeHighlight();
+    });
+    dom.codeInput.addEventListener('scroll', syncCodeScroll, { passive: true });
+    dom.codeInput.addEventListener('click', updateCursor);
+    dom.codeInput.addEventListener('keyup', updateCursor);
+    dom.codeInput.addEventListener('select', updateCursor);
+    dom.codeInput.addEventListener('keydown', handleCodeKeydown);
+  }
+
+  if (dom.codeEncoding) {
+    dom.codeEncoding.addEventListener('click', (event) => {
+      event.stopPropagation();
+      setEncodingMenuOpen(dom.codeEncodingMenu.hidden);
+    });
+  }
+  if (dom.codeEncodingMenu) {
+    dom.codeEncodingMenu.addEventListener('click', (event) => {
+      const item = event.target.closest('[data-encoding]');
+      if (!item) return;
+      const encoding = item.dataset.encoding;
+      if (!encoding) return;
+      state.codeEncoding = encoding;
+      native.send('code-options', { encoding: state.codeEncoding });
+      syncEncodingMenu();
+      setEncodingMenuOpen(false);
+      updateStats();
+      showToast(
+        'Encoding: ' + encodingLabel(state.codeEncoding) + ' · used when saving',
+        '',
+        1700
+      );
+      if (dom.codeInput) dom.codeInput.focus();
+    });
+    document.addEventListener('pointerdown', (event) => {
+      if (dom.codeEncodingMenu.hidden) return;
+      if (dom.codeEncodingWrap && dom.codeEncodingWrap.contains(event.target)) return;
+      setEncodingMenuOpen(false);
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || dom.codeEncodingMenu.hidden) return;
+      event.preventDefault();
+      setEncodingMenuOpen(false);
+      if (dom.codeEncoding) dom.codeEncoding.focus();
+    });
+  }
+
+  if (dom.codeWrap) {
+    dom.codeWrap.addEventListener('click', () => {
+      state.codeWrap = !state.codeWrap;
+      store(STORE.codeWrap, state.codeWrap ? '1' : '0');
+      applyCodeWrap();
+      updateCodeControls();
+    });
+  }
+
+  if (dom.codeWhitespace) {
+    dom.codeWhitespace.addEventListener('click', () => {
+      state.codeWhitespace = !state.codeWhitespace;
+      store(STORE.codeWhitespace, state.codeWhitespace ? '1' : '0');
+      renderCodeHighlight();
+      updateCodeControls();
+    });
+  }
+
+  updateCodeControls();
+}
+
+/* ------------------------------------------------------------------ *
  * Welcome
  * ------------------------------------------------------------------ */
 function renderRecents(recents) {
@@ -7305,6 +7801,7 @@ window.mdtool = {
     sendUiState();
     sendZoomState();
     renderChrome();
+    if (data.welcome === false) showDocumentLoading();
     if (data.welcome !== false) showWelcomeScreen();
   },
 
@@ -7325,10 +7822,15 @@ window.mdtool = {
       bootRevealTimer = null;
     }
     if (!dom.lightbox.hidden) closeOverlays();
+    const load = showDocumentLoading();
     const preserve = data.preserve === true;
     const oldCursor = editor ? editor.getCursor() : null;
     const oldScroll = editor ? editor.getScrollInfo().top : 0;
     const oldPreviewTop = dom.previewPane.scrollTop;
+    const oldCodeSelection = dom.codeInput
+      ? [dom.codeInput.selectionStart, dom.codeInput.selectionEnd]
+      : null;
+    const oldCodeScroll = dom.codeInput ? dom.codeInput.scrollTop : 0;
 
     state.hasDoc = true;
     state.taskFocus = null;
@@ -7343,13 +7845,28 @@ window.mdtool = {
           ? 'todo'
           : data.kind === 'dot'
             ? 'dot'
-            : 'markdown';
+            : data.kind === 'code'
+              ? 'code'
+              : 'markdown';
+    state.codeLanguage = data.language || 'text';
+    state.codeEncoding = data.encoding || 'utf-8';
+    const previousKind = state.kind;
+    if (kind === 'code' && previousKind !== 'code') {
+      state.modeBeforeCode = state.mode;
+    }
     if (!preserve) state.todoDraft = '';
     if (kind !== 'todo') {
       state.todoQuery = '';
       state.todoDom = null;
     }
     setDocumentKind(kind);
+    if (kind === 'code') {
+      applyMode('edit', { persist: false, notify: false });
+    } else if (previousKind === 'code' && state.modeBeforeCode) {
+      const restore = state.modeBeforeCode;
+      state.modeBeforeCode = null;
+      applyMode(restore, { persist: false, notify: false });
+    }
 
     document.body.classList.remove('empty');
     document.body.classList.remove('booting');
@@ -7357,8 +7874,12 @@ window.mdtool = {
     dom.banner.hidden = true;
 
     const content = data.content == null ? '' : data.content;
-    editor.setValue(content);
-    editor.clearHistory();
+    if (kind === 'code') {
+      setCodeValue(content, preserve, oldCodeSelection, oldCodeScroll);
+    } else {
+      editor.setValue(content);
+      editor.clearHistory();
+    }
     state.savedText = content;
     state.pendingSave = null;
     state.dirty = false;
@@ -7368,32 +7889,52 @@ window.mdtool = {
     updateStats();
 
     if (preserve) {
-      if (oldCursor) editor.setCursor(oldCursor);
-      state.pendingPreviewScroll = oldPreviewTop;
-      window.requestAnimationFrame(() => {
-        if (oldScroll) editor.scrollTo(null, oldScroll);
-        editor.refresh();
-      });
+      if (kind !== 'code') {
+        if (oldCursor) editor.setCursor(oldCursor);
+        state.pendingPreviewScroll = oldPreviewTop;
+        window.requestAnimationFrame(() => {
+          if (oldScroll) editor.scrollTo(null, oldScroll);
+          editor.refresh();
+        });
+      }
     } else {
       state.resetScroll = true;
       state.pendingPreviewScroll = null;
-      editor.setCursor({ line: 0, ch: 0 });
-      editor.scrollTo(0, 0);
+      if (kind === 'code') {
+        if (dom.codeInput) {
+          dom.codeInput.selectionStart = 0;
+          dom.codeInput.selectionEnd = 0;
+          dom.codeInput.scrollTop = 0;
+          dom.codeInput.scrollLeft = 0;
+        }
+      } else {
+        editor.setCursor({ line: 0, ch: 0 });
+        editor.scrollTo(0, 0);
+      }
       dom.previewPane.scrollTop = 0;
       dom.previewPane.scrollLeft = 0;
     }
 
     updateCursor();
-    if (state.mode !== 'edit') scheduleRender(true);
+    if (kind !== 'code' && state.mode !== 'edit') scheduleRender(true);
 
     sendUiState();
     native.send('changed', { dirty: false });
 
     window.requestAnimationFrame(() => {
+      if (kind === 'code') {
+        renderCodeHighlight();
+        ensureCodeHighlighter().then(() => {
+          window.requestAnimationFrame(() => hideDocumentLoading(load));
+        });
+        if (state.mode === 'edit' && dom.codeInput) dom.codeInput.focus();
+        return;
+      }
       editor.refresh();
       if (state.mode === 'edit') editor.focus();
       else if (state.mode === 'preview') dom.previewPane.focus();
       else editor.focus();
+      window.requestAnimationFrame(() => hideDocumentLoading(load));
     });
   },
 
@@ -7406,7 +7947,7 @@ window.mdtool = {
     if (state.pendingSave) {
       state.savedText = state.pendingSave.text;
     } else {
-      state.savedText = editor.getValue();
+      state.savedText = currentText();
     }
     state.pendingSave = null;
 
@@ -7417,8 +7958,15 @@ window.mdtool = {
           ? 'todo'
           : data.kind === 'dot'
             ? 'dot'
-            : (data.kind === 'markdown' ? 'markdown' : state.kind);
+            : data.kind === 'code'
+              ? 'code'
+              : (data.kind === 'markdown' ? 'markdown' : state.kind);
     const kindChanged = nextKind !== state.kind;
+    if (data.encoding) {
+      state.codeEncoding = data.encoding;
+    }
+    if (data.language) state.codeLanguage = data.language;
+    updateCodeControls();
 
     if (data.path) {
       state.docPath = data.path;
@@ -7436,7 +7984,7 @@ window.mdtool = {
       clearCsvFilters();
       clearCsvSelection();
     }
-    state.dirty = editor.getValue() !== state.savedText;
+    state.dirty = currentText() !== state.savedText;
     updateDirtyUI();
     dom.banner.hidden = true;
     native.send('changed', { dirty: state.dirty });
@@ -7450,7 +7998,7 @@ window.mdtool = {
   },
 
   getContent(forSave) {
-    const text = editor.getValue();
+    const text = currentText();
     if (forSave === true) state.pendingSave = { text, rev: state.rev };
     return JSON.stringify({ text, rev: state.rev });
   },
@@ -7496,6 +8044,11 @@ window.mdtool = {
   },
 
   undo() {
+    if (state.kind === 'code' && dom.codeInput) {
+      dom.codeInput.focus();
+      document.execCommand('undo');
+      return;
+    }
     const active = document.activeElement;
     if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') &&
         !active.closest('.CodeMirror')) {
@@ -7508,6 +8061,11 @@ window.mdtool = {
   },
 
   redo() {
+    if (state.kind === 'code' && dom.codeInput) {
+      dom.codeInput.focus();
+      document.execCommand('redo');
+      return;
+    }
     const active = document.activeElement;
     if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') &&
         !active.closest('.CodeMirror')) {
@@ -7520,6 +8078,11 @@ window.mdtool = {
   },
 
   selectAll() {
+    if (state.kind === 'code' && dom.codeInput) {
+      dom.codeInput.focus();
+      dom.codeInput.select();
+      return;
+    }
     const active = document.activeElement;
     if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
       active.select();
@@ -7546,6 +8109,7 @@ window.mdtool = {
 
   showWelcome() {
     showWelcomeScreen();
+    hideDocumentLoading({ token: documentLoadToken, started: performance.now() - 1000 });
   },
 
   externalChange(payload) {
@@ -7564,6 +8128,10 @@ window.mdtool = {
   async sendExport() {
     if (!state.hasDoc) {
       showToast('There is no document to export', 'error');
+      return;
+    }
+    if (state.kind === 'code') {
+      showToast('Code files cannot be exported as HTML', 'error');
       return;
     }
     if (state.kind === 'dot') {
@@ -7654,7 +8222,11 @@ window.mdtool = {
   },
 
   focusEditor() {
-    if (editor) editor.focus();
+    if (state.kind === 'code' && dom.codeInput) {
+      dom.codeInput.focus();
+    } else if (editor) {
+      editor.focus();
+    }
   },
 
   _debug() {
@@ -7723,7 +8295,11 @@ function setupKeyboard() {
         native.send(event.shiftKey ? 'save-as-request' : 'save-request');
         return;
       }
-      if (lower === 'o') { event.preventDefault(); native.send('open-request'); return; }
+      if (lower === 'o') {
+        event.preventDefault();
+        native.send(event.shiftKey ? 'open-folder-request' : 'open-request');
+        return;
+      }
       if (lower === 'n') { event.preventDefault(); openNewDocumentPicker(); return; }
       if (lower === 't') { event.preventDefault(); native.send('new-tab-request'); return; }
       if (lower === 'r') { event.preventDefault(); native.send('reload-request'); return; }
@@ -7799,7 +8375,23 @@ function cacheDom() {
   dom.statusDirty = document.getElementById('status-dirty');
   dom.statusStats = document.getElementById('status-stats');
   dom.statusRead = document.getElementById('status-read');
+  dom.codeLanguage = document.getElementById('code-language');
+  dom.codeEncoding = document.getElementById('code-encoding');
+  dom.codeEncodingWrap = document.getElementById('code-encoding-wrap');
+  dom.codeEncodingLabel = document.getElementById('code-encoding-label');
+  dom.codeEncodingMenu = document.getElementById('code-encoding-menu');
+  dom.codeWrap = document.getElementById('code-wrap');
+  dom.codeWhitespace = document.getElementById('code-whitespace');
+  dom.codeSep = document.getElementById('code-sep');
+  dom.codeEditor = document.getElementById('code-editor');
+  dom.codeInput = document.getElementById('code-input');
+  dom.codeHighlight = document.getElementById('code-highlight');
+  dom.codeHighlightCode = document.getElementById('code-highlight-code');
+  dom.codeGutter = document.getElementById('code-gutter');
+  dom.codeGutterInner = document.getElementById('code-gutter-inner');
+  dom.openFolder = document.getElementById('open-folder');
   dom.toastHost = document.getElementById('toast-host');
+  dom.docLoading = document.getElementById('doc-loading');
   dom.lightbox = document.getElementById('lightbox');
   dom.viewerStage = document.getElementById('viewer-stage');
   dom.viewerContent = document.getElementById('viewer-content');
@@ -7862,6 +8454,8 @@ function boot() {
   state.split = parseFloat(stored(STORE.split, '50')) || 50;
   state.zoom = parseFloat(stored(STORE.zoom, '1')) || 1;
   state.autosave = stored(STORE.autosave, '1') !== '0';
+  state.codeWrap = stored(STORE.codeWrap, '0') === '1';
+  state.codeWhitespace = stored(STORE.codeWhitespace, '0') === '1';
 
   createEditor();
   setupDivider();
@@ -7869,6 +8463,7 @@ function boot() {
   setupKeyboard();
   setupChrome();
   setupCsvSettings();
+  setupCodeControls();
   setupCsvChart();
   setupCsvFilters();
   setupDotControls();
@@ -7881,6 +8476,9 @@ function boot() {
   updateDirtyUI();
 
   dom.openWelcome.addEventListener('click', () => native.send('open-request'));
+  if (dom.openFolder) {
+    dom.openFolder.addEventListener('click', () => native.send('open-folder-request'));
+  }
 
   dom.bannerReload.addEventListener('click', () => {
     native.send('reload-request');

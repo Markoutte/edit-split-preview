@@ -1,7 +1,7 @@
 //! Small file helpers shared by the window and the exporter.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
@@ -47,6 +47,286 @@ pub fn is_todoish(path: &Path) -> bool {
 
 pub fn is_supported(path: &Path) -> bool {
     is_markdownish(path) || is_csvish(path) || is_todoish(path) || is_dotish(path)
+}
+
+/// Markdown source files proper. `.txt` is deliberately excluded: outside a
+/// project folder it keeps its historic Markdown treatment, but inside one it
+/// opens as plain text.
+pub fn is_markdown_source(path: &Path) -> bool {
+    let name = path.to_string_lossy().to_lowercase();
+    [".md", ".markdown", ".mdown", ".mkd", ".mdx"]
+        .iter()
+        .any(|ext| name.ends_with(ext))
+}
+
+/// CodeMirror MIME type for a source file, or `"text"` for plain text.
+pub fn language_for(path: &Path) -> &'static str {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if name == "dockerfile" || name.starts_with("dockerfile.") {
+        return "text/x-dockerfile";
+    }
+    if name == "cmakelists.txt" {
+        return "text/x-cmake";
+    }
+    if name == "makefile" || name == "gnumakefile" {
+        return "text";
+    }
+    let extension = path
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "js" | "mjs" | "cjs" => "text/javascript",
+        "jsx" => "text/jsx",
+        "ts" => "application/typescript",
+        "tsx" => "application/typescript",
+        "json" | "jsonc" | "json5" => "application/json",
+        "html" | "htm" | "xhtml" | "svelte" | "vue" => "text/html",
+        "xml" | "svg" | "xsd" | "xsl" | "xslt" | "plist" => "application/xml",
+        "css" | "scss" | "sass" | "less" => "text/css",
+        "py" | "pyw" | "pyi" | "cython" | "pyx" => "text/x-python",
+        "rs" => "text/x-rustsrc",
+        "go" => "text/x-go",
+        "c" => "text/x-csrc",
+        "h" => "text/x-csrc",
+        "cc" | "cpp" | "cxx" | "c++" | "hh" | "hpp" | "hxx" | "h++" => "text/x-c++src",
+        "m" | "mm" => "text/x-objectivec",
+        "cs" => "text/x-csharp",
+        "java" => "text/x-java",
+        "kt" | "kts" => "text/x-kotlin",
+        "scala" | "sc" => "text/x-scala",
+        "swift" => "text/x-swift",
+        "php" | "phtml" => "application/x-httpd-php",
+        "rb" | "rake" | "gemspec" => "text/x-ruby",
+        "lua" => "text/x-lua",
+        "sh" | "bash" | "zsh" | "fish" | "ksh" => "text/x-sh",
+        "sql" => "text/x-sql",
+        "yml" | "yaml" => "text/x-yaml",
+        "toml" => "text/x-toml",
+        "ini" | "cfg" | "conf" | "properties" | "env" => "text/x-properties",
+        "diff" | "patch" => "text/x-diff",
+        "cmake" => "text/x-cmake",
+        "r" | "rmd" => "text/x-rsrc",
+        "md" | "markdown" | "mdown" | "mkd" | "mdx" => "text/markdown",
+        ep if ep.is_empty() => "text",
+        _ => "text",
+    }
+}
+
+/// Extensions and file names that are usually readable text. The check is a
+/// hint for the project tree; `is_probably_text_file` decides from content.
+pub fn looks_like_text_name(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if matches!(
+        name.as_str(),
+        "dockerfile"
+            | "makefile"
+            | "gnumakefile"
+            | "cmakelists.txt"
+            | "readme"
+            | "license"
+            | "copying"
+            | "changelog"
+            | "authors"
+            | "todo"
+            | "makefile.am"
+    ) {
+        return true;
+    }
+    if name.starts_with('.') {
+        return true;
+    }
+    let extension = path
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if extension.is_empty() {
+        return true;
+    }
+    matches!(
+        extension.as_str(),
+        "md" | "markdown"
+            | "mdown"
+            | "mkd"
+            | "mdx"
+            | "txt"
+            | "text"
+            | "log"
+            | "csv"
+            | "tsv"
+            | "tab"
+            | "todo"
+            | "todotxt"
+            | "dot"
+            | "gv"
+            | "js"
+            | "mjs"
+            | "cjs"
+            | "jsx"
+            | "ts"
+            | "tsx"
+            | "json"
+            | "jsonc"
+            | "json5"
+            | "html"
+            | "htm"
+            | "xhtml"
+            | "svelte"
+            | "vue"
+            | "xml"
+            | "svg"
+            | "xsd"
+            | "xsl"
+            | "xslt"
+            | "plist"
+            | "css"
+            | "scss"
+            | "sass"
+            | "less"
+            | "py"
+            | "pyw"
+            | "pyi"
+            | "pyx"
+            | "rs"
+            | "go"
+            | "c"
+            | "h"
+            | "cc"
+            | "cpp"
+            | "cxx"
+            | "hpp"
+            | "hh"
+            | "hxx"
+            | "m"
+            | "mm"
+            | "cs"
+            | "java"
+            | "kt"
+            | "kts"
+            | "scala"
+            | "swift"
+            | "php"
+            | "rb"
+            | "rake"
+            | "lua"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "fish"
+            | "ksh"
+            | "sql"
+            | "yml"
+            | "yaml"
+            | "toml"
+            | "ini"
+            | "cfg"
+            | "conf"
+            | "properties"
+            | "env"
+            | "diff"
+            | "patch"
+            | "cmake"
+            | "r"
+            | "rmd"
+            | "lock"
+            | "sum"
+            | "mod"
+            | "astro"
+            | "gradle"
+            | "sbt"
+            | "tf"
+            | "tfvars"
+            | "hcl"
+            | "proto"
+            | "graphql"
+            | "gql"
+            | "ipynb"
+            | "rego"
+            | "nim"
+            | "zig"
+            | "dart"
+            | "ex"
+            | "exs"
+            | "erl"
+            | "hrl"
+            | "fs"
+            | "fsx"
+            | "fsi"
+            | "clj"
+            | "cljs"
+            | "cljc"
+            | "edn"
+            | "elm"
+            | "hx"
+            | "jl"
+            | "ps1"
+            | "psm1"
+            | "bat"
+            | "cmd"
+            | "vbs"
+            | "asm"
+            | "s"
+            | "tex"
+            | "bib"
+            | "org"
+            | "rst"
+            | "adoc"
+            | "csproj"
+            | "sln"
+            | "xaml"
+    )
+}
+
+/// Cheap binary sniffing for files opened from the project tree.
+pub fn is_probably_text_file(path: &Path) -> bool {
+    if !looks_like_text_name(path) {
+        return false;
+    }
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut buffer = [0u8; 8192];
+    let read = file.read(&mut buffer).unwrap_or(0);
+    let data = &buffer[..read];
+    if data.is_empty() {
+        return true;
+    }
+    if data.starts_with(&[0xEF, 0xBB, 0xBF])
+        || data.starts_with(&[0xFF, 0xFE])
+        || data.starts_with(&[0xFE, 0xFF])
+    {
+        return true;
+    }
+    if data.len() >= 4 {
+        let half = data.len() / 2;
+        let even_zero = data.iter().step_by(2).filter(|&&byte| byte == 0).count();
+        let odd_zero = data
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .filter(|&&byte| byte == 0)
+            .count();
+        if odd_zero * 10 >= half * 8 && even_zero * 10 <= half {
+            return true;
+        }
+        if even_zero * 10 >= half * 8 && odd_zero * 10 <= half {
+            return true;
+        }
+    }
+    if data.contains(&0) {
+        return false;
+    }
+    let controls = data
+        .iter()
+        .filter(|&&byte| byte < 0x09 || (byte > 0x0D && byte < 0x20) || byte == 0x7F)
+        .count();
+    controls * 100 <= data.len() * 5
 }
 
 pub fn document_kind(path: Option<&Path>) -> &'static str {
@@ -254,20 +534,138 @@ pub fn read_text(path: &Path) -> io::Result<(String, bool)> {
     Ok(decode_bytes(&data))
 }
 
-/// Atomically write UTF-8 text, preserving the mode of existing files.
-pub fn write_text(path: &Path, text: &str) -> io::Result<()> {
+/// Decode text and report the encoding so a code document can be saved back
+/// unchanged. Unknown high bytes fall back to Latin-1 instead of replacement
+/// characters, which keeps such files lossless when they are written again.
+pub fn read_text_with_encoding(path: &Path) -> io::Result<(String, &'static str)> {
+    let data = fs::read(path)?;
+    Ok(decode_text(&data))
+}
+
+fn utf16_without_bom(data: &[u8]) -> Option<&'static str> {
+    if data.len() < 4 || data.len() % 2 != 0 {
+        return None;
+    }
+    let half = data.len() / 2;
+    let even_zero = data.iter().step_by(2).filter(|&&byte| byte == 0).count();
+    let odd_zero = data
+        .iter()
+        .skip(1)
+        .step_by(2)
+        .filter(|&&byte| byte == 0)
+        .count();
+    if odd_zero * 10 >= half * 8 && even_zero * 10 <= half {
+        Some("utf-16le")
+    } else if even_zero * 10 >= half * 8 && odd_zero * 10 <= half {
+        Some("utf-16be")
+    } else {
+        None
+    }
+}
+
+pub fn decode_text(data: &[u8]) -> (String, &'static str) {
+    if data.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return (
+            String::from_utf8_lossy(&data[3..]).into_owned(),
+            "utf-8-bom",
+        );
+    }
+    if data.starts_with(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = data[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .collect();
+        return (String::from_utf16_lossy(&units), "utf-16le");
+    }
+    if data.starts_with(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = data[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_be_bytes(*pair))
+            .collect();
+        return (String::from_utf16_lossy(&units), "utf-16be");
+    }
+    if let Some(encoding) = utf16_without_bom(data) {
+        let units: Vec<u16> = data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| {
+                if encoding == "utf-16le" {
+                    u16::from_le_bytes(*pair)
+                } else {
+                    u16::from_be_bytes(*pair)
+                }
+            })
+            .collect();
+        return (String::from_utf16_lossy(&units), encoding);
+    }
+    match String::from_utf8(data.to_vec()) {
+        Ok(text) => (text, "utf-8"),
+        Err(_) => (
+            data.iter().map(|&byte| byte as char).collect::<String>(),
+            "latin1",
+        ),
+    }
+}
+
+/// Encode text in one of the encodings offered by the code view.
+pub fn encode_text(text: &str, encoding: &str) -> Vec<u8> {
+    match encoding {
+        "utf-8-bom" => {
+            let mut out = vec![0xEF, 0xBB, 0xBF];
+            out.extend_from_slice(text.as_bytes());
+            out
+        }
+        "utf-16le" => {
+            let mut out = vec![0xFF, 0xFE];
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&unit.to_le_bytes());
+            }
+            out
+        }
+        "utf-16be" => {
+            let mut out = vec![0xFE, 0xFF];
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&unit.to_be_bytes());
+            }
+            out
+        }
+        "latin1" => text
+            .chars()
+            .map(|ch| if (ch as u32) <= 0xFF { ch as u8 } else { b'?' })
+            .collect(),
+        _ => text.as_bytes().to_vec(),
+    }
+}
+
+/// Atomically write bytes, preserving the mode of existing files.
+pub fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let mut temp = tempfile::Builder::new()
         .prefix(".mdview-")
         .suffix(".tmp")
         .tempfile_in(parent)?;
-    temp.write_all(text.as_bytes())?;
+    temp.write_all(bytes)?;
     temp.as_file_mut().sync_all()?;
     if let Ok(metadata) = fs::metadata(path) {
         let _ = temp.as_file().set_permissions(metadata.permissions());
     }
     temp.persist(path).map_err(|error| error.error)?;
     Ok(())
+}
+
+/// Atomically write UTF-8 text, preserving the mode of existing files.
+pub fn write_text(path: &Path, text: &str) -> io::Result<()> {
+    write_bytes(path, text.as_bytes())
+}
+
+/// Atomic save using the encoding selected in a code document.
+pub fn write_text_with_encoding(path: &Path, text: &str, encoding: &str) -> io::Result<()> {
+    write_bytes(path, &encode_text(text, encoding))
 }
 
 /// Normalize to LF for the editor, remembering the original style.
@@ -526,5 +924,52 @@ mod tests {
             normalize_newlines("a\nb\n"),
             ("a\nb\n".to_string(), "\n".to_string())
         );
+    }
+
+    #[test]
+    fn code_languages_follow_the_extension() {
+        assert_eq!(language_for(Path::new("/tmp/main.rs")), "text/x-rustsrc");
+        assert_eq!(
+            language_for(Path::new("/tmp/app.ts")),
+            "application/typescript"
+        );
+        assert_eq!(language_for(Path::new("/tmp/index.html")), "text/html");
+        assert_eq!(
+            language_for(Path::new("/tmp/data.json")),
+            "application/json"
+        );
+        assert_eq!(language_for(Path::new("/tmp/notes.txt")), "text");
+        assert_eq!(
+            language_for(Path::new("/tmp/Dockerfile")),
+            "text/x-dockerfile"
+        );
+        assert!(is_markdown_source(Path::new("/tmp/notes.md")));
+        assert!(!is_markdown_source(Path::new("/tmp/notes.txt")));
+    }
+
+    #[test]
+    fn encodings_round_trip() {
+        for encoding in ["utf-8", "utf-8-bom", "utf-16le", "utf-16be", "latin1"] {
+            let text = if encoding == "latin1" {
+                "café\n"
+            } else {
+                "hello — world\n"
+            };
+            let bytes = encode_text(text, encoding);
+            let (decoded, detected) = decode_text(&bytes);
+            assert_eq!(decoded, text, "encoding {encoding} did not round-trip");
+            assert_eq!(detected, encoding);
+        }
+    }
+
+    #[test]
+    fn binary_files_are_not_mistaken_for_text() {
+        let directory = tempfile::tempdir().unwrap();
+        let text = directory.path().join("notes.txt");
+        let binary = directory.path().join("image.bin");
+        std::fs::write(&text, b"hello\nworld\n").unwrap();
+        std::fs::write(&binary, [0u8, 1, 2, 3, 0, 4]).unwrap();
+        assert!(is_probably_text_file(&text));
+        assert!(!is_probably_text_file(&binary));
     }
 }

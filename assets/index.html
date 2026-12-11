@@ -82,6 +82,7 @@
       <h1>ESP</h1>
       <p class="welcome-sub">A fast, native place to read and edit Markdown, CSV, todo.txt and DOT —<br>with live diagrams, math, tables and split preview.</p>
       <button id="open-welcome" class="primary-btn" type="button">Open a file…</button>
+      <button id="open-folder" class="secondary-btn" type="button">Open a folder…</button>
       <p class="welcome-drop">or drop a Markdown, CSV, todo.txt or DOT file anywhere</p>
 
       <div id="recents-block" class="recents" hidden>
@@ -110,6 +111,17 @@
     <div id="split">
       <section id="editor-pane" aria-label="Document editor">
         <div id="editor"></div>
+        <div id="code-editor" class="code-editor" hidden>
+          <div id="code-gutter" class="code-gutter" aria-hidden="true">
+            <div id="code-gutter-inner" class="code-gutter-inner"></div>
+          </div>
+          <div class="code-surface">
+            <pre id="code-highlight" class="code-highlight hljs" aria-hidden="true"><code id="code-highlight-code" class="hljs"></code></pre>
+            <textarea id="code-input" class="code-input" spellcheck="false" autocomplete="off"
+                      autocapitalize="off" autocorrect="off" wrap="off"
+                      aria-label="Code editor"></textarea>
+          </div>
+        </div>
       </section>
       <div id="divider" role="separator" tabindex="0"
            aria-orientation="vertical" aria-label="Resize panes"
@@ -122,8 +134,25 @@
       <span id="status-pos">Ln 1, Col 1</span>
       <span id="status-dirty" class="status-dirty" hidden>Unsaved</span>
       <span class="status-spacer"></span>
+      <span id="code-language" class="status-code-lang" hidden>Text</span>
+      <span id="code-encoding-wrap" class="status-menu-wrap" hidden>
+        <button id="code-encoding" class="status-select" type="button" title="File encoding"
+                aria-haspopup="listbox" aria-expanded="false">
+          <span id="code-encoding-label">UTF-8</span>
+        </button>
+        <div id="code-encoding-menu" class="status-menu" role="listbox" aria-label="File encoding" hidden>
+          <button type="button" role="option" data-encoding="utf-8">UTF-8</button>
+          <button type="button" role="option" data-encoding="utf-8-bom">UTF-8 with BOM</button>
+          <button type="button" role="option" data-encoding="utf-16le">UTF-16 LE</button>
+          <button type="button" role="option" data-encoding="utf-16be">UTF-16 BE</button>
+          <button type="button" role="option" data-encoding="latin1">ISO-8859-1</button>
+        </div>
+      </span>
+      <button id="code-whitespace" class="status-btn" type="button" title="Show spaces and tabs" aria-pressed="false" hidden>Whitespace</button>
+      <button id="code-wrap" class="status-btn" type="button" title="Wrap long lines" aria-pressed="false" hidden>Wrap</button>
+      <span class="status-sep" id="code-sep" aria-hidden="true" hidden>·</span>
       <span id="status-stats">0 words</span>
-      <span class="status-sep" aria-hidden="true">·</span>
+      <span id="status-read-sep" class="status-sep" aria-hidden="true">·</span>
       <span id="status-read">Markdown</span>
       <button id="dot-layout-btn" class="status-btn" type="button" hidden
               aria-haspopup="dialog" aria-expanded="false" aria-controls="dot-layout-panel"
@@ -176,6 +205,10 @@
   </main>
 
   <div id="toast-host" class="toast-host" aria-live="polite"></div>
+
+  <div id="doc-loading" class="doc-loading" role="status" aria-label="Loading document" hidden>
+    <div class="doc-loading-spinner" aria-hidden="true"></div>
+  </div>
 
   <div id="csv-panel" class="csv-panel" hidden role="dialog" aria-label="CSV settings">
     <div class="csv-panel-head">
@@ -352,6 +385,7 @@
             <div><dt><kbd>Ctrl</kbd> <kbd>N</kbd></dt><dd>New document…</dd></div>
             <div><dt><kbd>Ctrl</kbd> <kbd>T</kbd></dt><dd>New tab</dd></div>
             <div><dt><kbd>Ctrl</kbd> <kbd>O</kbd></dt><dd>Open file</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>O</kbd></dt><dd>Open folder</dd></div>
             <div><dt><kbd>Ctrl</kbd> <kbd>S</kbd></dt><dd>Save</dd></div>
             <div><dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>S</kbd></dt><dd>Save as…</dd></div>
             <div><dt><kbd>Ctrl</kbd> <kbd>W</kbd></dt><dd>Close window</dd></div>

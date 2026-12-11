@@ -103,6 +103,26 @@ network access required.
 
 ![Markdown and CSV documents open in tabs](docs/tabs.png)
 
+**Project folders (Linux)**
+- **Open Folder…** (<kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>O</kbd>) opens a
+  folder as a project in its own window. Project windows are independent from
+  the ordinary document window, and each folder gets exactly one window;
+  asking for a folder that is already open brings that window forward.
+- A collapsible file browser sits on the left. Click the sidebar icon in the
+  header to hide or show it. Folders load lazily when expanded, and the folder
+  name/refresh actions live at the top of the tree.
+- Markdown, CSV, todo.txt and Graphviz DOT files keep their rich views. Every
+  other readable text or source file opens in a plain code view with local
+  syntax highlighting, line numbers and no split preview. Choose the encoding,
+  toggle visible whitespace and wrap long lines from the status bar. Common
+  languages (JavaScript/TypeScript/JSX, HTML, CSS, JSON, XML, Python, Rust,
+  Go, C/C++, C#, Java, Kotlin, Swift, PHP, Ruby, Lua, Shell, SQL, YAML, TOML,
+  Diff, Dockerfile, CMake and R) are highlighted by the bundled highlight.js
+  build — no network access or external highlighter is used.
+- Encodings are detected on open (UTF-8, UTF-8 with BOM, UTF-16 LE/BE and
+  ISO-8859-1) and reused when the file is saved, so UTF-16 and Latin-1 source
+  files survive editing without being converted.
+
 **Native shell**
 - Flat, title-less header integrated with the document surface on all three
   platforms. On macOS the native traffic lights sit over a custom opaque tab
