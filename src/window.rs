@@ -1605,7 +1605,12 @@ impl Window {
     // ------------------------------------------------------------------
     // Document lifecycle
     // ------------------------------------------------------------------
-    fn document_payload(tab: &Tab, text: &str, preserve: bool) -> Value {
+    fn document_payload(
+        tab: &Tab,
+        text: &str,
+        preserve: bool,
+        project_root: Option<&Path>,
+    ) -> Value {
         let kind = tab.kind;
         let (name, base) = match &tab.path {
             Some(path) => (
@@ -1628,6 +1633,7 @@ impl Window {
             "kind": kind,
             "language": tab.language,
             "encoding": tab.encoding,
+            "projectRoot": project_root.map(|path| path.to_string_lossy().into_owned()),
         })
     }
 
@@ -1637,7 +1643,8 @@ impl Window {
             let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
                 return;
             };
-            Window::document_payload(tab, text, preserve)
+            let project = state.project.clone();
+            Window::document_payload(tab, text, preserve, project.as_deref())
         };
         Window::js_call_tab(win, id, "loadDocument", Some(payload));
     }
@@ -3179,13 +3186,35 @@ impl Window {
                     .get("uri")
                     .or_else(|| payload.get("path"))
                     .and_then(Value::as_str);
+                let preview = payload
+                    .get("preview")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 if let Some(path) = value.and_then(files::uri_to_path) {
                     if win.borrow().project.is_some() {
-                        Window::open_project_path(win, path);
+                        Window::open_project_file_mode(win, path, preview);
                     } else {
                         Window::open_path(win, path);
                     }
                 }
+            }
+            "list-dir" => {
+                let request = payload.get("id").and_then(Value::as_u64).unwrap_or(0);
+                let path = payload
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from);
+                let entries = path.as_deref().map(directory_entries).unwrap_or_default();
+                Window::js_call_tab(
+                    win,
+                    id,
+                    "projectDir",
+                    Some(json!({
+                        "id": request,
+                        "path": path.as_ref().map(|path| path.to_string_lossy().into_owned()),
+                        "entries": entries,
+                    })),
+                );
             }
             "open-external" => {
                 if let Some(uri) = payload.get("uri").and_then(Value::as_str) {
@@ -3446,6 +3475,37 @@ fn is_known_encoding(value: &str) -> bool {
         value,
         "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be" | "latin1"
     )
+}
+
+fn directory_entries(directory: &Path) -> Vec<Value> {
+    let Ok(read_dir) = std::fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<PathBuf> = read_dir.flatten().map(|entry| entry.path()).collect();
+    entries.sort_by(|a, b| {
+        let a_dir = a.is_dir();
+        let b_dir = b.is_dir();
+        let a_name = a
+            .file_name()
+            .map(|name| name.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let b_name = b
+            .file_name()
+            .map(|name| name.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        b_dir.cmp(&a_dir).then_with(|| a_name.cmp(&b_name))
+    });
+    entries
+        .into_iter()
+        .map(|path| {
+            json!({
+                "name": path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+                "path": path.to_string_lossy(),
+                "uri": files::file_uri(&path),
+                "dir": path.is_dir(),
+            })
+        })
+        .collect()
 }
 
 fn background_color(theme: &str) -> &'static str {

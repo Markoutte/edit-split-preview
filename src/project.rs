@@ -93,11 +93,14 @@ impl FileBrowser {
 
         let name_column = gtk::TreeViewColumn::new();
         let name_renderer = gtk::CellRendererText::new();
-        name_renderer.set_property("ellipsize", pango::EllipsizeMode::Middle);
-        CellLayoutExt::pack_start(&name_column, &name_renderer, true);
+        CellLayoutExt::pack_start(&name_column, &name_renderer, false);
         CellLayoutExt::add_attribute(&name_column, &name_renderer, "text", COL_NAME);
-        name_column.set_expand(true);
+        name_column.set_sizing(gtk::TreeViewColumnSizing::Fixed);
+        name_column.set_fixed_width(220);
         tree.append_column(&name_column);
+        tree.set_size_request(240, -1);
+
+        let max_name_width = std::rc::Rc::new(std::cell::Cell::new(220));
 
         let scroller = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         scroller.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
@@ -106,19 +109,28 @@ impl FileBrowser {
         scroller.add(&tree);
         widget.pack_start(&scroller, true, true, 0);
 
-        populate_root(&store, root);
+        populate_root(&store, root, &name_column, &max_name_width);
         widget.show_all();
 
         {
             let root = root.to_path_buf();
             let store = store.clone();
+            let column = name_column.clone();
+            let max_width = max_name_width.clone();
             refresh.connect_clicked(move |_| {
-                populate_root(&store, &root);
+                max_width.set(220);
+                column.set_fixed_width(220);
+                if let Some(tree) = column.tree_view() {
+                    tree.set_size_request(240, -1);
+                }
+                populate_root(&store, &root, &column, &max_width);
             });
         }
 
         {
             let store = store.clone();
+            let column = name_column.clone();
+            let max_width = max_name_width.clone();
             tree.connect_row_expanded(move |tree, iter, path| {
                 set_row_icon(&store, iter, "folder-open");
                 let is_dir = store.value(iter, COL_DIR).get::<bool>().unwrap_or(false);
@@ -130,7 +142,7 @@ impl FileBrowser {
                 if !is_dir || loaded {
                     return;
                 }
-                populate_dir(&store, iter, Path::new(&folder));
+                populate_dir(&store, iter, Path::new(&folder), &column, &max_width);
                 store.set(iter, &[(COL_LOADED as u32, &true)]);
                 // Removing the placeholder child can make GTK collapse the row;
                 // expand it again now that the real entries are in the model.
@@ -224,24 +236,47 @@ fn set_row_icon(store: &gtk::TreeStore, iter: &gtk::TreeIter, icon: &str) {
     store.set(iter, &[(COL_ICON as u32, &icon)]);
 }
 
-fn populate_root(store: &gtk::TreeStore, root: &Path) {
+fn populate_root(
+    store: &gtk::TreeStore,
+    root: &Path,
+    column: &gtk::TreeViewColumn,
+    max_width: &std::rc::Rc<std::cell::Cell<i32>>,
+) {
     while let Some(iter) = store.iter_first() {
         store.remove(&iter);
     }
-    add_directory_contents(store, None, root);
+    add_directory_contents(store, None, root, column, max_width);
 }
 
-fn populate_dir(store: &gtk::TreeStore, parent: &gtk::TreeIter, path: &Path) {
+fn populate_dir(
+    store: &gtk::TreeStore,
+    parent: &gtk::TreeIter,
+    path: &Path,
+    column: &gtk::TreeViewColumn,
+    max_width: &std::rc::Rc<std::cell::Cell<i32>>,
+) {
     while let Some(child) = store.iter_children(Some(parent)) {
         store.remove(&child);
     }
-    add_directory_contents(store, Some(parent), path);
+    add_directory_contents(store, Some(parent), path, column, max_width);
+}
+
+fn tree_depth(store: &gtk::TreeStore, iter: &gtk::TreeIter) -> i32 {
+    let mut depth = 0;
+    let mut current = iter.clone();
+    while let Some(parent) = store.iter_parent(&current) {
+        depth += 1;
+        current = parent;
+    }
+    depth
 }
 
 fn add_directory_contents(
     store: &gtk::TreeStore,
     parent: Option<&gtk::TreeIter>,
     directory: &Path,
+    column: &gtk::TreeViewColumn,
+    max_width: &std::rc::Rc<std::cell::Cell<i32>>,
 ) {
     let Ok(read_dir) = std::fs::read_dir(directory) else {
         return;
@@ -260,12 +295,23 @@ fn add_directory_contents(
             .unwrap_or_default();
         b_dir.cmp(&a_dir).then_with(|| a_name.cmp(&b_name))
     });
+    let depth = parent
+        .map(|parent| tree_depth(store, parent) + 1)
+        .unwrap_or(0);
 
     for path in entries {
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let estimated = 100 + depth * 16 + name.chars().count() as i32 * 8;
+        if estimated > max_width.get() {
+            max_width.set(estimated);
+            column.set_fixed_width(estimated);
+            if let Some(tree) = column.tree_view() {
+                tree.set_size_request(estimated + 24, -1);
+            }
+        }
         let is_dir = path.is_dir();
         let icon = if is_dir { "folder" } else { file_icon(&path) };
         let row = store.append(parent);

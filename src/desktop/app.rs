@@ -597,7 +597,12 @@ impl App {
     // ------------------------------------------------------------------
     // Documents
     // ------------------------------------------------------------------
-    fn document_payload(tab: &Tab, text: &str, preserve: bool) -> Value {
+    fn document_payload(
+        tab: &Tab,
+        text: &str,
+        preserve: bool,
+        project_root: Option<&Path>,
+    ) -> Value {
         let kind = tab.kind;
         let (name, base) = match &tab.path {
             Some(path) => (
@@ -620,12 +625,13 @@ impl App {
             "kind": kind,
             "language": tab.language,
             "encoding": tab.encoding,
+            "projectRoot": project_root.map(|path| path.to_string_lossy().into_owned()),
         })
     }
 
     fn send_document(&mut self, id: u64, text: &str, preserve: bool) {
         let payload = match self.tab(id) {
-            Some(tab) => Self::document_payload(tab, text, preserve),
+            Some(tab) => Self::document_payload(tab, text, preserve, self.project.as_deref()),
             None => return,
         };
         self.js_call(id, "loadDocument", Some(payload));

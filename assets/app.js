@@ -455,6 +455,9 @@ const state = {
   projectOpen: true,
   projectSeq: 0,
   projectDirRequests: new Map(),
+  docProjectRoot: '',
+  breadcrumbMenuOpen: false,
+  breadcrumbFolder: null,
   csvSettings: null,
   csvStats: null,
   csvSort: null,
@@ -7859,6 +7862,173 @@ function setupProjectSidebar() {
 }
 
 /* ------------------------------------------------------------------ *
+ * Breadcrumbs
+ * ------------------------------------------------------------------ */
+function normalizePathText(value) {
+  return String(value || '')
+    .replace(/\\/g, '/')
+    .replace(/\/+$/, '');
+}
+
+function projectRelativeParts(root, path) {
+  const base = normalizePathText(root);
+  const full = normalizePathText(path);
+  if (!base || !full) return null;
+  if (full === base) return { base, parts: [] };
+  if (!full.startsWith(base + '/')) return null;
+  return {
+    base,
+    parts: full
+      .slice(base.length + 1)
+      .split('/')
+      .filter(Boolean),
+  };
+}
+
+function hideBreadcrumbs() {
+  if (dom.breadcrumbs) dom.breadcrumbs.hidden = true;
+  closeBreadcrumbMenu();
+}
+
+function renderBreadcrumbs() {
+  if (!dom.breadcrumbs) return;
+  const root =
+    state.docProjectRoot || (state.project ? state.project.root : '') || '';
+  if (!state.hasDoc || !state.docPath || !root) {
+    hideBreadcrumbs();
+    return;
+  }
+  const relative = projectRelativeParts(root, state.docPath);
+  if (!relative || !relative.parts.length) {
+    hideBreadcrumbs();
+    return;
+  }
+
+  dom.breadcrumbs.hidden = false;
+  dom.breadcrumbs.textContent = '';
+
+  const rootName =
+    (state.project && state.project.name) ||
+    relative.base.split('/').filter(Boolean).pop() ||
+    'Project';
+  dom.breadcrumbs.appendChild(
+    breadcrumbButton(rootName, relative.base, 'Project folder')
+  );
+
+  let accumulated = relative.base;
+  relative.parts.forEach((part, index) => {
+    accumulated += '/' + part;
+    const separator = document.createElement('span');
+    separator.className = 'crumb-sep';
+    separator.textContent = '›';
+    dom.breadcrumbs.appendChild(separator);
+    if (index === relative.parts.length - 1) {
+      const current = document.createElement('span');
+      current.className = 'crumb current';
+      current.textContent = part;
+      current.title = state.docPath;
+      dom.breadcrumbs.appendChild(current);
+      return;
+    }
+    dom.breadcrumbs.appendChild(breadcrumbButton(part, accumulated, accumulated));
+  });
+
+  closeBreadcrumbMenu();
+}
+
+function breadcrumbButton(label, path, title) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'crumb';
+  button.textContent = label;
+  button.title = title || path;
+  button.addEventListener('click', (event) => {
+    event.stopPropagation();
+    openBreadcrumbMenu(path, button);
+  });
+  return button;
+}
+
+function closeBreadcrumbMenu() {
+  state.breadcrumbMenuOpen = false;
+  state.breadcrumbFolder = null;
+  if (dom.breadcrumbMenu) dom.breadcrumbMenu.hidden = true;
+}
+
+function positionBreadcrumbMenu(anchor) {
+  if (!dom.appMain || !dom.breadcrumbMenu || !anchor) return;
+  const main = dom.appMain.getBoundingClientRect();
+  const rect = anchor.getBoundingClientRect();
+  const menu = dom.breadcrumbMenu;
+  menu.style.left = '0px';
+  menu.style.bottom = '0px';
+  const width = menu.offsetWidth;
+  let left = rect.left - main.left;
+  left = Math.max(8, Math.min(left, Math.max(8, main.width - width - 8)));
+  const bottom = main.bottom - rect.top + 6;
+  menu.style.left = left + 'px';
+  menu.style.bottom = bottom + 'px';
+}
+
+function openBreadcrumbMenu(folder, anchor) {
+  if (!dom.breadcrumbMenu) return;
+  state.breadcrumbMenuOpen = true;
+  state.breadcrumbFolder = folder;
+  dom.breadcrumbMenu.hidden = false;
+  dom.breadcrumbMenu.textContent = '';
+  const loading = document.createElement('div');
+  loading.className = 'breadcrumb-empty';
+  loading.textContent = 'Loading…';
+  dom.breadcrumbMenu.appendChild(loading);
+  positionBreadcrumbMenu(anchor);
+
+  requestProjectDir(folder, (entries) => {
+    if (!state.breadcrumbMenuOpen || state.breadcrumbFolder !== folder) return;
+    dom.breadcrumbMenu.textContent = '';
+    const files = (entries || []).filter((entry) => !entry.dir);
+    if (!files.length) {
+      const empty = document.createElement('div');
+      empty.className = 'breadcrumb-empty';
+      empty.textContent = 'No files in this folder';
+      dom.breadcrumbMenu.appendChild(empty);
+    } else {
+      for (const entry of files) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = entry.name || entry.path;
+        button.title = entry.path || '';
+        button.addEventListener('click', () => {
+          closeBreadcrumbMenu();
+          native.send('open-path', { path: entry.path, preview: true });
+        });
+        dom.breadcrumbMenu.appendChild(button);
+      }
+    }
+    positionBreadcrumbMenu(anchor);
+  });
+}
+
+function setupBreadcrumbs() {
+  if (!dom.breadcrumbMenu) return;
+  document.addEventListener('pointerdown', (event) => {
+    if (dom.breadcrumbMenu.hidden) return;
+    if (dom.breadcrumbMenu.contains(event.target)) return;
+    if (event.target.closest && event.target.closest('.crumb')) return;
+    closeBreadcrumbMenu();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || dom.breadcrumbMenu.hidden) return;
+    event.preventDefault();
+    closeBreadcrumbMenu();
+  });
+  window.addEventListener('resize', () => {
+    if (dom.breadcrumbMenu && !dom.breadcrumbMenu.hidden) {
+      closeBreadcrumbMenu();
+    }
+  });
+}
+
+/* ------------------------------------------------------------------ *
  * Welcome
  * ------------------------------------------------------------------ */
 function renderRecents(recents) {
@@ -7891,6 +8061,7 @@ function renderRecents(recents) {
  * ------------------------------------------------------------------ */
 function showWelcomeScreen() {
   if (state.hasDoc) return;
+  hideBreadcrumbs();
   if (bootRevealTimer !== null) {
     clearTimeout(bootRevealTimer);
     bootRevealTimer = null;
@@ -8017,6 +8188,8 @@ window.mdtool = {
     state.taskFocus = null;
     state.docPath = data.path || null;
     state.docName = data.name || 'Untitled';
+    state.docProjectRoot =
+      data.projectRoot || (state.project ? state.project.root : '') || '';
     state.baseHref = data.baseHref || state.cwdHref || '';
     dom.base.href = state.baseHref;
     const kind =
@@ -8097,6 +8270,7 @@ window.mdtool = {
     }
 
     updateCursor();
+    renderBreadcrumbs();
     if (kind !== 'code' && state.mode !== 'edit') scheduleRender(true);
 
     sendUiState();
@@ -8152,11 +8326,13 @@ window.mdtool = {
     if (data.path) {
       state.docPath = data.path;
       state.docName = data.name || state.docName;
+      if (data.projectRoot) state.docProjectRoot = data.projectRoot;
       if (data.baseHref) {
         state.baseHref = data.baseHref;
         dom.base.href = data.baseHref;
       }
     }
+    renderBreadcrumbs();
 
     if (kindChanged) {
       setDocumentKind(nextKind);
@@ -8576,6 +8752,9 @@ function cacheDom() {
   dom.projectCollapse = document.getElementById('project-collapse');
   dom.projectExpand = document.getElementById('project-expand');
   dom.projectRefresh = document.getElementById('project-refresh');
+  dom.appMain = document.getElementById('app-main');
+  dom.breadcrumbs = document.getElementById('breadcrumbs');
+  dom.breadcrumbMenu = document.getElementById('breadcrumb-menu');
   dom.openFolder = document.getElementById('open-folder');
   dom.toastHost = document.getElementById('toast-host');
   dom.docLoading = document.getElementById('doc-loading');
@@ -8653,6 +8832,7 @@ function boot() {
   setupCsvSettings();
   setupCodeControls();
   setupProjectSidebar();
+  setupBreadcrumbs();
   setupCsvChart();
   setupCsvFilters();
   setupDotControls();
