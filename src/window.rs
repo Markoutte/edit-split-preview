@@ -27,6 +27,13 @@ pub type SharedWindow = Rc<RefCell<Window>>;
 type SaveThen = Option<Box<dyn FnOnce(bool)>>;
 type ActionCallback = fn(&SharedWindow);
 
+#[derive(Clone, Copy)]
+struct WindowGeometry {
+    width: i32,
+    height: i32,
+    position: Option<(i32, i32)>,
+}
+
 #[derive(Clone)]
 enum PendingDoc {
     Path(PathBuf),
@@ -82,6 +89,7 @@ pub struct Window {
     closing: bool,
     force_close: bool,
     syncing_modes: bool,
+    geometry: WindowGeometry,
 }
 
 impl Window {
@@ -92,8 +100,16 @@ impl Window {
         restore_session: bool,
     ) -> SharedWindow {
         let system_theme = detect_system_theme();
+        let saved_geometry = load_saved_window_geometry().unwrap_or(WindowGeometry {
+            width: 1180,
+            height: 800,
+            position: None,
+        });
         let window = gtk::ApplicationWindow::new(app);
-        window.set_default_size(1180, 800);
+        window.set_default_size(saved_geometry.width, saved_geometry.height);
+        if let Some((x, y)) = saved_geometry.position {
+            window.move_(x, y);
+        }
         window.set_size_request(620, 460);
         window.set_title(APP_NAME);
         window.style_context().add_class("flat-window");
@@ -216,6 +232,7 @@ impl Window {
             closing: false,
             force_close: false,
             syncing_modes: false,
+            geometry: saved_geometry,
         }));
 
         {
@@ -279,6 +296,34 @@ impl Window {
         }
         {
             let weak = Rc::downgrade(&shared);
+            window.connect_configure_event(move |window, _| {
+                if !window_maximized_or_fullscreen(window) {
+                    // Use the GtkWindow size instead of the configure event
+                    // geometry: under client-side decorations the event includes
+                    // the titlebar, so restoring it with set_default_size()
+                    // makes the window grow on every launch.
+                    let (width, height) = window.size();
+                    // frame_extents() returns the position gtk_window_move()
+                    // expects. gtk_window_get_position() adds the client-side
+                    // decoration offset, which would drift every launch.
+                    let position = window.window().map(|gdk_window| {
+                        let frame = gdk_window.frame_extents();
+                        (frame.x(), frame.y())
+                    });
+                    if width > 0 && height > 0 {
+                        if let Some(win) = weak.upgrade() {
+                            let mut state = win.borrow_mut();
+                            state.geometry.width = width;
+                            state.geometry.height = height;
+                            state.geometry.position = position;
+                        }
+                    }
+                }
+                false
+            });
+        }
+        {
+            let weak = Rc::downgrade(&shared);
             for (mode, button) in shared.borrow().mode_buttons.clone() {
                 let weak = weak.clone();
                 button.connect_clicked(move |button| {
@@ -327,6 +372,7 @@ impl Window {
             let weak = Rc::downgrade(&shared);
             window.connect_destroy(move |_| {
                 if let Some(win) = weak.upgrade() {
+                    save_window_geometry(&win);
                     let ids: Vec<u64> = win.borrow().tabs.iter().map(|tab| tab.id).collect();
                     for id in ids {
                         Window::unwatch_tab(&win, id);
@@ -2699,6 +2745,87 @@ impl Window {
             eprintln!("mdview: {text}");
         }
     }
+}
+
+const WINDOW_STATE_VERSION: u64 = 2;
+
+fn window_state_path() -> Option<PathBuf> {
+    session::state_dir().map(|dir| dir.join("window.json"))
+}
+
+/// Saved dimensions are logical pixels, so a window moved between displays with
+/// different scaling keeps a sensible size. Older files used the
+/// client-side-decoration allocation, which grew the window on every launch;
+/// they are ignored so the geometry is reset once.
+fn load_saved_window_geometry() -> Option<WindowGeometry> {
+    let text = std::fs::read_to_string(window_state_path()?).ok()?;
+    let value = serde_json::from_str::<Value>(&text).ok()?;
+    if value.get("version").and_then(Value::as_u64) != Some(WINDOW_STATE_VERSION) {
+        return None;
+    }
+    let width = value.get("width").and_then(Value::as_i64)?;
+    let height = value.get("height").and_then(Value::as_i64)?;
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let position = match (
+        value.get("x").and_then(Value::as_i64),
+        value.get("y").and_then(Value::as_i64),
+    ) {
+        (Some(x), Some(y)) => Some((clamp_position(x), clamp_position(y))),
+        _ => None,
+    };
+    Some(WindowGeometry {
+        width: width.min(10000) as i32,
+        height: height.min(10000) as i32,
+        position,
+    })
+}
+
+fn clamp_position(value: i64) -> i32 {
+    value.clamp(-100_000, 100_000) as i32
+}
+
+fn save_window_geometry(win: &SharedWindow) {
+    let geometry = win.borrow().geometry;
+    if geometry.width <= 0 || geometry.height <= 0 {
+        return;
+    }
+    let Some(path) = window_state_path() else {
+        return;
+    };
+    let payload = match geometry.position {
+        Some((x, y)) => json!({
+            "version": WINDOW_STATE_VERSION,
+            "width": geometry.width,
+            "height": geometry.height,
+            "x": x,
+            "y": y,
+        }),
+        None => json!({
+            "version": WINDOW_STATE_VERSION,
+            "width": geometry.width,
+            "height": geometry.height,
+        }),
+    };
+    let Ok(text) = serde_json::to_string_pretty(&payload) else {
+        return;
+    };
+    let _ = files::write_text(&path, &format!("{text}\n"));
+}
+
+fn window_maximized_or_fullscreen(window: &gtk::ApplicationWindow) -> bool {
+    if window.is_maximized() {
+        return true;
+    }
+    window
+        .window()
+        .map(|gdk_window| {
+            let state = gdk_window.state();
+            state.contains(gdk::WindowState::MAXIMIZED)
+                || state.contains(gdk::WindowState::FULLSCREEN)
+        })
+        .unwrap_or(false)
 }
 
 fn is_external_scheme(uri: &str) -> bool {

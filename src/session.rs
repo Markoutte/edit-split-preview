@@ -27,6 +27,16 @@ fn home_dir() -> Option<PathBuf> {
     env::var_os("HOME").map(PathBuf::from)
 }
 
+/// Per-user state folder on Linux. The window remembers its size here as well
+/// as the session.
+#[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+pub fn state_dir() -> Option<PathBuf> {
+    if let Some(dir) = env::var_os("XDG_STATE_HOME").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(dir).join("markdown-viewer"));
+    }
+    Some(home_dir()?.join(".local/state/markdown-viewer"))
+}
+
 fn store_path() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
@@ -40,10 +50,7 @@ fn store_path() -> Option<PathBuf> {
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
-        if let Some(dir) = env::var_os("XDG_STATE_HOME").filter(|value| !value.is_empty()) {
-            return Some(PathBuf::from(dir).join("markdown-viewer/session.json"));
-        }
-        Some(home_dir()?.join(".local/state/markdown-viewer/session.json"))
+        Some(state_dir()?.join("session.json"))
     }
 }
 
