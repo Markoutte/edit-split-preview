@@ -47,9 +47,9 @@ public static class WinCap {
 "@
 
 if ($ProcessId -le 0) {
-    $ProcessId = (Get-Process -Name mdview -ErrorAction SilentlyContinue | Select-Object -First 1).Id
+    $ProcessId = (Get-Process -Name esp -ErrorAction SilentlyContinue | Select-Object -First 1).Id
 }
-if ($ProcessId -le 0) { throw "No running mdview process found." }
+if ($ProcessId -le 0) { throw "No running esp process found." }
 
 # The app is per-monitor DPI aware; this process must be too or Win32 returns
 # virtualized window rectangles and PrintWindow crops the result.

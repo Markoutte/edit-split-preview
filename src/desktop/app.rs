@@ -281,14 +281,14 @@ impl App {
             script,
             Box::new(|_, value| match value {
                 Some(value) => {
-                    println!("mdview smoke: {value}");
+                    println!("esp smoke: {value}");
                     #[cfg(target_os = "windows")]
                     crate::windows::finish_smoke(0);
                     #[cfg(not(target_os = "windows"))]
                     std::process::exit(0);
                 }
                 None => {
-                    eprintln!("mdview smoke: could not evaluate the page");
+                    eprintln!("esp smoke: could not evaluate the page");
                     #[cfg(target_os = "windows")]
                     crate::windows::finish_smoke(1);
                     #[cfg(not(target_os = "windows"))]

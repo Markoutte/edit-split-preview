@@ -7,7 +7,7 @@ description = "A fast native Markdown and CSV reader and editor"
 build = "build.rs"
 
 [[bin]]
-name = "mdview"
+name = "esp"
 path = "src/main.rs"
 
 # Platform-independent helpers (file I/O, HTML export, JSON bridge).

@@ -79,12 +79,12 @@ pub fn assets_dir() -> PathBuf {
 /// Handle `--version` / `--help`; returns true when the process should exit.
 fn handle_cli(args: &[String]) -> bool {
     if args.iter().any(|arg| arg == "--version" || arg == "-V") {
-        println!("mdview {VERSION}");
+        println!("esp {VERSION}");
         return true;
     }
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!(
-            "mdview {VERSION}\n\nUsage: mdview [FILE]\n\nOpen documents, source files and binary files (hex preview)."
+            "esp {VERSION}\n\nUsage: esp [FILE]\n\nOpen documents, source files and binary files (hex preview)."
         );
         return true;
     }

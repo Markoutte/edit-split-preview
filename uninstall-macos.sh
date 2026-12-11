@@ -17,12 +17,14 @@ if [[ -z "$app" || "$app" != *.app ]]; then
 fi
 
 # Only remove the CLI link when it is the symlink this installer created.
-if [[ -L "$bindir/mdview" ]]; then
-  target="$(readlink "$bindir/mdview" || true)"
-  if [[ "$target" == *"ESP.app/Contents/MacOS/mdview" ]]; then
-    rm -f "$bindir/mdview"
+for name in esp mdview; do
+  if [[ -L "$bindir/$name" ]]; then
+    target="$(readlink "$bindir/$name" || true)"
+    if [[ "$target" == *"ESP.app/Contents/MacOS/"* ]]; then
+      rm -f "$bindir/$name"
+    fi
   fi
-fi
+done
 
 rm -rf "$app"
 

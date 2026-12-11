@@ -36,7 +36,9 @@ echo "Building ESP…"
 (cd "$here" && cargo build --release)
 
 mkdir -p "$bindir" "$appsdir" "$icondir" "$datadir"
-install -m 755 "$here/target/release/mdview" "$bindir/mdview"
+install -m 755 "$here/target/release/esp" "$bindir/esp"
+# Remove the old command and desktop entry installed under the previous name.
+rm -f "$bindir/mdview" "$appsdir/mdview.desktop" "$appsdir/esp.desktop"
 
 # Install the web assets next to the binary's data directory. Replace the
 # data directory so files from older (Python) installations do not linger.
@@ -46,14 +48,14 @@ cp -a "$here/assets" "$datadir/assets"
 
 cp "$here/assets/icon.svg" "$icondir/io.mdtool.MarkdownViewer.svg"
 
-cat > "$appsdir/mdview.desktop" <<DESKTOP
+cat > "$appsdir/esp.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=ESP
 GenericName=Markdown, CSV, Todo and DOT Editor
 Comment=Read and edit Markdown, CSV, todo.txt and DOT with live previews
-Exec="$bindir/mdview" %F
-TryExec=$bindir/mdview
+Exec="$bindir/esp" %F
+TryExec=$bindir/esp
 Icon=io.mdtool.MarkdownViewer
 Terminal=false
 Categories=Utility;TextEditor;
@@ -61,7 +63,7 @@ Keywords=markdown;md;csv;tsv;table;todo;todo.txt;dot;graphviz;graph;notes;editor
 MimeType=text/markdown;text/x-markdown;text/csv;text/tab-separated-values;text/vnd.graphviz;
 StartupNotify=true
 DESKTOP
-chmod +x "$appsdir/mdview.desktop"
+chmod +x "$appsdir/esp.desktop"
 
 # Best-effort desktop caches.
 if command -v update-desktop-database >/dev/null 2>&1; then
@@ -72,10 +74,10 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
 fi
 
 echo "Installed ESP"
-echo "  launcher: $bindir/mdview"
+echo "  launcher: $bindir/esp"
 echo "  assets:   $datadir/assets"
-echo "  desktop:  $appsdir/mdview.desktop"
+echo "  desktop:  $appsdir/esp.desktop"
 echo
-echo "Make sure $bindir is on your PATH, then run: mdview [file.md]"
+echo "Make sure $bindir is on your PATH, then run: esp [file.md]"
 echo "To open Markdown files by default:"
-echo "  xdg-mime default mdview.desktop text/markdown"
+echo "  xdg-mime default esp.desktop text/markdown"

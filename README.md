@@ -290,18 +290,18 @@ reuses it; set `MDVIEW_REBUILD=1` after changing the Rust sources). The same
 launcher works on Linux and macOS:
 
 ```bash
-./mdview                      # welcome screen
-./mdview examples/demo.md     # Markdown feature tour
-./mdview examples/people.csv  # CSV table preview
-./mdview examples/sales.csv   # multi-column chart demo
-./mdview examples/todo.txt    # todo.txt task view
-./mdview examples/graph.dot   # Graphviz graph
-./mdview examples/pipeline.dot # clustered Graphviz pipeline
-./mdview examples/mermaid.md  # Mermaid diagram gallery
-./mdview examples/metrics.csv # chartable multi-series CSV
-./mdview examples/binary-sample.bin # binary hex and ASCII viewer
-./mdview examples/landing.html # HTML page with live preview
-./mdview --version
+./esp                      # welcome screen
+./esp examples/demo.md     # Markdown feature tour
+./esp examples/people.csv  # CSV table preview
+./esp examples/sales.csv   # multi-column chart demo
+./esp examples/todo.txt    # todo.txt task view
+./esp examples/graph.dot   # Graphviz graph
+./esp examples/pipeline.dot # clustered Graphviz pipeline
+./esp examples/mermaid.md  # Mermaid diagram gallery
+./esp examples/metrics.csv # chartable multi-series CSV
+./esp examples/binary-sample.bin # binary hex and ASCII viewer
+./esp examples/landing.html # HTML page with live preview
+./esp --version
 ```
 
 You can also build and run it directly with Cargo:
@@ -318,7 +318,7 @@ cargo run --release -- examples\people.csv
 .\install.cmd                      # build and install for the current user
 ```
 
-On macOS, `MDVIEW_SMOKE=1 ./target/release/mdview examples/demo.md` boots the
+On macOS, `MDVIEW_SMOKE=1 ./target/release/esp examples/demo.md` boots the
 whole UI, prints a JSON summary of the loaded page and exits. It is useful as a
 GUI smoke test on a build machine; `MDVIEW_SMOKE=close` and `MDVIEW_SMOKE=quit`
 exercise the window-close and application-quit paths instead.
@@ -362,21 +362,22 @@ so they keep working while preview scripts are blocked.
 
 ```bash
 ./install.sh
-mdview ~/notes.md
+esp ~/notes.md
 ```
 
-The installer builds a release binary, installs it to `~/.local/bin/mdview`,
+The installer builds a release binary, installs it to `~/.local/bin/esp`,
 copies the web assets to `~/.local/share/markdown-viewer/assets`, and adds a
 desktop entry and icon. It does not need root. Use
-`PREFIX=/some/prefix ./install.sh` to install elsewhere.
+`PREFIX=/some/prefix ./install.sh` to install elsewhere. The old `mdview`
+launcher and desktop entry are removed from the same prefix.
 
 To make ESP the default handler for Markdown and CSV files:
 
 ```bash
-xdg-mime default mdview.desktop text/markdown
-xdg-mime default mdview.desktop text/csv
-xdg-mime default mdview.desktop text/tab-separated-values
-xdg-mime default mdview.desktop text/vnd.graphviz
+xdg-mime default esp.desktop text/markdown
+xdg-mime default esp.desktop text/csv
+xdg-mime default esp.desktop text/tab-separated-values
+xdg-mime default esp.desktop text/vnd.graphviz
 ```
 
 Remove it with `./uninstall.sh`.
@@ -390,7 +391,7 @@ open -a "ESP"
 
 This builds the release binary and creates
 `~/Applications/ESP.app` with the web assets, the app icon and a
-generated `Info.plist`; it also links `~/bin/mdview` and registers the bundle
+generated `Info.plist`; it also links `~/bin/esp` and registers the bundle
 with Launch Services. It does not need root. Use
 `PREFIX=/Applications ./install-macos.sh` to install system-wide, or
 `PREFIX=/some/prefix ./install-macos.sh` to install elsewhere.

@@ -55,9 +55,9 @@ public static class WinClick {
 "@
 
 if ($ProcessId -le 0) {
-    $ProcessId = (Get-Process -Name mdview -ErrorAction SilentlyContinue | Select-Object -First 1).Id
+    $ProcessId = (Get-Process -Name esp -ErrorAction SilentlyContinue | Select-Object -First 1).Id
 }
-if ($ProcessId -le 0) { throw "No running mdview process found." }
+if ($ProcessId -le 0) { throw "No running esp process found." }
 
 [void][WinClick]::SetThreadDpiAwarenessContext([IntPtr](-4))
 $hwnd = [WinClick]::FindMainWindow([uint32]$ProcessId)

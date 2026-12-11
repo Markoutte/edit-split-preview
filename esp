@@ -10,7 +10,7 @@ if [[ -n "$resolved" ]]; then
 else
   here="$(cd -- "$(dirname -- "$script")" && pwd -P)"
 fi
-binary="$here/target/release/mdview"
+binary="$here/target/release/esp"
 
 if [[ ! -x "$binary" || -n "${MDVIEW_REBUILD:-}" ]]; then
   if ! command -v cargo >/dev/null 2>&1; then

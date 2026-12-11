@@ -1,4 +1,4 @@
-# Install ESP (mdview) for the current Windows user.
+# Install ESP for the current Windows user.
 #
 # Builds the release binary, copies it with the web assets to a per-user folder,
 # creates a Start Menu shortcut and registers ESP in "Open with" for Markdown,
@@ -6,7 +6,7 @@
 #
 #   .\install.ps1
 #   .\install.ps1 -Prefix "D:\Apps\ESP"
-#   .\install.ps1 -NoBuild        # reuse target\release\mdview.exe
+#   .\install.ps1 -NoBuild        # reuse target\release\esp.exe
 #   .\install.ps1 -SetDefault      # also become the default handler
 
 param(
@@ -19,7 +19,7 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 if (-not $Prefix) { $Prefix = Join-Path $env:LOCALAPPDATA 'Programs\ESP' }
 $Prefix = [System.IO.Path]::GetFullPath($Prefix)
-$exe = Join-Path $Prefix 'mdview.exe'
+$exe = Join-Path $Prefix 'esp.exe'
 $assets = Join-Path $Prefix 'assets'
 
 Write-Host "ESP installer"
@@ -54,12 +54,13 @@ if (-not $NoBuild) {
     }
 }
 
-$built = Join-Path $root 'target\release\mdview.exe'
+$built = Join-Path $root 'target\release\esp.exe'
 if (-not (Test-Path $built)) { throw "The release binary was not found at $built." }
 
 # --- Copy files -------------------------------------------------------------
 New-Item -ItemType Directory -Force -Path $Prefix | Out-Null
 Copy-Item $built $exe -Force
+Remove-Item (Join-Path $Prefix 'mdview.exe') -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $assets | Out-Null
 Copy-Item (Join-Path $root 'assets\*') $assets -Recurse -Force
 Copy-Item (Join-Path $root 'uninstall.ps1') $Prefix -Force
@@ -108,10 +109,11 @@ foreach ($progId in $progIds.Keys) {
 
 # List ESP in the "Open with" menu for any file, including exact names such as
 # todo.txt that have no dedicated extension.
-$app = Join-Path $classes 'Applications\mdview.exe'
+$app = Join-Path $classes 'Applications\esp.exe'
 New-Item -Path (Join-Path $app 'shell\open\command') -Force | Out-Null
 New-Item -Path (Join-Path $app 'SupportedTypes') -Force | Out-Null
 Set-ItemProperty -Path $app -Name 'FriendlyAppName' -Value 'ESP'
+Remove-Item (Join-Path $classes 'Applications\mdview.exe') -Recurse -Force -ErrorAction SilentlyContinue
 Set-ItemProperty -Path (Join-Path $app 'shell\open\command') -Name '(Default)' -Value "`"$exe`" `"%1`""
 foreach ($extension in @('.md', '.markdown', '.csv', '.tsv', '.tab', '.dot', '.gv', '.todotxt', '.todo', '.txt')) {
     New-ItemProperty -Path (Join-Path $app 'SupportedTypes') -Name $extension -PropertyType None -Value ([byte[]]@()) -Force | Out-Null

@@ -2,7 +2,7 @@
 # Build and install ESP as a macOS application bundle.
 #
 # The bundle goes to $PREFIX/Applications/ESP.app (default
-# ~/Applications) and a `mdview` launcher is linked into $PREFIX/bin, so no
+# ~/Applications) and an `esp` launcher is linked into $PREFIX/bin, so no
 # root access is required. Use PREFIX=/Applications to install system-wide.
 set -euo pipefail
 
@@ -44,7 +44,7 @@ fi
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
-install -m 755 "$here/target/release/mdview" "$app/Contents/MacOS/mdview"
+install -m 755 "$here/target/release/esp" "$app/Contents/MacOS/esp"
 cp -a "$here/assets" "$app/Contents/Resources/assets"
 if [[ -f "$here/assets/icon.icns" ]]; then
   cp "$here/assets/icon.icns" "$app/Contents/Resources/AppIcon.icns"
@@ -67,7 +67,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key>
     <string>$version</string>
     <key>CFBundleExecutable</key>
-    <string>mdview</string>
+    <string>esp</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundlePackageType</key>
@@ -198,7 +198,14 @@ cat > "$app/Contents/Info.plist" <<PLIST
 PLIST
 
 mkdir -p "$bindir"
-ln -sfn "$app/Contents/MacOS/mdview" "$bindir/mdview"
+ln -sfn "$app/Contents/MacOS/esp" "$bindir/esp"
+# Remove the legacy launcher name from older installs.
+if [[ -L "$bindir/mdview" ]]; then
+  legacy="$(readlink "$bindir/mdview" || true)"
+  if [[ "$legacy" == *"ESP.app/Contents/MacOS/"* ]]; then
+    rm -f "$bindir/mdview"
+  fi
+fi
 
 # Ad-hoc signature: enough for a locally built app to launch and to talk to
 # WebKit's helper processes. Gatekeeper checks still apply to downloaded copies.
@@ -214,7 +221,7 @@ fi
 
 echo "Installed ESP"
 echo "  app:      $app"
-echo "  launcher: $bindir/mdview"
+echo "  launcher: $bindir/esp"
 echo
 echo "Open it with: open -a \"$app\""
-echo "or from the command line: $bindir/mdview ~/notes.md"
+echo "or from the command line: $bindir/esp ~/notes.md"

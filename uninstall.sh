@@ -14,7 +14,9 @@ appsdir="$prefix/share/applications"
 icondir="$prefix/share/icons/hicolor/scalable/apps"
 datadir="$prefix/share/markdown-viewer"
 
-rm -f "$bindir/mdview" \
+rm -f "$bindir/esp" \
+      "$bindir/mdview" \
+      "$appsdir/esp.desktop" \
       "$appsdir/mdview.desktop" \
       "$icondir/io.mdtool.MarkdownViewer.svg"
 rm -rf "$datadir"

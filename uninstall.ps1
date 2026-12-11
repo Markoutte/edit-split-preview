@@ -1,4 +1,4 @@
-# Remove ESP (mdview) installed by install.ps1 for the current user.
+# Remove ESP installed by install.ps1 for the current user.
 #
 #   .\uninstall.ps1
 #   .\uninstall.ps1 -Prefix "D:\Apps\ESP"
@@ -10,7 +10,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if (-not $Prefix) { $Prefix = Join-Path $env:LOCALAPPDATA 'Programs\ESP' }
 $Prefix = [System.IO.Path]::GetFullPath($Prefix)
-$exe = Join-Path $Prefix 'mdview.exe'
+$exe = Join-Path $Prefix 'esp.exe'
 
 Write-Host "ESP uninstaller"
 Write-Host "  install folder: $Prefix"
@@ -48,10 +48,12 @@ foreach ($extension in @('.md', '.markdown', '.mdown', '.mkd', '.mdx', '.csv', '
     }
 }
 
-$app = Join-Path $classes 'Applications\mdview.exe'
-if (Test-Path $app) {
-    Remove-Item $app -Recurse -Force
-    Write-Host "  removed $app"
+foreach ($appName in @('esp.exe', 'mdview.exe')) {
+    $app = Join-Path $classes (Join-Path 'Applications' $appName)
+    if (Test-Path $app) {
+        Remove-Item $app -Recurse -Force
+        Write-Host "  removed $app"
+    }
 }
 
 # Program files
