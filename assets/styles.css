@@ -2633,7 +2633,7 @@ body.mode-preview.document-dot #preview {
 /* Opaque cover shown while a document is being built and laid out. It hides
    the intermediate empty/editor states when a file is opened. */
 .doc-loading {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 80;
   display: flex;
