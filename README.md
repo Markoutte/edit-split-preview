@@ -614,6 +614,9 @@ third-party library and uses the same document, save and undo pipeline.
 
 - Supported platforms are Linux (GTK 3 + WebKit2GTK), macOS 11+
   (AppKit + WKWebView) and Windows 10/11 (Win32 + WebView2).
+- On Linux the native Wayland backend is preferred when available. The window
+  size is restored between launches, but window placement is left to the
+  compositor; set `GDK_BACKEND=x11` to use XWayland instead.
 - Tabs share one window on all platforms; there is no tab detaching or tab
   reordering. The macOS tab strip is custom, not native window tabbing.
 - On Windows the window is title-less and the chrome is drawn by the page, so

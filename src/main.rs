@@ -91,18 +91,18 @@ fn handle_cli(args: &[String]) -> bool {
     false
 }
 
-/// Wayland has no global window coordinates, so GTK cannot save or restore a
-/// window position there. Prefer XWayland when it is available; an explicit
+/// Prefer the native Wayland backend when the session provides one. Wayland
+/// gives the app smooth compositor-driven scrolling, but it has no global
+/// window coordinates, so only the window size is restored. An explicit
 /// `GDK_BACKEND` from the caller still wins.
 #[cfg(target_os = "linux")]
-fn prefer_x11_backend_for_window_placement() {
+fn prefer_wayland_backend() {
     if std::env::var_os("GDK_BACKEND").is_some() {
         return;
     }
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty());
-    let x11 = std::env::var_os("DISPLAY").is_some_and(|value| !value.is_empty());
-    if wayland && x11 {
-        std::env::set_var("GDK_BACKEND", "x11");
+    if wayland {
+        std::env::set_var("GDK_BACKEND", "wayland");
     }
 }
 
@@ -112,7 +112,7 @@ fn main() -> glib::ExitCode {
     if handle_cli(&args) {
         return glib::ExitCode::SUCCESS;
     }
-    prefer_x11_backend_for_window_placement();
+    prefer_wayland_backend();
 
     let app = gtk::Application::new(Some(APP_ID), gio::ApplicationFlags::HANDLES_OPEN);
     let assets = assets_dir();

@@ -34,7 +34,6 @@ type ActionCallback = fn(&SharedWindow);
 struct WindowGeometry {
     width: i32,
     height: i32,
-    position: Option<(i32, i32)>,
 }
 
 #[derive(Clone)]
@@ -177,13 +176,9 @@ impl Window {
         let saved_geometry = load_saved_window_geometry().unwrap_or(WindowGeometry {
             width: 1180,
             height: 800,
-            position: None,
         });
         let window = gtk::ApplicationWindow::new(app);
         window.set_default_size(saved_geometry.width, saved_geometry.height);
-        if let Some((x, y)) = saved_geometry.position {
-            window.move_(x, y);
-        }
         window.set_size_request(620, 460);
         window.set_title(APP_NAME);
         if let Some(root) = &project {
@@ -447,21 +442,15 @@ impl Window {
                     // Use the GtkWindow size instead of the configure event
                     // geometry: under client-side decorations the event includes
                     // the titlebar, so restoring it with set_default_size()
-                    // makes the window grow on every launch.
+                    // makes the window grow on every launch. Wayland does not
+                    // expose global window coordinates, so only the size is
+                    // persisted.
                     let (width, height) = window.size();
-                    // frame_extents() returns the position gtk_window_move()
-                    // expects. gtk_window_get_position() adds the client-side
-                    // decoration offset, which would drift every launch.
-                    let position = window.window().map(|gdk_window| {
-                        let frame = gdk_window.frame_extents();
-                        (frame.x(), frame.y())
-                    });
                     if width > 0 && height > 0 {
                         if let Some(win) = weak.upgrade() {
                             let mut state = win.borrow_mut();
                             state.geometry.width = width;
                             state.geometry.height = height;
-                            state.geometry.position = position;
                         }
                     }
                 }
@@ -654,10 +643,10 @@ impl Window {
             settings.set_enable_developer_extras(debug);
             settings.set_enable_write_console_messages_to_stdout(debug);
             settings.set_javascript_can_access_clipboard(true);
-            // Under XWayland, WebKit's accelerated compositing path is several
-            // milliseconds slower per scroll frame than software rendering on
-            // Ubuntu (measured with the Markdown preview). Keep the X11 backend
-            // for window placement, but fall back to software rendering there.
+            // The default is native Wayland now, where WebKit's compositing is
+            // smooth. If a caller explicitly forces the X11 backend on a Wayland
+            // session, WebKit's accelerated compositing path measured several
+            // milliseconds slower per scroll frame, so use software rendering.
             let forced_x11 = std::env::var("GDK_BACKEND")
                 .map(|value| value == "x11")
                 .unwrap_or(false);
@@ -1788,12 +1777,12 @@ impl Window {
         );
     }
 
-    /// Bring the main window to the foreground. On X11 (including XWayland,
-    /// which this app prefers for window placement) GTK's plain `present()`
-    /// can be rejected by focus-stealing prevention when no event timestamp is
-    /// available, leaving a freshly launched or re-activated window behind
-    /// other applications. Asking the X server for a current timestamp gives
-    /// the window manager a valid activation request instead.
+    /// Bring the main window to the foreground. On X11 (including a caller
+    /// forcing XWayland) GTK's plain `present()` can be rejected by
+    /// focus-stealing prevention when no event timestamp is available, leaving
+    /// a freshly launched or re-activated window behind other applications.
+    /// Asking the X server for a current timestamp gives the window manager a
+    /// valid activation request instead.
     pub fn present_window(win: &SharedWindow) {
         let window = win.borrow().window.clone();
         window.deiconify();
@@ -3730,9 +3719,10 @@ fn window_state_path() -> Option<PathBuf> {
 }
 
 /// Saved dimensions are logical pixels, so a window moved between displays with
-/// different scaling keeps a sensible size. Older files used the
-/// client-side-decoration allocation, which grew the window on every launch;
-/// they are ignored so the geometry is reset once.
+/// different scaling keeps a sensible size. Only the size is persisted: Wayland
+/// leaves window placement to the compositor, so there is no position to restore.
+/// Older files used the client-side-decoration allocation, which grew the window
+/// on every launch; they are ignored so the geometry is reset once.
 fn load_saved_window_geometry() -> Option<WindowGeometry> {
     let text = std::fs::read_to_string(window_state_path()?).ok()?;
     let value = serde_json::from_str::<Value>(&text).ok()?;
@@ -3744,22 +3734,10 @@ fn load_saved_window_geometry() -> Option<WindowGeometry> {
     if width <= 0 || height <= 0 {
         return None;
     }
-    let position = match (
-        value.get("x").and_then(Value::as_i64),
-        value.get("y").and_then(Value::as_i64),
-    ) {
-        (Some(x), Some(y)) => Some((clamp_position(x), clamp_position(y))),
-        _ => None,
-    };
     Some(WindowGeometry {
         width: width.min(10000) as i32,
         height: height.min(10000) as i32,
-        position,
     })
-}
-
-fn clamp_position(value: i64) -> i32 {
-    value.clamp(-100_000, 100_000) as i32
 }
 
 fn save_window_geometry(win: &SharedWindow) {
@@ -3770,20 +3748,11 @@ fn save_window_geometry(win: &SharedWindow) {
     let Some(path) = window_state_path() else {
         return;
     };
-    let payload = match geometry.position {
-        Some((x, y)) => json!({
-            "version": WINDOW_STATE_VERSION,
-            "width": geometry.width,
-            "height": geometry.height,
-            "x": x,
-            "y": y,
-        }),
-        None => json!({
-            "version": WINDOW_STATE_VERSION,
-            "width": geometry.width,
-            "height": geometry.height,
-        }),
-    };
+    let payload = json!({
+        "version": WINDOW_STATE_VERSION,
+        "width": geometry.width,
+        "height": geometry.height,
+    });
     let Ok(text) = serde_json::to_string_pretty(&payload) else {
         return;
     };
