@@ -1713,13 +1713,13 @@ impl Window {
 
         if preview {
             // Reuse the current preview tab, replacing its document in place.
-            if let Some(id) = win
+            let preview_tab = win
                 .borrow()
                 .tabs
                 .iter()
                 .find(|tab| tab.preview)
-                .map(|tab| tab.id)
-            {
+                .map(|tab| tab.id);
+            if let Some(id) = preview_tab {
                 let index = win
                     .borrow()
                     .tabs
@@ -1733,13 +1733,13 @@ impl Window {
             }
 
             // Otherwise reuse a welcome tab as the preview tab.
-            if let Some(id) = win
+            let welcome_tab = win
                 .borrow()
                 .tabs
                 .iter()
                 .find(|tab| !tab.has_doc && tab.path.is_none())
-                .map(|tab| tab.id)
-            {
+                .map(|tab| tab.id);
+            if let Some(id) = welcome_tab {
                 let index = win
                     .borrow()
                     .tabs
