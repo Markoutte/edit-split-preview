@@ -8,7 +8,14 @@
   <link rel="stylesheet" href="landing.css">
 </head>
 <body>
-  <input type="checkbox" id="theme-switch" class="theme-switch-input" aria-label="Dark theme">
+  <input type="radio" name="preview-mode" id="mode-edit" class="control-input" aria-label="Edit view">
+  <input type="radio" name="preview-mode" id="mode-split" class="control-input" aria-label="Split view" checked>
+  <input type="radio" name="preview-mode" id="mode-preview" class="control-input" aria-label="Preview view">
+  <input type="radio" name="feature-filter" id="filter-all" class="control-input" aria-label="All features" checked>
+  <input type="radio" name="feature-filter" id="filter-writing" class="control-input" aria-label="Writing features">
+  <input type="radio" name="feature-filter" id="filter-data" class="control-input" aria-label="Data features">
+  <input type="radio" name="feature-filter" id="filter-files" class="control-input" aria-label="File features">
+  <input type="checkbox" id="theme-switch" class="control-input" aria-label="Dark theme">
   <div class="page">
   <a class="skip-link" href="#main">Skip to content</a>
 
@@ -98,55 +105,56 @@
           <p class="eyebrow">What it does</p>
           <h2>One window for the files you actually open</h2>
         </div>
-        <label class="filter">
-          <span class="sr-only">Filter features</span>
-          <input id="feature-filter" type="search" placeholder="Filter features…" autocomplete="off">
-        </label>
+        <div class="filters" role="group" aria-label="Filter features">
+          <label class="chip" for="filter-all">All</label>
+          <label class="chip" for="filter-writing">Writing</label>
+          <label class="chip" for="filter-data">Data</label>
+          <label class="chip" for="filter-files">Files</label>
+        </div>
       </div>
 
       <div class="feature-grid" id="feature-grid">
-        <article class="feature" data-keywords="markdown split live scroll preview editing">
+        <article class="feature" data-category="writing">
           <span class="feature-mark" aria-hidden="true">¶</span>
           <h3>Live split preview</h3>
           <p>Type on the left, read on the right. Drag the divider, follow synchronised scrolling and switch to full preview with one click.</p>
         </article>
-        <article class="feature" data-keywords="mermaid diagram graph flowchart theme lazy">
+        <article class="feature" data-category="writing">
           <span class="feature-mark" aria-hidden="true">◇</span>
           <h3>Mermaid diagrams</h3>
           <p>Flowcharts, sequence diagrams and more render lazily, cached and theme-aware — with clear errors when a diagram is invalid.</p>
         </article>
-        <article class="feature" data-keywords="katex math latex formula inline display">
+        <article class="feature" data-category="writing">
           <span class="feature-mark" aria-hidden="true">∑</span>
           <h3>KaTeX math</h3>
           <p>Inline and display math with <code>$…$</code>, <code>$$…$$</code>, <code>\(…\)</code> and <code>\[…\]</code>. Code is never mistaken for math.</p>
         </article>
-        <article class="feature" data-keywords="csv tsv table filter sort chart column numeric">
+        <article class="feature" data-category="data">
           <span class="feature-mark" aria-hidden="true">▦</span>
           <h3>CSV tables and charts</h3>
           <p>Sort columns, filter rows with numeric or regex rules, then chart one column or compare several numeric series on a shared scale.</p>
         </article>
-        <article class="feature" data-keywords="todo tasks priority project context autosave">
+        <article class="feature" data-category="writing">
           <span class="feature-mark" aria-hidden="true">✓</span>
           <h3>todo.txt</h3>
           <p>Priorities, projects, contexts and due dates stay readable. Task checkboxes in the Markdown preview write straight back to the source.</p>
         </article>
-        <article class="feature" data-keywords="html page web live preview css relative sandbox">
+        <article class="feature" data-category="files">
           <span class="feature-mark" aria-hidden="true">H</span>
           <h3>HTML pages</h3>
           <p>Edit the markup with syntax highlighting and see the rendered page beside it. Relative CSS and images resolve from the file folder.</p>
         </article>
-        <article class="feature" data-keywords="dot graphviz graph nodes edges export svg">
+        <article class="feature" data-category="files">
           <span class="feature-mark" aria-hidden="true">⬡</span>
           <h3>Graphviz DOT</h3>
           <p>Open <code>.dot</code> and <code>.gv</code> files as live graphs, then export a static SVG from the same view.</p>
         </article>
-        <article class="feature" data-keywords="binary hex ascii edit bytes viewer large file">
+        <article class="feature" data-category="files">
           <span class="feature-mark" aria-hidden="true">01</span>
           <h3>Binary viewer</h3>
           <p>Inspect large files with a cached hex and ASCII view. Click or drag bytes to edit them in place, without loading the whole file.</p>
         </article>
       </div>
-      <p class="filter-empty" id="filter-empty" hidden>No features match that filter.</p>
     </section>
 
     <section class="section modes" id="modes">
@@ -156,13 +164,13 @@
           <h2>Your layout, remembered per tab</h2>
         </div>
         <div class="segmented" role="group" aria-label="Preview mode">
-          <button type="button" data-mode="edit" aria-pressed="false">Edit</button>
-          <button type="button" data-mode="split" aria-pressed="true">Split</button>
-          <button type="button" data-mode="preview" aria-pressed="false">Preview</button>
+          <label class="segmented-option" for="mode-edit">Edit</label>
+          <label class="segmented-option" for="mode-split">Split</label>
+          <label class="segmented-option" for="mode-preview">Preview</label>
         </div>
       </div>
 
-      <div class="mode-demo" id="mode-demo" data-mode="split">
+      <div class="mode-demo" id="mode-demo">
         <div class="mode-pane mode-editor">
           <div class="pane-label">Editor</div>
           <pre><code><span class="tok-h">## Release notes</span>

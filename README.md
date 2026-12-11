@@ -335,8 +335,8 @@ shows priorities, projects, contexts, due dates and completed tasks.
 `examples/graph.dot` shows the Graphviz view and can be edited live.
 `examples/landing.html` is a small HTML/CSS/JS landing page for the app itself:
 open it in split view to check relative stylesheets, images and the sandboxed
-preview. Its theme switch is CSS-only, so it also works while preview scripts
-are blocked.
+preview. Its theme switch, preview-mode switch and feature filter are CSS-only,
+so they keep working while preview scripts are blocked.
 
 <details>
 <summary>First launch / welcome screen</summary>
