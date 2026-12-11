@@ -136,6 +136,24 @@
             title="Close search (Esc)" aria-label="Close search">&times;</button>
   </div>
 
+  <div id="byte-editor" class="byte-editor" hidden role="dialog" aria-label="Edit bytes">
+    <div class="byte-editor-head">
+      <h2 id="byte-editor-title">Edit bytes</h2>
+      <button id="byte-editor-close" class="csv-panel-close" type="button" aria-label="Close byte editor">&times;</button>
+    </div>
+    <p id="byte-editor-current" class="byte-editor-current"></p>
+    <label class="byte-editor-field" for="byte-editor-input">
+      <span id="byte-editor-label">New value</span>
+      <input id="byte-editor-input" type="text" spellcheck="false" autocomplete="off"
+             autocapitalize="off" aria-label="New byte value">
+    </label>
+    <p id="byte-editor-hint" class="byte-editor-hint"></p>
+    <div class="byte-editor-actions">
+      <button id="byte-editor-cancel" class="secondary-btn" type="button">Cancel</button>
+      <button id="byte-editor-apply" class="primary-btn" type="button">Apply</button>
+    </div>
+  </div>
+
   <div id="banner" class="banner" hidden>
     <span class="banner-dot" aria-hidden="true"></span>
     <span id="banner-text">This file changed on disk.</span>

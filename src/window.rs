@@ -1794,6 +1794,50 @@ impl Window {
         );
     }
 
+    fn apply_binary_edit(win: &SharedWindow, id: u64, request: u64, offset: u64, data: &[u8]) {
+        let (path, mut cache, window_offset, window_length) = {
+            let mut state = win.borrow_mut();
+            let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == id) else {
+                return;
+            };
+            let Some(path) = tab.path.clone() else {
+                return;
+            };
+            let length = if tab.hex_length > 0 {
+                tab.hex_length
+            } else {
+                crate::hexview::window_bytes()
+            };
+            (path, tab.hex_cache.take(), tab.hex_offset, length)
+        };
+        match crate::hexview::apply_edit(&mut cache, &path, offset, data) {
+            Ok(()) => {
+                let signature = files::file_signature(&path);
+                if let Some(tab) = win.borrow_mut().tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.hex_cache = cache;
+                    tab.external_seen = signature;
+                    tab.hex_offset = window_offset;
+                    tab.hex_length = window_length;
+                }
+                Window::send_binary(win, id, request, window_offset, window_length, false);
+            }
+            Err(error) => {
+                if let Some(tab) = win.borrow_mut().tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.hex_cache = cache;
+                }
+                Window::js_call_tab(
+                    win,
+                    id,
+                    "binaryEditError",
+                    Some(json!({
+                        "request": request,
+                        "error": error.to_string(),
+                    })),
+                );
+            }
+        }
+    }
+
     /// Bring the main window to the foreground. On X11 (including a caller
     /// forcing XWayland) GTK's plain `present()` can be rejected by
     /// focus-stealing prevention when no event timestamp is available, leaving
@@ -3449,6 +3493,27 @@ impl Window {
                     for tab in win.borrow_mut().tabs.iter_mut() {
                         tab.hex_cache = None;
                     }
+                }
+            }
+            "binary-edit" => {
+                let request = payload.get("request").and_then(Value::as_u64).unwrap_or(0);
+                let offset = payload.get("offset").and_then(Value::as_u64).unwrap_or(0);
+                let data = payload
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .and_then(|text| base64::engine::general_purpose::STANDARD.decode(text).ok());
+                if let Some(data) = data {
+                    Window::apply_binary_edit(win, id, request, offset, &data);
+                } else {
+                    Window::js_call_tab(
+                        win,
+                        id,
+                        "binaryEditError",
+                        Some(json!({
+                            "request": request,
+                            "error": "Invalid byte payload",
+                        })),
+                    );
                 }
             }
             "hex-request" => {

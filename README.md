@@ -139,9 +139,12 @@ network access required.
   The line buttons move one line (16 bytes) at a time; the status bar shows the
   visible byte interval and file size. A native cache of 200 MiB is used by
   default (configurable in **Settings**, 1–512 MB); only a 4 MiB window is sent
-  to the UI at a time. The search bar scans the file for text (ASCII
-  case-insensitive) or hex bytes and jumps to the match. Binary tabs are
-  preview-only: editing, saving and HTML export are disabled.
+  to the UI at a time. Click a byte or drag a range in either the hex or ASCII
+  panel to open the byte editor. Enter hex bytes or text (with `\xNN` escapes)
+  of the same length as the selection; edits are written to the file
+  immediately. The search bar scans the file for text (ASCII case-insensitive)
+  or hex bytes and jumps to the match. Binary tabs remain preview-only for the
+  normal save/export pipeline.
 - Encodings are detected on open (UTF-8, UTF-8 with BOM, UTF-16 LE/BE and
   ISO-8859-1) and reused when the file is saved, so UTF-16 and Latin-1 source
   files survive editing without being converted.

@@ -488,6 +488,9 @@ const state = {
   binarySearchStatus: null,
   binarySearchQuery: '',
   binarySearchMode: 'text',
+  binarySelection: null,
+  binaryEditRequest: 0,
+  binaryEditPending: null,
   previewSearch: null,
   previewSearchTimer: null,
   docProjectRoot: '',
@@ -5319,6 +5322,20 @@ function binaryMatchAt(offset) {
   return !!match && offset >= match.offset && offset < match.offset + match.length;
 }
 
+function binarySelectionRange() {
+  const selection = state.binarySelection;
+  if (!selection) return null;
+  return {
+    start: Math.min(selection.anchor, selection.head),
+    end: Math.max(selection.anchor, selection.head) + 1,
+  };
+}
+
+function binarySelectedAt(offset) {
+  const range = binarySelectionRange();
+  return !!range && offset >= range.start && offset < range.end;
+}
+
 function binaryRowHtml(bin, row, offsetDigits) {
   const rowOffset = row * HEX_ROW_BYTES;
   const chunkStart = bin.offset;
@@ -5332,18 +5349,27 @@ function binaryRowHtml(bin, row, offsetDigits) {
       const value = bin.data[fileOffset - chunkStart];
       const cls = binaryByteClass(value);
       const matched = binaryMatchAt(fileOffset);
+      const selected = binarySelectedAt(fileOffset);
+      let byteClass = 'hex-byte ' + cls;
+      if (matched) byteClass += ' is-match';
+      if (selected) byteClass += ' is-selected';
       bytes +=
-        '<span class="hex-byte ' +
-        cls +
-        (matched ? ' is-match' : '') +
+        '<span class="' +
+        byteClass +
+        '" data-byte-offset="' +
+        fileOffset +
         '">' +
         value.toString(16).padStart(2, '0') +
         '</span>';
       const character = binaryCharacter(value);
+      let charClass = 'hex-char ' + character.cls;
+      if (matched) charClass += ' is-match';
+      if (selected) charClass += ' is-selected';
       characters +=
-        '<span class="hex-char ' +
-        character.cls +
-        (matched ? ' is-match' : '') +
+        '<span class="' +
+        charClass +
+        '" data-byte-offset="' +
+        fileOffset +
         '">' +
         character.text +
         '</span>';
@@ -5477,6 +5503,7 @@ function binaryScrollByRows(delta) {
   const d = state.binaryDom;
   const bin = state.binary;
   if (!d || !bin) return;
+  if (dom.byteEditor && !dom.byteEditor.hidden) closeByteEditor();
   const totalRows = Math.ceil(bin.fileSize / HEX_ROW_BYTES);
   const visibleRows = Math.max(1, Math.floor(d.scroll.clientHeight / HEX_ROW_HEIGHT));
   const maxStart = Math.max(0, totalRows - visibleRows);
@@ -5485,6 +5512,199 @@ function binaryScrollByRows(delta) {
   if (next === current) return;
   state.binaryTopOffset = next * HEX_ROW_BYTES;
   updateBinaryView();
+}
+
+function binaryByteOffsetFromEvent(event) {
+  const target =
+    event.target instanceof Element ? event.target.closest('[data-byte-offset]') : null;
+  if (!target) return null;
+  const offset = Number(target.getAttribute('data-byte-offset'));
+  return Number.isInteger(offset) ? offset : null;
+}
+
+function paintBinarySelection() {
+  const d = state.binaryDom;
+  if (!d) return;
+  const range = binarySelectionRange();
+  d.scroll.querySelectorAll('[data-byte-offset]').forEach((element) => {
+    const offset = Number(element.getAttribute('data-byte-offset'));
+    element.classList.toggle(
+      'is-selected',
+      !!range && offset >= range.start && offset < range.end
+    );
+  });
+}
+
+function setByteEditorHint(text, isError) {
+  if (!dom.byteEditorHint) return;
+  dom.byteEditorHint.textContent = text || '';
+  dom.byteEditorHint.classList.toggle('is-error', !!isError);
+}
+
+function closeByteEditor() {
+  if (dom.byteEditor) dom.byteEditor.hidden = true;
+  state.binaryEdit = null;
+  state.binaryEditPending = null;
+  state.binarySelection = null;
+  paintBinarySelection();
+  if (dom.byteEditorApply) dom.byteEditorApply.disabled = false;
+  setByteEditorHint('', false);
+}
+
+function openByteEditor(clientX, clientY) {
+  const bin = state.binary;
+  const selection = state.binarySelection;
+  const range = binarySelectionRange();
+  if (!bin || !selection || !range) return;
+  if (range.start < bin.offset || range.end > bin.offset + bin.length) {
+    showToast('Selected bytes are no longer loaded', 'error');
+    closeByteEditor();
+    return;
+  }
+  const bytes = bin.data.slice(range.start - bin.offset, range.end - bin.offset);
+  if (!bytes.length) return;
+  const view = selection.view === 'text' ? 'text' : 'hex';
+  const digits = binaryOffsetDigits(bin);
+  const hex = Array.from(bytes, (value) =>
+    value.toString(16).padStart(2, '0')
+  ).join(' ');
+  const printable = Array.from(bytes).every((value) => value >= 0x20 && value <= 0x7e);
+
+  if (dom.byteEditorTitle) {
+    dom.byteEditorTitle.textContent =
+      bytes.length === 1 ? 'Edit byte' : 'Edit ' + bytes.length + ' bytes';
+  }
+  if (dom.byteEditorCurrent) {
+    dom.byteEditorCurrent.textContent =
+      '0x' +
+      binaryFormatOffset(range.start, digits) +
+      ' – 0x' +
+      binaryFormatOffset(range.end, digits) +
+      ' · ' +
+      bytes.length +
+      (bytes.length === 1 ? ' byte' : ' bytes') +
+      ' · ' +
+      hex;
+  }
+  if (dom.byteEditorLabel) {
+    dom.byteEditorLabel.textContent = view === 'text' ? 'Text (UTF-8)' : 'Hex bytes';
+  }
+  if (dom.byteEditorInput) {
+    if (view === 'text') {
+      dom.byteEditorInput.value = printable ? String.fromCharCode(...bytes) : '';
+      dom.byteEditorInput.placeholder = 'Text or \\xNN escapes';
+    } else {
+      dom.byteEditorInput.value = hex;
+      dom.byteEditorInput.placeholder = 'DE AD BE EF';
+    }
+  }
+  state.binaryEdit = { offset: range.start, length: bytes.length, view };
+  if (dom.byteEditorApply) dom.byteEditorApply.disabled = false;
+  setByteEditorHint(
+    bytes.length +
+      (bytes.length === 1 ? ' byte' : ' bytes') +
+      ' selected. Enter exactly ' +
+      bytes.length +
+      (bytes.length === 1 ? ' byte' : ' bytes') +
+      (view === 'text'
+        ? '. Use \\xNN for non-printable bytes.'
+        : '. Spaces and 0x prefixes are ignored.'),
+    false
+  );
+  if (dom.byteEditor) {
+    dom.byteEditor.hidden = false;
+    const box = dom.byteEditor.getBoundingClientRect();
+    const inset =
+      parseFloat(
+        getComputedStyle(document.documentElement).getPropertyValue('--mdv-top-inset')
+      ) || 0;
+    let left = (Number.isFinite(clientX) ? clientX : window.innerWidth / 2) + 12;
+    let top = (Number.isFinite(clientY) ? clientY : window.innerHeight / 3) + 12;
+    left = Math.min(Math.max(8, left), Math.max(8, window.innerWidth - box.width - 8));
+    top = Math.min(Math.max(8 + inset, top), Math.max(8, window.innerHeight - box.height - 8));
+    dom.byteEditor.style.left = Math.round(left) + 'px';
+    dom.byteEditor.style.top = Math.round(top) + 'px';
+  }
+  if (dom.byteEditorInput) {
+    dom.byteEditorInput.focus({ preventScroll: true });
+    dom.byteEditorInput.select();
+  }
+}
+
+function parseHexEditBytes(text) {
+  const cleaned = String(text)
+    .replace(/0x/gi, '')
+    .replace(/[^0-9a-f]/gi, '');
+  if (!cleaned) return { error: 'Enter at least one hex byte' };
+  if (cleaned.length % 2) return { error: 'Enter an even number of hex digits' };
+  const bytes = new Uint8Array(cleaned.length / 2);
+  for (let index = 0; index < cleaned.length; index += 2) {
+    bytes[index / 2] = Number.parseInt(cleaned.slice(index, index + 2), 16);
+  }
+  return { bytes };
+}
+
+function parseTextEditBytes(text) {
+  const encoder = new TextEncoder();
+  const bytes = [];
+  const value = String(text);
+  for (let index = 0; index < value.length; ) {
+    if (value[index] === '\\' && (value[index + 1] === 'x' || value[index + 1] === 'X')) {
+      const pair = value.slice(index + 2, index + 4);
+      if (/^[0-9a-f]{2}$/i.test(pair)) {
+        bytes.push(Number.parseInt(pair, 16));
+        index += 4;
+        continue;
+      }
+    }
+    const codePoint = value.codePointAt(index);
+    const character = String.fromCodePoint(codePoint);
+    for (const byte of encoder.encode(character)) bytes.push(byte);
+    index += character.length;
+  }
+  return { bytes: new Uint8Array(bytes) };
+}
+
+function encodeBytesBase64(bytes) {
+  let raw = '';
+  for (const byte of bytes) raw += String.fromCharCode(byte);
+  return btoa(raw);
+}
+
+function applyByteEdit() {
+  const edit = state.binaryEdit;
+  if (!edit || !dom.byteEditorInput) return;
+  if (dom.byteEditorApply && dom.byteEditorApply.disabled) return;
+  const parsed =
+    edit.view === 'text'
+      ? parseTextEditBytes(dom.byteEditorInput.value)
+      : parseHexEditBytes(dom.byteEditorInput.value);
+  if (parsed.error) {
+    setByteEditorHint(parsed.error, true);
+    return;
+  }
+  if (parsed.bytes.length !== edit.length) {
+    setByteEditorHint(
+      'Enter exactly ' +
+        edit.length +
+        (edit.length === 1 ? ' byte' : ' bytes') +
+        ' (got ' +
+        parsed.bytes.length +
+        ').',
+      true
+    );
+    return;
+  }
+  const request = ++state.binaryEditRequest;
+  state.binaryRequest = request;
+  state.binaryEditPending = request;
+  if (dom.byteEditorApply) dom.byteEditorApply.disabled = true;
+  setByteEditorHint('Applying…', false);
+  native.send('binary-edit', {
+    request,
+    offset: edit.offset,
+    data: encodeBytesBase64(parsed.bytes),
+  });
 }
 
 function setupBinaryScroll(d) {
@@ -5535,7 +5755,70 @@ function setupBinaryScroll(d) {
       revealBinaryOffset(Math.max(0, state.binary.fileSize - 1), true, 'end');
     }
   });
-  d.scroll.addEventListener('pointerdown', () => d.scroll.focus({ preventScroll: true }));
+  let selecting = false;
+  let selectPointer = null;
+  d.scroll.addEventListener('pointerdown', (event) => {
+    d.scroll.focus({ preventScroll: true });
+    if (event.button !== 0) return;
+    const target =
+      event.target instanceof Element ? event.target.closest('[data-byte-offset]') : null;
+    if (!target) return;
+    const offset = Number(target.getAttribute('data-byte-offset'));
+    if (!Number.isInteger(offset)) return;
+    event.preventDefault();
+    closeByteEditor();
+    state.binarySelection = {
+      anchor: offset,
+      head: offset,
+      view: target.classList.contains('hex-char') ? 'text' : 'hex',
+    };
+    selecting = true;
+    selectPointer = event.pointerId;
+    d.scroll.classList.add('is-selecting');
+    if (d.scroll.setPointerCapture) {
+      try {
+        d.scroll.setPointerCapture(event.pointerId);
+      } catch (e) {}
+    }
+    paintBinarySelection();
+  });
+  d.scroll.addEventListener('pointermove', (event) => {
+    if (!selecting || !state.binarySelection) return;
+    const cell = document.elementFromPoint(event.clientX, event.clientY);
+    const target = cell instanceof Element ? cell.closest('[data-byte-offset]') : null;
+    if (!target) return;
+    const offset = Number(target.getAttribute('data-byte-offset'));
+    if (!Number.isInteger(offset) || offset === state.binarySelection.head) return;
+    state.binarySelection.head = offset;
+    paintBinarySelection();
+  });
+  const endSelection = (event) => {
+    if (!selecting) return;
+    selecting = false;
+    d.scroll.classList.remove('is-selecting');
+    if (selectPointer != null && d.scroll.releasePointerCapture) {
+      try {
+        d.scroll.releasePointerCapture(selectPointer);
+      } catch (e) {}
+    }
+    selectPointer = null;
+    if (event.type === 'pointerup') {
+      const cell = document.elementFromPoint(event.clientX, event.clientY);
+      const target = cell instanceof Element ? cell.closest('[data-byte-offset]') : null;
+      if (target && state.binarySelection) {
+        const offset = Number(target.getAttribute('data-byte-offset'));
+        if (Number.isInteger(offset)) {
+          state.binarySelection.head = offset;
+          paintBinarySelection();
+        }
+      }
+      openByteEditor(event.clientX, event.clientY);
+    } else {
+      closeByteEditor();
+    }
+  };
+  d.scroll.addEventListener('pointerup', endSelection);
+  d.scroll.addEventListener('pointercancel', endSelection);
   if (typeof ResizeObserver !== 'undefined') {
     const observer = new ResizeObserver(() => updateBinaryView());
     observer.observe(d.scroll);
@@ -5547,6 +5830,7 @@ function revealBinaryOffset(offset, immediate, align) {
   const d = state.binaryDom;
   const bin = state.binary;
   if (!d || !bin) return;
+  if (dom.byteEditor && !dom.byteEditor.hidden) closeByteEditor();
   const totalRows = Math.ceil(bin.fileSize / HEX_ROW_BYTES);
   const visibleRows = Math.max(1, Math.floor(d.scroll.clientHeight / HEX_ROW_HEIGHT));
   const maxStart = Math.max(0, totalRows - visibleRows);
@@ -5564,6 +5848,7 @@ function revealBinaryOffset(offset, immediate, align) {
 }
 
 function renderBinaryPreview() {
+  if (dom.byteEditor && !dom.byteEditor.hidden) closeByteEditor();
   if (state.binaryObserver) {
     state.binaryObserver.disconnect();
     state.binaryObserver = null;
@@ -6765,6 +7050,9 @@ function setDocumentKind(kind) {
   const isBinary = next === 'binary';
   if (next !== 'markdown' && state.previewSearch && state.previewSearch.open) {
     closePreviewSearch();
+  }
+  if (next !== 'binary' && dom.byteEditor && !dom.byteEditor.hidden) {
+    closeByteEditor();
   }
   if (!isBinary && state.binaryObserver) {
     state.binaryObserver.disconnect();
@@ -8613,6 +8901,39 @@ function setupBinaryControls() {
   }
 }
 
+function setupByteEditor() {
+  if (dom.byteEditorClose) {
+    dom.byteEditorClose.addEventListener('click', closeByteEditor);
+  }
+  if (dom.byteEditorCancel) {
+    dom.byteEditorCancel.addEventListener('click', closeByteEditor);
+  }
+  if (dom.byteEditorApply) {
+    dom.byteEditorApply.addEventListener('click', applyByteEdit);
+  }
+  if (dom.byteEditorInput) {
+    dom.byteEditorInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        event.stopPropagation();
+        applyByteEdit();
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeByteEditor();
+      }
+    });
+  }
+  document.addEventListener('pointerdown', (event) => {
+    if (!dom.byteEditor || dom.byteEditor.hidden) return;
+    if (dom.byteEditor.contains(event.target)) return;
+    if (event.target instanceof Element && event.target.closest('[data-byte-offset]')) {
+      return;
+    }
+    closeByteEditor();
+  });
+}
+
 function syncBinaryBufferControl() {
   if (dom.binaryBufferInput) dom.binaryBufferInput.value = String(state.binaryBufferMB);
 }
@@ -9569,6 +9890,7 @@ function showWelcomeScreen() {
   hideBreadcrumbs();
   closeJqPanel();
   closePreviewSearch();
+  closeByteEditor();
   if (dom.binaryControls) dom.binaryControls.hidden = true;
   if (bootRevealTimer !== null) {
     clearTimeout(bootRevealTimer);
@@ -9711,9 +10033,28 @@ window.mdtool = {
     if (bin.request !== state.binaryRequest) return;
     state.binary = bin;
     state.binaryLoading = false;
+    if (state.binaryEditPending === bin.request) {
+      state.binaryEditPending = null;
+      if (bin.error) {
+        setByteEditorHint(bin.error, true);
+        if (dom.byteEditorApply) dom.byteEditorApply.disabled = false;
+      } else {
+        closeByteEditor();
+        showToast('Bytes updated', '', 1200);
+      }
+    }
     if (state.binaryDom) updateBinaryView();
     else renderBinaryPreview();
     updateStats();
+  },
+
+  binaryEditError(payload) {
+    const data = payload || {};
+    const request = Number(data.request) || 0;
+    if (request !== state.binaryEditPending) return;
+    state.binaryEditPending = null;
+    if (dom.byteEditorApply) dom.byteEditorApply.disabled = false;
+    setByteEditorHint(data.error || 'Could not update bytes', true);
   },
 
   hexSearchResult(payload) {
@@ -9794,11 +10135,13 @@ window.mdtool = {
     state.codeLanguage = data.language || 'text';
     state.codeEncoding = data.encoding || 'utf-8';
     if (kind === 'binary') {
+      closeByteEditor();
       state.binary = binaryFromPayload(data);
       state.binaryRequest = state.binary.request;
       state.binaryTopOffset = 0;
       state.binaryLoading = false;
       state.binaryDom = null;
+      state.binaryEditPending = null;
       state.binaryMatch = null;
       state.binarySearch = null;
       state.binarySearchStatus = null;
@@ -10313,6 +10656,11 @@ function setupKeyboard() {
     }
 
     if (key === 'Escape') {
+      if (dom.byteEditor && !dom.byteEditor.hidden) {
+        event.preventDefault();
+        closeByteEditor();
+        return;
+      }
       if (state.previewSearch && state.previewSearch.open) {
         event.preventDefault();
         closePreviewSearch();
@@ -10439,6 +10787,15 @@ function cacheDom() {
   dom.binaryJump = document.getElementById('binary-jump');
   dom.binaryPrevLine = document.getElementById('binary-prev-line');
   dom.binaryNextLine = document.getElementById('binary-next-line');
+  dom.byteEditor = document.getElementById('byte-editor');
+  dom.byteEditorTitle = document.getElementById('byte-editor-title');
+  dom.byteEditorCurrent = document.getElementById('byte-editor-current');
+  dom.byteEditorLabel = document.getElementById('byte-editor-label');
+  dom.byteEditorInput = document.getElementById('byte-editor-input');
+  dom.byteEditorHint = document.getElementById('byte-editor-hint');
+  dom.byteEditorApply = document.getElementById('byte-editor-apply');
+  dom.byteEditorCancel = document.getElementById('byte-editor-cancel');
+  dom.byteEditorClose = document.getElementById('byte-editor-close');
   dom.newDocOverlay = document.getElementById('new-doc-overlay');
   dom.dotLayoutBtn = document.getElementById('dot-layout-btn');
   dom.dotSearchBtn = document.getElementById('dot-search-btn');
@@ -10510,6 +10867,7 @@ function boot() {
   setupCsvSettings();
   setupCodeControls();
   setupBinaryControls();
+  setupByteEditor();
   setupJqTools();
   setupFontSettings();
   setupProjectSidebar();

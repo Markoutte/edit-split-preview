@@ -2849,6 +2849,85 @@ body.document-binary.mode-preview #preview {
 }
 .binary-search-status.is-match { color: var(--success); }
 .binary-search-status.is-error { color: var(--danger); }
+
+/* Edit popup for selected bytes. */
+.byte-editor {
+  position: fixed;
+  z-index: 65;
+  width: min(360px, calc(100vw - 24px));
+  padding: 12px 14px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  font-family: var(--font-ui);
+  font-size: 12px;
+}
+.byte-editor[hidden] { display: none; }
+.byte-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.byte-editor-head h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.byte-editor-current {
+  margin: 0 0 8px;
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.byte-editor-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-dim);
+}
+.byte-editor-field input {
+  height: 30px;
+  box-sizing: border-box;
+  padding: 4px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  outline: none;
+}
+.byte-editor-field input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--selection);
+}
+.byte-editor-hint {
+  min-height: 15px;
+  margin: 6px 0 0;
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.byte-editor-hint.is-error { color: var(--danger); }
+.byte-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+.byte-editor-actions .secondary-btn,
+.byte-editor-actions .primary-btn {
+  margin-left: 0;
+  padding: 6px 12px;
+  border-radius: 6px;
+  font-size: 12px;
+  box-shadow: none;
+}
 .binary-error,
 .binary-empty {
   flex: 1;
@@ -2907,9 +2986,18 @@ body.document-binary.mode-preview #preview {
   display: inline-block;
   width: 2ch;
   text-align: center;
+  cursor: pointer;
+  user-select: none;
 }
 .hex-char { width: 1ch; }
 .hex-gap { display: inline-block; width: 1ch; }
+.hex-byte.is-selected,
+.hex-char.is-selected {
+  background: var(--accent);
+  color: var(--accent-fg);
+  border-radius: 2px;
+}
+.binary-scroll.is-selecting { cursor: crosshair; }
 .hex-byte.is-empty,
 .hex-char.is-empty { color: transparent; }
 .hex-byte.is-missing,

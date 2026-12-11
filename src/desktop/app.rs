@@ -884,6 +884,48 @@ impl App {
         );
     }
 
+    fn apply_binary_edit(&mut self, id: u64, request: u64, offset: u64, data: &[u8]) {
+        let (path, mut cache, window_offset, window_length) = match self.tab_mut(id) {
+            Some(tab) => {
+                let Some(path) = tab.path.clone() else {
+                    return;
+                };
+                let length = if tab.hex_length > 0 {
+                    tab.hex_length
+                } else {
+                    crate::hexview::window_bytes()
+                };
+                (path, tab.hex_cache.take(), tab.hex_offset, length)
+            }
+            None => return,
+        };
+        match crate::hexview::apply_edit(&mut cache, &path, offset, data) {
+            Ok(()) => {
+                let signature = files::file_signature(&path);
+                if let Some(tab) = self.tab_mut(id) {
+                    tab.hex_cache = cache;
+                    tab.external_seen = signature;
+                    tab.hex_offset = window_offset;
+                    tab.hex_length = window_length;
+                }
+                self.send_binary(id, request, window_offset, window_length, false);
+            }
+            Err(error) => {
+                if let Some(tab) = self.tab_mut(id) {
+                    tab.hex_cache = cache;
+                }
+                self.js_call(
+                    id,
+                    "binaryEditError",
+                    Some(json!({
+                        "request": request,
+                        "error": error.to_string(),
+                    })),
+                );
+            }
+        }
+    }
+
     pub fn open_uri(&mut self, uri: &str) {
         match files::uri_to_path(uri) {
             Some(path) => {
@@ -2516,6 +2558,26 @@ impl App {
                     for tab in self.tabs.iter_mut() {
                         tab.hex_cache = None;
                     }
+                }
+            }
+            "binary-edit" => {
+                let request = payload.get("request").and_then(Value::as_u64).unwrap_or(0);
+                let offset = payload.get("offset").and_then(Value::as_u64).unwrap_or(0);
+                let data = payload
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .and_then(|text| base64::engine::general_purpose::STANDARD.decode(text).ok());
+                if let Some(data) = data {
+                    self.apply_binary_edit(logical, request, offset, &data);
+                } else {
+                    self.js_call(
+                        logical,
+                        "binaryEditError",
+                        Some(json!({
+                            "request": request,
+                            "error": "Invalid byte payload",
+                        })),
+                    );
                 }
             }
             "hex-request" => {

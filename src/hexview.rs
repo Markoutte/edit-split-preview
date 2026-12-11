@@ -3,8 +3,8 @@
 //! The viewer keeps one configurable native buffer and sends only a small
 //! window of it to the web UI. [`MAX_BYTES`] is a safety cap for a single read.
 
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -145,6 +145,50 @@ pub fn read_window(
         cache_start: existing.start,
         cache_length: existing.data.len(),
     })
+}
+
+/// Overwrite a byte range in the file and keep the native cache in sync.
+pub fn apply_edit(
+    cache: &mut Option<Cache>,
+    path: &Path,
+    offset: u64,
+    data: &[u8],
+) -> std::io::Result<()> {
+    if data.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "No replacement bytes",
+        ));
+    }
+    let mut file = OpenOptions::new().write(true).open(path)?;
+    let file_size = file.metadata()?.len();
+    let end = offset.checked_add(data.len() as u64).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "Byte range is too large")
+    })?;
+    if end > file_size {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Byte range is outside the file",
+        ));
+    }
+    file.seek(SeekFrom::Start(offset))?;
+    file.write_all(data)?;
+    file.flush()?;
+
+    let updated = match cache.as_mut() {
+        Some(existing)
+            if existing.path == path && offset >= existing.start && end <= existing.end() =>
+        {
+            let begin = (offset - existing.start) as usize;
+            existing.data[begin..begin + data.len()].copy_from_slice(data);
+            true
+        }
+        _ => false,
+    };
+    if !updated {
+        *cache = None;
+    }
+    Ok(())
 }
 
 pub struct SearchHit {
@@ -343,6 +387,20 @@ mod tests {
         let capped = read_window(&path, &mut cache, 0, 50, 8).unwrap();
         assert_eq!(capped.data.len(), 8);
 
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn applies_edits_to_the_file_and_cache() {
+        let path = temp_file(&(0..100u8).collect::<Vec<_>>());
+        let mut cache = None;
+        read_window(&path, &mut cache, 10, 8, 20).unwrap();
+        apply_edit(&mut cache, &path, 12, &[0xaa, 0xbb]).unwrap();
+        let on_disk = std::fs::read(&path).unwrap();
+        assert_eq!(&on_disk[12..14], &[0xaa, 0xbb]);
+        let hit = read_window(&path, &mut cache, 10, 8, 20).unwrap();
+        assert_eq!(&hit.data[2..4], &[0xaa, 0xbb]);
+        assert!(apply_edit(&mut cache, &path, 100, &[1]).is_err());
         let _ = std::fs::remove_file(path);
     }
 
