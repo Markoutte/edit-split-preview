@@ -399,8 +399,60 @@
           </span>
           <input id="setting-autosave" type="checkbox" checked>
         </label>
+        <label class="settings-row" for="setting-font-family">
+          <span class="settings-text">
+            <strong>Editor font</strong>
+            <span>Family and size for Markdown editing and the code/text view.</span>
+          </span>
+          <span class="settings-font-controls">
+            <input id="setting-font-family" class="settings-input settings-font-family"
+                   type="text" list="editor-font-options" placeholder="System monospace"
+                   spellcheck="false" autocomplete="off">
+            <input id="setting-font-size" class="settings-input settings-font-size"
+                   type="number" min="10" max="32" step="0.5" inputmode="decimal"
+                   aria-label="Editor font size">
+            <span class="settings-unit">px</span>
+          </span>
+        </label>
+        <label class="settings-row" for="setting-preview-font-family">
+          <span class="settings-text">
+            <strong>Preview font</strong>
+            <span>Family and size for rendered Markdown, CSV tables and task lists.</span>
+          </span>
+          <span class="settings-font-controls">
+            <input id="setting-preview-font-family" class="settings-input settings-font-family"
+                   type="text" list="preview-font-options" placeholder="System sans-serif"
+                   spellcheck="false" autocomplete="off">
+            <input id="setting-preview-font-size" class="settings-input settings-font-size"
+                   type="number" min="10" max="32" step="0.5" inputmode="decimal"
+                   aria-label="Preview font size">
+            <span class="settings-unit">px</span>
+          </span>
+        </label>
       </div>
-      <p class="sheet-foot">Autosave applies to every open document in this app.</p>
+      <datalist id="editor-font-options">
+        <option value="Ubuntu Mono"></option>
+        <option value="DejaVu Sans Mono"></option>
+        <option value="Liberation Mono"></option>
+        <option value="Noto Sans Mono"></option>
+        <option value="JetBrains Mono"></option>
+        <option value="Fira Code"></option>
+        <option value="Cascadia Code"></option>
+        <option value="Source Code Pro"></option>
+        <option value="Consolas"></option>
+        <option value="Courier New"></option>
+      </datalist>
+      <datalist id="preview-font-options">
+        <option value="Ubuntu Sans"></option>
+        <option value="Cantarell"></option>
+        <option value="Noto Sans"></option>
+        <option value="Segoe UI"></option>
+        <option value="Helvetica"></option>
+        <option value="Arial"></option>
+        <option value="Georgia"></option>
+        <option value="Times New Roman"></option>
+      </datalist>
+      <p class="sheet-foot">Autosave applies to every open document in this app. Font choices are remembered.</p>
     </div>
   </div>
 

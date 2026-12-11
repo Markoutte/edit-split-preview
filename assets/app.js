@@ -42,6 +42,10 @@ const STORE = {
   codeWrap: 'mdview.codeWrap',
   codeWhitespace: 'mdview.codeWhitespace',
   projectSidebar: 'mdview.projectSidebar',
+  editorFontFamily: 'mdview.editorFontFamily',
+  editorFontSize: 'mdview.editorFontSize',
+  previewFontFamily: 'mdview.previewFontFamily',
+  previewFontSize: 'mdview.previewFontSize',
 };
 
 // Autosave waits for this quiet period after the last edit before writing.
@@ -436,6 +440,10 @@ const state = {
   hasDoc: false,
   dirty: false,
   autosave: true,
+  editorFontFamily: '',
+  editorFontSize: 14,
+  previewFontFamily: '',
+  previewFontSize: 16,
   docPath: null,
   docName: 'Untitled',
   baseHref: '',
@@ -7370,6 +7378,7 @@ function openSettings() {
   dom.shortcuts.hidden = true;
   closeNewDocumentPicker();
   syncAutosaveControl();
+  syncFontControls();
   dom.settings.hidden = false;
   if (dom.autosaveToggle) dom.autosaveToggle.focus({ preventScroll: true });
 }
@@ -7388,6 +7397,107 @@ function setAutosave(enabled) {
   syncAutosaveControl();
   if (state.autosave) scheduleAutosave();
   else cancelAutosave();
+}
+
+function sanitizeFontFamily(value) {
+  return String(value || '')
+    .replace(/["'\\]/g, '')
+    .trim()
+    .slice(0, 120);
+}
+
+const GENERIC_FONT_FAMILIES = new Set([
+  'serif',
+  'sans-serif',
+  'monospace',
+  'cursive',
+  'fantasy',
+  'system-ui',
+  'ui-monospace',
+  'ui-sans-serif',
+  'ui-serif',
+]);
+
+function fontStack(value, fallback) {
+  const text = sanitizeFontFamily(value);
+  if (!text) return fallback;
+  const families = text
+    .split(',')
+    .map((name) => name.trim())
+    .filter(Boolean)
+    .slice(0, 4)
+    .map((name) =>
+      GENERIC_FONT_FAMILIES.has(name.toLowerCase()) ? name : `"${name}"`
+    );
+  return families.length ? families.join(', ') + ', ' + fallback : fallback;
+}
+
+function editorFontStack() {
+  return fontStack(state.editorFontFamily, 'var(--font-mono)');
+}
+
+function previewFontStack() {
+  return fontStack(state.previewFontFamily, 'var(--font-text)');
+}
+
+function clampFontSize(value, fallback) {
+  const size = Number(value);
+  if (!Number.isFinite(size)) return fallback;
+  return Math.min(32, Math.max(10, Math.round(size * 2) / 2));
+}
+
+function applyFontSettings() {
+  const root = document.documentElement.style;
+  root.setProperty('--editor-font', editorFontStack());
+  root.setProperty('--editor-size', state.editorFontSize + 'px');
+  root.setProperty('--preview-font', previewFontStack());
+  root.setProperty('--preview-size', state.previewFontSize + 'px');
+  if (editor) editor.refresh();
+  if (state.kind === 'code') {
+    renderCodeHighlight();
+    syncCodeScroll();
+  }
+}
+
+function syncFontControls() {
+  if (dom.editorFontFamily) dom.editorFontFamily.value = state.editorFontFamily;
+  if (dom.editorFontSize) dom.editorFontSize.value = String(state.editorFontSize);
+  if (dom.previewFontFamily) dom.previewFontFamily.value = state.previewFontFamily;
+  if (dom.previewFontSize) dom.previewFontSize.value = String(state.previewFontSize);
+}
+
+function setupFontSettings() {
+  if (dom.editorFontFamily) {
+    dom.editorFontFamily.addEventListener('input', () => {
+      state.editorFontFamily = sanitizeFontFamily(dom.editorFontFamily.value);
+      store(STORE.editorFontFamily, state.editorFontFamily);
+      applyFontSettings();
+    });
+  }
+  if (dom.editorFontSize) {
+    dom.editorFontSize.addEventListener('change', () => {
+      state.editorFontSize = clampFontSize(dom.editorFontSize.value, state.editorFontSize);
+      store(STORE.editorFontSize, state.editorFontSize);
+      syncFontControls();
+      applyFontSettings();
+    });
+  }
+  if (dom.previewFontFamily) {
+    dom.previewFontFamily.addEventListener('input', () => {
+      state.previewFontFamily = sanitizeFontFamily(dom.previewFontFamily.value);
+      store(STORE.previewFontFamily, state.previewFontFamily);
+      applyFontSettings();
+    });
+  }
+  if (dom.previewFontSize) {
+    dom.previewFontSize.addEventListener('change', () => {
+      state.previewFontSize = clampFontSize(dom.previewFontSize.value, state.previewFontSize);
+      store(STORE.previewFontSize, state.previewFontSize);
+      syncFontControls();
+      applyFontSettings();
+    });
+  }
+  syncFontControls();
 }
 
 function closeOverlays() {
@@ -8877,6 +8987,10 @@ function cacheDom() {
   dom.shortcuts = document.getElementById('shortcuts');
   dom.settings = document.getElementById('settings');
   dom.autosaveToggle = document.getElementById('setting-autosave');
+  dom.editorFontFamily = document.getElementById('setting-font-family');
+  dom.editorFontSize = document.getElementById('setting-font-size');
+  dom.previewFontFamily = document.getElementById('setting-preview-font-family');
+  dom.previewFontSize = document.getElementById('setting-preview-font-size');
   dom.newDocOverlay = document.getElementById('new-doc-overlay');
   dom.dotLayoutBtn = document.getElementById('dot-layout-btn');
   dom.dotSearchBtn = document.getElementById('dot-search-btn');
@@ -8931,6 +9045,10 @@ function boot() {
   state.codeWrap = stored(STORE.codeWrap, '0') === '1';
   state.codeWhitespace = stored(STORE.codeWhitespace, '0') === '1';
   state.projectOpen = stored(STORE.projectSidebar, '1') !== '0';
+  state.editorFontFamily = sanitizeFontFamily(stored(STORE.editorFontFamily, ''));
+  state.editorFontSize = clampFontSize(stored(STORE.editorFontSize, '14'), 14);
+  state.previewFontFamily = sanitizeFontFamily(stored(STORE.previewFontFamily, ''));
+  state.previewFontSize = clampFontSize(stored(STORE.previewFontSize, '16'), 16);
 
   createEditor();
   setupDivider();
@@ -8939,6 +9057,7 @@ function boot() {
   setupChrome();
   setupCsvSettings();
   setupCodeControls();
+  setupFontSettings();
   setupProjectSidebar();
   setupProjectTabs();
   setupBreadcrumbs();
@@ -8946,6 +9065,7 @@ function boot() {
   setupCsvFilters();
   setupDotControls();
   syncDotControls();
+  applyFontSettings();
 
   setSplit(state.split, false);
   applyMode(state.mode, { persist: false, notify: false });

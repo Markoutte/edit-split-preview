@@ -89,6 +89,8 @@ network access required.
 - Autosave writes changes to existing files about a second after you stop
   typing. It is on by default and can be turned off in **Settings**
   (<kbd>Ctrl</kbd> <kbd>,</kbd>). New, unsaved documents still use Save As.
+- Editor and preview font families and sizes can be changed in **Settings** and
+  are remembered between sessions.
 - Automatic reload when a file changes on disk while clean; a banner offers a
   reload when local edits would be lost.
 - Recent files, drag and drop, single-instance handling and opening files from
