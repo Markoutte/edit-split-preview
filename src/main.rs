@@ -141,7 +141,7 @@ fn main() -> glib::ExitCode {
         let assets = assets.clone();
         app.connect_activate(move |app| {
             let win = ensure_default_window(app, &windows, &assets, debug, true);
-            win.borrow().window.present();
+            window::Window::present_window(&win);
         });
     }
 
@@ -152,7 +152,7 @@ fn main() -> glib::ExitCode {
             let paths: Vec<PathBuf> = files.iter().filter_map(|file| file.path()).collect();
             if paths.is_empty() {
                 let win = ensure_default_window(app, &windows, &assets, debug, false);
-                win.borrow().window.present();
+                window::Window::present_window(&win);
                 window::Window::toast(&win, "Only local files can be opened", "error");
                 return;
             }
@@ -164,7 +164,7 @@ fn main() -> glib::ExitCode {
                 } else {
                     let win = ensure_default_window(app, &windows, &assets, debug, false);
                     if !opened_default {
-                        win.borrow().window.present();
+                        window::Window::present_window(&win);
                         opened_default = true;
                     }
                     window::Window::open_path(&win, path);
@@ -218,7 +218,7 @@ pub fn open_project_window(
     let root = files::normalize_path(&root.to_string_lossy());
     if !root.is_dir() {
         let win = ensure_default_window(app, windows, assets, debug, false);
-        win.borrow().window.present();
+        window::Window::present_window(&win);
         window::Window::toast(
             &win,
             &format!("Folder not found: {}", root.display()),
@@ -233,14 +233,14 @@ pub fn open_project_window(
         .find(|win| win.borrow().project.as_deref() == Some(root.as_path()))
         .cloned()
     {
-        win.borrow().window.present();
+        window::Window::present_window(&win);
         return win;
     }
 
     let win =
         window::Window::new_project(app, assets, debug, root, std::rc::Rc::downgrade(windows));
     register_window(app, windows, &win);
-    win.borrow().window.present();
+    window::Window::present_window(&win);
     win
 }
 

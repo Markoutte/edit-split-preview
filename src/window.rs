@@ -115,6 +115,24 @@ pub struct Window {
     windows: std::rc::Weak<RefCell<Vec<SharedWindow>>>,
 }
 
+/// Current X server timestamp, or `None` when the display is not X11.
+fn x11_server_time<W: IsA<gtk::Widget>>(window: &W) -> Option<u32> {
+    let display = window.display();
+    if display.type_().name() != "GdkX11Display" {
+        return None;
+    }
+    let gdk_window = window.window()?;
+    extern "C" {
+        fn gdk_x11_get_server_time(window: *mut std::ffi::c_void) -> u32;
+    }
+    use glib::translate::ToGlibPtr;
+    let pointer: *mut std::ffi::c_void =
+        ToGlibPtr::<*mut gdk::ffi::GdkWindow>::to_glib_none(&gdk_window)
+            .0
+            .cast();
+    Some(unsafe { gdk_x11_get_server_time(pointer) })
+}
+
 impl Window {
     pub fn new(
         app: &gtk::Application,
@@ -1647,6 +1665,19 @@ impl Window {
             Window::document_payload(tab, text, preserve, project.as_deref())
         };
         Window::js_call_tab(win, id, "loadDocument", Some(payload));
+    }
+
+    /// Bring the main window to the foreground. On X11 (including XWayland,
+    /// which this app prefers for window placement) GTK's plain `present()`
+    /// can be rejected by focus-stealing prevention when no event timestamp is
+    /// available, leaving a freshly launched or re-activated window behind
+    /// other applications. Asking the X server for a current timestamp gives
+    /// the window manager a valid activation request instead.
+    pub fn present_window(win: &SharedWindow) {
+        let window = win.borrow().window.clone();
+        window.deiconify();
+        let timestamp = x11_server_time(&window).unwrap_or(0);
+        window.present_with_time(timestamp);
     }
 
     pub fn open_path(win: &SharedWindow, path: PathBuf) {
