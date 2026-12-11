@@ -24,7 +24,7 @@ pub struct FileBrowser {
 impl FileBrowser {
     pub fn new<F>(root: &Path, on_open: F) -> Self
     where
-        F: Fn(PathBuf) + 'static,
+        F: Fn(PathBuf, bool) + 'static,
     {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         widget.style_context().add_class("project-sidebar");
@@ -169,7 +169,7 @@ impl FileBrowser {
                     .get::<String>()
                     .unwrap_or_default();
                 if !file.is_empty() {
-                    on_open_row(PathBuf::from(file));
+                    on_open_row(PathBuf::from(file), false);
                 }
             });
             let press_position = std::rc::Rc::new(std::cell::Cell::new(None::<(f64, f64)>));
@@ -210,7 +210,7 @@ impl FileBrowser {
                     .get::<String>()
                     .unwrap_or_default();
                 if !file.is_empty() {
-                    on_open(PathBuf::from(file));
+                    on_open(PathBuf::from(file), true);
                 }
                 glib::Propagation::Proceed
             });

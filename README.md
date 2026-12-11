@@ -110,7 +110,8 @@ network access required.
   asking for a folder that is already open brings that window forward.
 - A collapsible file browser sits on the left. Click the sidebar icon in the
   header to hide or show it. Folders load lazily when expanded, and the folder
-  name/refresh actions live at the top of the tree.
+  name/refresh actions live at the top of the tree. A single click opens a
+  file in a reusable preview tab; double-clicking opens a persistent tab.
 - Markdown, CSV, todo.txt and Graphviz DOT files keep their rich views. Every
   other readable text or source file opens in a plain code view with local
   syntax highlighting, line numbers and no split preview. Choose the encoding,

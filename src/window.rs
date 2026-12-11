@@ -57,6 +57,9 @@ struct Tab {
     kind: &'static str,
     language: &'static str,
     encoding: String,
+    /// True for the single "preview" tab in a folder window: a new single-click
+    /// replaces its document in place, while double-clicked files stay open.
+    preview: bool,
     saved_text: String,
     eol: String,
     dirty: bool,
@@ -316,9 +319,9 @@ impl Window {
 
         if let (Some(root), Some(paned)) = (&project, &paned) {
             let weak = Rc::downgrade(&shared);
-            let browser = crate::project::FileBrowser::new(root, move |path| {
+            let browser = crate::project::FileBrowser::new(root, move |path, preview| {
                 if let Some(win) = weak.upgrade() {
-                    Window::open_project_path(&win, path);
+                    Window::open_project_file_mode(&win, path, preview);
                 }
             });
             paned.pack1(&browser.widget, false, true);
@@ -513,10 +516,10 @@ impl Window {
             session::Session::default()
         };
         if restored.paths.is_empty() {
-            Window::add_tab(&shared, None, true);
+            Window::add_tab(&shared, None, true, false);
         } else {
             for path in &restored.paths {
-                Window::add_tab(&shared, Some(PendingDoc::Path(path.clone())), false);
+                Window::add_tab(&shared, Some(PendingDoc::Path(path.clone())), false, false);
             }
             let active = restored.active.min(restored.paths.len().saturating_sub(1));
             notebook.set_current_page(Some(active as u32));
@@ -662,7 +665,12 @@ impl Window {
         (label_box, title)
     }
 
-    fn add_tab(win: &SharedWindow, pending: Option<PendingDoc>, activate: bool) -> u64 {
+    fn add_tab(
+        win: &SharedWindow,
+        pending: Option<PendingDoc>,
+        activate: bool,
+        preview: bool,
+    ) -> u64 {
         let webview = Window::build_webview(win);
         let id = {
             let mut state = win.borrow_mut();
@@ -717,6 +725,7 @@ impl Window {
                 kind,
                 language,
                 encoding: "utf-8".to_string(),
+                preview,
                 saved_text: String::new(),
                 eol: "\n".to_string(),
                 dirty: false,
@@ -1639,8 +1648,15 @@ impl Window {
 
     /// Open a file from the project tree. Markdown, CSV, todo.txt and DOT keep
     /// their rich views; every other readable text file opens in the plain code
-    /// view, including `.txt`.
+    /// view, including `.txt`. Real (non-preview) open.
     pub fn open_project_path(win: &SharedWindow, path: PathBuf) {
+        Window::open_project_file_mode(win, path, false);
+    }
+
+    /// Open a project file as either the reused "preview" tab (`preview`) or a
+    /// persistent tab. Single-clicks use the preview tab; double-clicks open a
+    /// real tab that stays open.
+    pub fn open_project_file_mode(win: &SharedWindow, path: PathBuf, preview: bool) {
         let path = files::normalize_path(&path.to_string_lossy());
         if !path.is_file() {
             Window::toast(win, &format!("File not found: {}", path.display()), "error");
@@ -1651,7 +1667,7 @@ impl Window {
             || files::is_csvish(&path)
             || files::is_markdown_source(&path);
         if rich {
-            Window::open_document(win, path, false);
+            Window::open_project_file(win, path, false, preview);
             return;
         }
         if !files::is_probably_text_file(&path) {
@@ -1662,7 +1678,113 @@ impl Window {
             );
             return;
         }
-        Window::open_document(win, path, true);
+        Window::open_project_file(win, path, true, preview);
+    }
+
+    fn open_project_file(win: &SharedWindow, path: PathBuf, force_code: bool, preview: bool) {
+        if Window::busy_state(&win.borrow()) {
+            return;
+        }
+
+        let existing = {
+            let state = win.borrow();
+            state
+                .tabs
+                .iter()
+                .position(|tab| tab.path.as_deref() == Some(path.as_path()))
+        };
+        if let Some(index) = existing {
+            let notebook = win.borrow().notebook.clone();
+            notebook.set_current_page(Some(index as u32));
+            if !preview {
+                if let Some(tab) = win.borrow_mut().tabs.get_mut(index) {
+                    tab.preview = false;
+                }
+            }
+            Window::on_tab_activated(win);
+            return;
+        }
+
+        let pending = if force_code {
+            PendingDoc::CodePath(path.clone())
+        } else {
+            PendingDoc::Path(path.clone())
+        };
+
+        if preview {
+            // Reuse the current preview tab, replacing its document in place.
+            if let Some(id) = win
+                .borrow()
+                .tabs
+                .iter()
+                .find(|tab| tab.preview)
+                .map(|tab| tab.id)
+            {
+                let index = win
+                    .borrow()
+                    .tabs
+                    .iter()
+                    .position(|tab| tab.id == id)
+                    .unwrap_or(0);
+                let notebook = win.borrow().notebook.clone();
+                notebook.set_current_page(Some(index as u32));
+                Window::assign_document_or_prompt(win, id, path, force_code);
+                return;
+            }
+
+            // Otherwise reuse a welcome tab as the preview tab.
+            if let Some(id) = win
+                .borrow()
+                .tabs
+                .iter()
+                .find(|tab| !tab.has_doc && tab.path.is_none())
+                .map(|tab| tab.id)
+            {
+                let index = win
+                    .borrow()
+                    .tabs
+                    .iter()
+                    .position(|tab| tab.id == id)
+                    .unwrap_or(0);
+                let notebook = win.borrow().notebook.clone();
+                notebook.set_current_page(Some(index as u32));
+                if let Some(tab) = win.borrow_mut().tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.preview = true;
+                }
+                Window::assign_path_kind(win, id, path, force_code);
+                return;
+            }
+
+            // Otherwise create a new preview tab.
+            Window::add_tab(win, Some(pending), true, true);
+        } else {
+            Window::add_tab(win, Some(pending), true, false);
+        }
+    }
+
+    fn assign_document_or_prompt(win: &SharedWindow, id: u64, path: PathBuf, force_code: bool) {
+        let dirty = win
+            .borrow()
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .map(|tab| tab.dirty)
+            .unwrap_or(false);
+        if !dirty {
+            Window::assign_path_kind(win, id, path, force_code);
+            return;
+        }
+        let weak = Rc::downgrade(win);
+        Window::confirm_replace_tab(
+            win,
+            id,
+            "opening another file",
+            Box::new(move || {
+                if let Some(win) = weak.upgrade() {
+                    Window::assign_path_kind(&win, id, path, force_code);
+                }
+            }),
+        );
     }
 
     fn open_document(win: &SharedWindow, path: PathBuf, force_code: bool) {
@@ -1689,13 +1811,6 @@ impl Window {
             return;
         }
 
-        // Folder windows reuse the one editor instead of booting a fresh
-        // WebView for every file, which would flicker.
-        if win.borrow().project.is_some() {
-            Window::open_in_active_tab(win, path, force_code);
-            return;
-        }
-
         let welcome = {
             let state = win.borrow();
             if state.tabs.len() == 1 {
@@ -1718,47 +1833,8 @@ impl Window {
             } else {
                 PendingDoc::Path(path)
             };
-            Window::add_tab(win, Some(pending), true);
+            Window::add_tab(win, Some(pending), true, false);
         }
-    }
-
-    /// Swap the active tab's document to `path`, reusing its WebView instead of
-    /// opening a new tab. Unsaved edits are handled with the usual prompt.
-    fn open_in_active_tab(win: &SharedWindow, path: PathBuf, force_code: bool) {
-        let Some(id) = Window::active_id(win) else {
-            let pending = if force_code {
-                PendingDoc::CodePath(path)
-            } else {
-                PendingDoc::Path(path)
-            };
-            Window::add_tab(win, Some(pending), true);
-            return;
-        };
-
-        let dirty = win
-            .borrow()
-            .tabs
-            .iter()
-            .find(|tab| tab.id == id)
-            .map(|tab| tab.dirty)
-            .unwrap_or(false);
-
-        if !dirty {
-            Window::assign_path_kind(win, id, path, force_code);
-            return;
-        }
-
-        let weak = Rc::downgrade(win);
-        Window::confirm_replace_tab(
-            win,
-            id,
-            "opening another file",
-            Box::new(move || {
-                if let Some(win) = weak.upgrade() {
-                    Window::assign_path_kind(&win, id, path, force_code);
-                }
-            }),
-        );
     }
 
     fn new_document(win: &SharedWindow, kind: &'static str) {
@@ -1781,7 +1857,7 @@ impl Window {
         if let Some(id) = welcome {
             Window::assign_empty(win, id, kind);
         } else {
-            Window::add_tab(win, Some(PendingDoc::Empty(kind)), true);
+            Window::add_tab(win, Some(PendingDoc::Empty(kind)), true, false);
         }
     }
 
@@ -1817,7 +1893,7 @@ impl Window {
             Window::on_tab_activated(win);
             return;
         }
-        Window::add_tab(win, None, true);
+        Window::add_tab(win, None, true, false);
     }
 
     fn assign_path_kind(win: &SharedWindow, id: u64, path: PathBuf, force_code: bool) {
