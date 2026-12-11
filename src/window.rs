@@ -1689,6 +1689,13 @@ impl Window {
             return;
         }
 
+        // Folder windows reuse the one editor instead of booting a fresh
+        // WebView for every file, which would flicker.
+        if win.borrow().project.is_some() {
+            Window::open_in_active_tab(win, path, force_code);
+            return;
+        }
+
         let welcome = {
             let state = win.borrow();
             if state.tabs.len() == 1 {
@@ -1713,6 +1720,45 @@ impl Window {
             };
             Window::add_tab(win, Some(pending), true);
         }
+    }
+
+    /// Swap the active tab's document to `path`, reusing its WebView instead of
+    /// opening a new tab. Unsaved edits are handled with the usual prompt.
+    fn open_in_active_tab(win: &SharedWindow, path: PathBuf, force_code: bool) {
+        let Some(id) = Window::active_id(win) else {
+            let pending = if force_code {
+                PendingDoc::CodePath(path)
+            } else {
+                PendingDoc::Path(path)
+            };
+            Window::add_tab(win, Some(pending), true);
+            return;
+        };
+
+        let dirty = win
+            .borrow()
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .map(|tab| tab.dirty)
+            .unwrap_or(false);
+
+        if !dirty {
+            Window::assign_path_kind(win, id, path, force_code);
+            return;
+        }
+
+        let weak = Rc::downgrade(win);
+        Window::confirm_replace_tab(
+            win,
+            id,
+            "opening another file",
+            Box::new(move || {
+                if let Some(win) = weak.upgrade() {
+                    Window::assign_path_kind(&win, id, path, force_code);
+                }
+            }),
+        );
     }
 
     fn new_document(win: &SharedWindow, kind: &'static str) {
