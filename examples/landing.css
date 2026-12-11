@@ -59,6 +59,7 @@ body {
 
 .page {
   min-height: 100vh;
+  color: var(--text);
   background:
     radial-gradient(900px 460px at 85% -120px, var(--accent-soft), transparent 70%),
     var(--bg);
