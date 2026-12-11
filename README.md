@@ -438,6 +438,7 @@ close it.
 | Light / dark theme | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>D</kbd> |
 | Fullscreen | <kbd>F11</kbd> |
 | Zoom in / out / reset | <kbd>Ctrl</kbd> <kbd>+</kbd> / <kbd>−</kbd> / <kbd>0</kbd> |
+| Find in Markdown preview | <kbd>Ctrl</kbd> <kbd>F</kbd> |
 | Bold / italic / link | <kbd>Ctrl</kbd> <kbd>B</kbd> / <kbd>I</kbd> / <kbd>K</kbd> |
 | Undo / redo | <kbd>Ctrl</kbd> <kbd>Z</kbd> / <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd> |
 | Shortcut help | <kbd>?</kbd> |
@@ -630,7 +631,8 @@ third-party library and uses the same document, save and undo pipeline.
 - macOS applies App Transport Security to the web view. The installed bundle
   declares the exceptions needed for `http` images; when running straight from
   a checkout, remote images should use `https`.
-- No in-app find/replace yet.
+- No in-app replace yet; the Markdown preview has a floating find bar with
+  exact and fuzzy matching.
 - Export is HTML; there is no PDF/print pipeline.
 - Remote images are loaded by the web view and remain remote in exports.
 - Very large documents are still re-rendered after edits (debounced), so

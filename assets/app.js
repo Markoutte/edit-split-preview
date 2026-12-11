@@ -486,6 +486,8 @@ const state = {
   binarySearchStatus: null,
   binarySearchQuery: '',
   binarySearchMode: 'text',
+  previewSearch: null,
+  previewSearchTimer: null,
   docProjectRoot: '',
   breadcrumbMenuOpen: false,
   breadcrumbFolder: null,
@@ -4096,6 +4098,9 @@ function highlightCode(token) {
         if (!code.isConnected) return;
         try { window.hljs.highlightElement(code); } catch (e) {}
       });
+      if (state.previewSearch && state.previewSearch.open) {
+        refreshPreviewSearch(true);
+      }
     })
     .catch(() => {});
 }
@@ -5835,6 +5840,384 @@ async function renderPreview(force, options) {
 
   decorateCodeBlocks();
   highlightCode(token);
+  if (state.previewSearch && state.previewSearch.open) {
+    refreshPreviewSearch(true);
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * In-preview search
+ * ------------------------------------------------------------------ */
+const PREVIEW_SEARCH_BLOCK_SELECTOR =
+  'p, div, li, h1, h2, h3, h4, h5, h6, blockquote, pre, table, thead, tbody, tr, td, th, dl, dt, dd, figure, figcaption, section, article, aside, header, footer, main, details, summary, ul, ol';
+const PREVIEW_SEARCH_SKIP_SELECTOR =
+  'script, style, svg, mark.mdv-find, .katex, .mermaid, .copy-btn, .heading-anchor, .mdv-search-ignore, [hidden], [aria-hidden="true"]';
+
+function escapeSearchRegex(text) {
+  return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function fuzzyPreviewMatch(text, query) {
+  const haystack = text.toLowerCase();
+  const tokens = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return null;
+  let cursor = 0;
+  let start = -1;
+  let end = -1;
+  for (const token of tokens) {
+    let position = cursor;
+    let first = -1;
+    for (let index = 0; index < token.length; index++) {
+      const found = haystack.indexOf(token.charAt(index), position);
+      if (found < 0) return null;
+      if (first < 0) first = found;
+      position = found + 1;
+    }
+    if (start < 0) start = first;
+    end = position;
+    cursor = position;
+  }
+  if (start < 0 || end <= start) return null;
+  const limit = Math.max(48, query.length * 10);
+  if (end - start > limit) return null;
+  return { start, end };
+}
+
+function previewSearchBlocks() {
+  const root = dom.preview;
+  const groups = new Map();
+  if (!root) return [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      if (!node.nodeValue || !node.nodeValue.length) return NodeFilter.FILTER_REJECT;
+      const parent = node.parentElement;
+      if (!parent || parent.closest(PREVIEW_SEARCH_SKIP_SELECTOR)) {
+        return NodeFilter.FILTER_REJECT;
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    const parent = node.parentElement;
+    const block = (parent && parent.closest(PREVIEW_SEARCH_BLOCK_SELECTOR)) || root;
+    let group = groups.get(block);
+    if (!group) {
+      group = { block, text: '', nodes: [] };
+      groups.set(block, group);
+    }
+    const value = node.nodeValue;
+    group.nodes.push({
+      node,
+      start: group.text.length,
+      end: group.text.length + value.length,
+    });
+    group.text += value;
+  }
+  return Array.from(groups.values());
+}
+
+function previewSearchRange(group, start, end) {
+  let startNode = null;
+  let startOffset = 0;
+  let endNode = null;
+  let endOffset = 0;
+  for (const item of group.nodes) {
+    if (!startNode && start >= item.start && start < item.end) {
+      startNode = item.node;
+      startOffset = start - item.start;
+    }
+    if (!endNode && end > item.start && end <= item.end) {
+      endNode = item.node;
+      endOffset = end - item.start;
+    }
+    if (startNode && endNode) break;
+  }
+  if (!startNode || !endNode) return null;
+  const range = document.createRange();
+  try {
+    range.setStart(startNode, startOffset);
+    range.setEnd(endNode, endOffset);
+  } catch (e) {
+    return null;
+  }
+  return range;
+}
+
+function clearPreviewSearchMarks() {
+  if (!dom.preview) return;
+  const marks = Array.from(dom.preview.querySelectorAll('mark.mdv-find'));
+  if (!marks.length) return;
+  const parents = new Set();
+  for (const mark of marks) {
+    const parent = mark.parentNode;
+    if (!parent) continue;
+    parents.add(parent);
+    mark.replaceWith(...Array.from(mark.childNodes));
+  }
+  for (const parent of parents) {
+    if (parent.isConnected) parent.normalize();
+  }
+}
+
+function updatePreviewSearchCount() {
+  const count = dom.previewSearchCount;
+  if (!count) return;
+  const search = state.previewSearch;
+  count.classList.remove('is-error', 'is-fuzzy');
+  if (!search || !search.open) {
+    count.textContent = '';
+    return;
+  }
+  if (!search.query || !search.query.trim()) {
+    count.textContent = '';
+    return;
+  }
+  const total = search.marks ? search.marks.length : 0;
+  if (!total) {
+    count.textContent = 'No results';
+    count.classList.add('is-error');
+    return;
+  }
+  const active = Math.max(0, Math.min(search.active, total - 1));
+  count.textContent =
+    active + 1 + ' / ' + total + (search.fuzzy ? ' \u00b7 fuzzy' : '');
+  count.classList.toggle('is-fuzzy', !!search.fuzzy);
+}
+
+function setPreviewSearchActive(index, scroll) {
+  const search = state.previewSearch;
+  if (!search || !search.marks || !search.marks.length) return;
+  const total = search.marks.length;
+  const next = ((index % total) + total) % total;
+  search.active = next;
+  search.marks.forEach((mark, markIndex) => {
+    mark.classList.toggle('is-active', markIndex === next);
+  });
+  if (scroll !== false) {
+    const mark = search.marks[next];
+    if (mark && mark.scrollIntoView) {
+      mark.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
+    }
+  }
+  updatePreviewSearchCount();
+}
+
+function navigatePreviewSearch(delta) {
+  const search = state.previewSearch;
+  if (!search || !search.marks || !search.marks.length) return;
+  setPreviewSearchActive(search.active + delta, true);
+}
+
+function runPreviewSearch(query, options) {
+  const opts = options || {};
+  const search =
+    state.previewSearch || {
+      open: true,
+      query: '',
+      matches: [],
+      marks: [],
+      active: -1,
+      fuzzy: false,
+    };
+  state.previewSearch = search;
+  search.open = true;
+  search.query = String(query == null ? '' : query);
+  search.matches = [];
+  search.marks = [];
+  search.fuzzy = false;
+  const previousActive = Number.isInteger(opts.activeIndex)
+    ? opts.activeIndex
+    : search.active;
+  clearPreviewSearchMarks();
+  const rawQuery = search.query.trim();
+  if (!rawQuery || state.kind !== 'markdown' || !dom.preview) {
+    search.active = -1;
+    updatePreviewSearchCount();
+    return;
+  }
+
+  const groups = previewSearchBlocks();
+  const matches = [];
+  let fuzzy = false;
+  let pattern = null;
+  try {
+    pattern = new RegExp(escapeSearchRegex(rawQuery), 'gi');
+  } catch (e) {
+    pattern = null;
+  }
+  if (pattern) {
+    groups.forEach((group, groupIndex) => {
+      for (const match of group.text.matchAll(pattern)) {
+        if (!match[0]) continue;
+        matches.push({
+          group,
+          groupIndex,
+          start: match.index,
+          end: match.index + match[0].length,
+          fuzzy: false,
+        });
+      }
+    });
+  }
+  if (!matches.length && rawQuery.length >= 2) {
+    fuzzy = true;
+    groups.forEach((group, groupIndex) => {
+      const hit = fuzzyPreviewMatch(group.text, rawQuery);
+      if (!hit) return;
+      matches.push({
+        group,
+        groupIndex,
+        start: hit.start,
+        end: hit.end,
+        fuzzy: true,
+      });
+    });
+    if (!matches.length) fuzzy = false;
+  }
+
+  const entries = [];
+  for (const match of matches) {
+    const range = previewSearchRange(match.group, match.start, match.end);
+    if (range) entries.push(Object.assign({}, match, { range }));
+  }
+  // Work backwards so wrapping later matches cannot invalidate earlier ranges.
+  entries.sort(
+    (left, right) => right.groupIndex - left.groupIndex || right.start - left.start
+  );
+  for (const entry of entries) {
+    const mark = document.createElement('mark');
+    mark.className = 'mdv-find' + (entry.fuzzy ? ' is-fuzzy' : '');
+    try {
+      mark.appendChild(entry.range.extractContents());
+      entry.range.insertNode(mark);
+    } catch (e) {
+      // Some ranges cross elements that cannot be wrapped; skip them.
+    }
+  }
+  const marks = Array.from(dom.preview.querySelectorAll('mark.mdv-find'));
+  search.marks = marks;
+  search.fuzzy = fuzzy;
+  if (!marks.length) {
+    search.active = -1;
+    updatePreviewSearchCount();
+    return;
+  }
+  let active = opts.keepActive ? previousActive : 0;
+  active = Number.isFinite(active) ? Math.max(0, active) : 0;
+  active = Math.min(active, marks.length - 1);
+  search.active = active;
+  setPreviewSearchActive(active, opts.scroll !== false);
+}
+
+function refreshPreviewSearch(preserveActive) {
+  const search = state.previewSearch;
+  if (!search || !search.open) return;
+  runPreviewSearch(search.query, {
+    keepActive: preserveActive === true,
+    activeIndex: search.active,
+    scroll: false,
+  });
+}
+
+function openPreviewSearch() {
+  if (!state.hasDoc || state.kind !== 'markdown') {
+    showToast('Preview search is available for Markdown documents', '');
+    return;
+  }
+  if (state.mode === 'edit') {
+    applyMode('split', { persist: false });
+  }
+  const wasOpen = !!(state.previewSearch && state.previewSearch.open);
+  if (!state.previewSearch) {
+    state.previewSearch = {
+      open: true,
+      query: '',
+      matches: [],
+      marks: [],
+      active: -1,
+      fuzzy: false,
+    };
+  }
+  state.previewSearch.open = true;
+  if (dom.previewSearch) dom.previewSearch.hidden = false;
+  if (dom.previewSearchInput) {
+    dom.previewSearchInput.focus();
+    dom.previewSearchInput.select();
+  }
+  if (!wasOpen && state.previewSearch.query.trim()) {
+    runPreviewSearch(state.previewSearch.query, { scroll: true });
+  } else if (!state.previewSearch.query.trim()) {
+    updatePreviewSearchCount();
+  }
+}
+
+function closePreviewSearch() {
+  if (state.previewSearchTimer) {
+    clearTimeout(state.previewSearchTimer);
+    state.previewSearchTimer = null;
+  }
+  if (state.previewSearch) {
+    state.previewSearch.open = false;
+    state.previewSearch.marks = [];
+    state.previewSearch.active = -1;
+  }
+  if (dom.previewSearch) dom.previewSearch.hidden = true;
+  clearPreviewSearchMarks();
+  updatePreviewSearchCount();
+  if (
+    dom.previewPane &&
+    dom.previewSearch &&
+    document.activeElement &&
+    dom.previewSearch.contains(document.activeElement)
+  ) {
+    dom.previewPane.focus({ preventScroll: true });
+  }
+}
+
+function setupPreviewSearch() {
+  if (dom.previewSearchInput) {
+    dom.previewSearchInput.addEventListener('input', () => {
+      if (!state.previewSearch) {
+        state.previewSearch = {
+          open: true,
+          query: '',
+          matches: [],
+          marks: [],
+          active: -1,
+          fuzzy: false,
+        };
+      }
+      state.previewSearch.open = true;
+      if (dom.previewSearch) dom.previewSearch.hidden = false;
+      const query = dom.previewSearchInput.value;
+      if (state.previewSearchTimer) clearTimeout(state.previewSearchTimer);
+      state.previewSearchTimer = setTimeout(() => {
+        state.previewSearchTimer = null;
+        if (!state.previewSearch || !state.previewSearch.open) return;
+        runPreviewSearch(query, { scroll: true });
+      }, 120);
+    });
+    dom.previewSearchInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closePreviewSearch();
+      } else if (event.key === 'Enter') {
+        event.preventDefault();
+        navigatePreviewSearch(event.shiftKey ? -1 : 1);
+      }
+    });
+  }
+  if (dom.previewSearchPrev) {
+    dom.previewSearchPrev.addEventListener('click', () => navigatePreviewSearch(-1));
+  }
+  if (dom.previewSearchNext) {
+    dom.previewSearchNext.addEventListener('click', () => navigatePreviewSearch(1));
+  }
+  if (dom.previewSearchClose) {
+    dom.previewSearchClose.addEventListener('click', closePreviewSearch);
+  }
 }
 
 /* ------------------------------------------------------------------ *
@@ -6429,6 +6812,9 @@ function setDocumentKind(kind) {
   const isDot = next === 'dot';
   const isCode = next === 'code';
   const isBinary = next === 'binary';
+  if (next !== 'markdown' && state.previewSearch && state.previewSearch.open) {
+    closePreviewSearch();
+  }
   if (!isBinary && state.binaryObserver) {
     state.binaryObserver.disconnect();
     state.binaryObserver = null;
@@ -6783,6 +7169,9 @@ function applyMode(mode, opts) {
   if (!['edit', 'split', 'preview'].includes(mode)) mode = 'split';
   if (state.kind === 'code') mode = 'edit';
   else if (state.kind === 'binary') mode = 'preview';
+  if (mode === 'edit' && state.previewSearch && state.previewSearch.open) {
+    closePreviewSearch();
+  }
   state.mode = mode;
   document.body.classList.remove('mode-edit', 'mode-split', 'mode-preview');
   document.body.classList.add('mode-' + mode);
@@ -9167,6 +9556,7 @@ function showWelcomeScreen() {
   if (state.hasDoc) return;
   hideBreadcrumbs();
   closeJqPanel();
+  closePreviewSearch();
   if (bootRevealTimer !== null) {
     clearTimeout(bootRevealTimer);
     bootRevealTimer = null;
@@ -9746,6 +10136,9 @@ window.mdtool = {
         } catch (e) {}
       }
       const clone = dom.preview.cloneNode(true);
+      clone.querySelectorAll('mark.mdv-find').forEach((mark) => {
+        mark.replaceWith(...Array.from(mark.childNodes));
+      });
       clone.querySelectorAll('.copy-btn').forEach((button) => button.remove());
       if (state.kind === 'todo') {
         clone
@@ -9870,6 +10263,13 @@ function setupKeyboard() {
 
     if (mod && !event.altKey) {
       const lower = key.toLowerCase();
+      if (lower === 'f') {
+        if (state.kind === 'markdown' && state.hasDoc) {
+          event.preventDefault();
+          openPreviewSearch();
+        }
+        return;
+      }
       if (lower === 's') {
         event.preventDefault();
         native.send(event.shiftKey ? 'save-as-request' : 'save-request');
@@ -9899,6 +10299,11 @@ function setupKeyboard() {
     }
 
     if (key === 'Escape') {
+      if (state.previewSearch && state.previewSearch.open) {
+        event.preventDefault();
+        closePreviewSearch();
+        return;
+      }
       if (dom.dotLayoutPanel && (!dom.dotLayoutPanel.hidden || !dom.dotSearchPanel.hidden)) {
         event.preventDefault();
         closeDotPanels();
@@ -9951,6 +10356,12 @@ function cacheDom() {
   dom.divider = document.getElementById('divider');
   dom.previewPane = document.getElementById('preview-pane');
   dom.preview = document.getElementById('preview');
+  dom.previewSearch = document.getElementById('preview-search');
+  dom.previewSearchInput = document.getElementById('preview-search-input');
+  dom.previewSearchCount = document.getElementById('preview-search-count');
+  dom.previewSearchPrev = document.getElementById('preview-search-prev');
+  dom.previewSearchNext = document.getElementById('preview-search-next');
+  dom.previewSearchClose = document.getElementById('preview-search-close');
   dom.statusPos = document.getElementById('status-pos');
   dom.statusDirty = document.getElementById('status-dirty');
   dom.statusStats = document.getElementById('status-stats');
@@ -10072,6 +10483,7 @@ function boot() {
   setupDivider();
   setupOverlays();
   setupKeyboard();
+  setupPreviewSearch();
   setupChrome();
   setupCsvSettings();
   setupCodeControls();

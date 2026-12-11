@@ -124,6 +124,18 @@
     </div>
   </section>
 
+  <div id="preview-search" class="preview-search" hidden role="search" aria-label="Search preview">
+    <input id="preview-search-input" type="search" placeholder="Find in preview…"
+           spellcheck="false" autocomplete="off" aria-label="Find in preview">
+    <span id="preview-search-count" class="preview-search-count" aria-live="polite"></span>
+    <button id="preview-search-prev" class="preview-search-btn" type="button"
+            title="Previous match (Shift+Enter)" aria-label="Previous match">↑</button>
+    <button id="preview-search-next" class="preview-search-btn" type="button"
+            title="Next match (Enter)" aria-label="Next match">↓</button>
+    <button id="preview-search-close" class="preview-search-btn preview-search-close" type="button"
+            title="Close search (Esc)" aria-label="Close search">&times;</button>
+  </div>
+
   <div id="banner" class="banner" hidden>
     <span class="banner-dot" aria-hidden="true"></span>
     <span id="banner-text">This file changed on disk.</span>
@@ -511,6 +523,7 @@
             <div><dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>D</kbd></dt><dd>Light / dark</dd></div>
             <div><dt><kbd>F11</kbd></dt><dd>Fullscreen</dd></div>
             <div><dt><kbd>Ctrl</kbd> <kbd>+</kbd> / <kbd>−</kbd> / <kbd>0</kbd></dt><dd>Zoom</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>F</kbd></dt><dd>Find in preview</dd></div>
             <div><dt><kbd>Ctrl</kbd> <kbd>,</kbd></dt><dd>Settings</dd></div>
             <div><dt><kbd>?</kbd></dt><dd>This help</dd></div>
           </dl>
