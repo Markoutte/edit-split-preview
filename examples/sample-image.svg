@@ -2,8 +2,19 @@
   <rect width="720" height="240" rx="18" fill="#3584e4"/>
   <circle cx="620" cy="42" r="120" fill="#ffffff" opacity="0.07"/>
   <circle cx="90" cy="220" r="150" fill="#ffffff" opacity="0.05"/>
-  <rect x="52" y="46" width="76" height="76" rx="16" fill="#ffffff" opacity="0.16"/>
-  <text x="90" y="101" font-family="Ubuntu Sans, Noto Sans, sans-serif" font-size="48" font-weight="700" fill="#ffffff" text-anchor="middle">M↓</text>
+  <g transform="translate(52 46) scale(0.59375)">
+    <defs>
+      <clipPath id="sample-icon-tile">
+        <rect width="128" height="128" rx="28"/>
+      </clipPath>
+    </defs>
+    <g clip-path="url(#sample-icon-tile)">
+      <rect width="128" height="128" fill="#3584e4"/>
+      <rect x="64" width="64" height="128" fill="#ffffff"/>
+      <path d="M64 2H28A26 26 0 0 0 2 28V100A26 26 0 0 0 28 126H64" fill="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round"/>
+      <path d="M22 42h34M22 64h22M22 86h28" fill="none" stroke="#ffffff" stroke-width="8" stroke-linecap="round"/>
+    </g>
+  </g>
   <text x="152" y="86" font-family="Ubuntu Sans, Noto Sans, sans-serif" font-size="27" font-weight="700" fill="#ffffff">ESP</text>
   <text x="152" y="118" font-family="Ubuntu Sans, Noto Sans, sans-serif" font-size="15" fill="#e3f0ff">Native · fast · offline</text>
   <text x="152" y="142" font-family="Ubuntu Sans, Noto Sans, sans-serif" font-size="13" fill="#cbe2ff">Mermaid · KaTeX · split preview</text>
