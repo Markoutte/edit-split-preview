@@ -20,7 +20,7 @@ thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
 }
 
-pub fn main(cli_paths: Vec<String>) {
+pub fn main(cli_paths: Vec<String>, project: Option<std::path::PathBuf>) {
     let debug = std::env::var("MDVIEW_DEBUG")
         .map(|value| !value.is_empty() && value != "0")
         .unwrap_or(false);
@@ -28,7 +28,7 @@ pub fn main(cli_paths: Vec<String>) {
         .map(|value| !value.is_empty() && value != "0")
         .unwrap_or(false);
 
-    let app = App::new(crate::assets_dir(), debug, cli_paths, smoke);
+    let app = App::new(crate::assets_dir(), debug, cli_paths, smoke, project);
     APP.with(|slot| {
         *slot.borrow_mut() = Some(app);
     });

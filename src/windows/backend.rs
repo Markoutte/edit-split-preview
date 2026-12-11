@@ -34,6 +34,7 @@ pub const CMD_SELECT_ALL: i32 = 21;
 pub const CMD_SYSTEM_THEME: i32 = 22;
 pub const CMD_NEW_TAB: i32 = 23;
 pub const CMD_SETTINGS: i32 = 24;
+pub const CMD_OPEN_FOLDER: i32 = 25;
 
 pub fn create_window(win: u64) {
     shell::create_window(win);
@@ -72,6 +73,10 @@ pub fn window_set_doc_state(win: u64, _has_doc: bool, _has_path: bool, _dirty: b
 /// The view switch lives in the web UI on Windows; the shared model still calls
 /// this so macOS and Windows keep the same backend surface.
 pub fn window_sync_mode(win: u64, _mode: &str) {
+    let _ = win;
+}
+
+pub fn window_set_mode_visible(win: u64, _visible: bool) {
     let _ = win;
 }
 
@@ -137,6 +142,16 @@ pub fn dialog_open(win: u64, request: u64, dir: Option<&str>) {
     dialogs::queue(
         win,
         Dialog::Open {
+            request,
+            dir: dir.map(str::to_string),
+        },
+    );
+}
+
+pub fn dialog_folder(win: u64, request: u64, dir: Option<&str>) {
+    dialogs::queue(
+        win,
+        Dialog::Folder {
             request,
             dir: dir.map(str::to_string),
         },

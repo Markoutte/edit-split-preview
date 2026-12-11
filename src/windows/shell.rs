@@ -1281,11 +1281,19 @@ fn shell_window_action(action: &str) {
 /// Native overflow menu for commands that have no dedicated header button
 /// (reload, export, shortcut help, settings and About).
 fn show_header_menu(hwnd: HWND) {
-    use crate::windows::backend::{CMD_ABOUT, CMD_EXPORT, CMD_RELOAD, CMD_SETTINGS, CMD_SHORTCUTS};
+    use crate::windows::backend::{
+        CMD_ABOUT, CMD_EXPORT, CMD_OPEN_FOLDER, CMD_RELOAD, CMD_SETTINGS, CMD_SHORTCUTS,
+    };
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return;
         };
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_OPEN_FOLDER as usize,
+            w!("Open Folder…\tCtrl+Shift+O"),
+        );
         let _ = AppendMenuW(
             menu,
             MF_STRING,

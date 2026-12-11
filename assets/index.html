@@ -70,6 +70,30 @@
     </div>
   </header>
 
+  <div id="app-body">
+    <aside id="project-sidebar" class="project-sidebar" hidden aria-label="Project files">
+      <div class="project-sidebar-head">
+        <button id="project-collapse" class="project-icon-btn" type="button"
+                title="Hide file browser" aria-label="Hide file browser">
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 2.5 4 6l3.5 3.5"/></svg>
+        </button>
+        <span id="project-title" class="project-title"></span>
+        <button id="project-refresh" class="project-icon-btn" type="button"
+                title="Refresh folder" aria-label="Refresh folder">
+          <svg viewBox="0 0 12 12" aria-hidden="true">
+            <path d="M9.6 5A3.7 3.7 0 1 0 9 8.2"/>
+            <path d="M9.8 2.4V5H7.2"/>
+          </svg>
+        </button>
+      </div>
+      <div id="project-tree" class="project-tree" role="tree"></div>
+    </aside>
+    <div id="app-main">
+      <button id="project-expand" class="project-expand-btn" type="button"
+              title="Show file browser" aria-label="Show file browser" hidden>
+        <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5"/></svg>
+      </button>
+
   <section id="welcome" aria-label="Welcome">
     <div class="welcome-inner">
       <div class="welcome-mark" aria-hidden="true">
@@ -203,6 +227,8 @@
       </button>
     </footer>
   </main>
+    </div>
+  </div>
 
   <div id="toast-host" class="toast-host" aria-live="polite"></div>
 

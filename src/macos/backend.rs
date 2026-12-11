@@ -31,6 +31,7 @@ pub const CMD_SELECT_ALL: c_int = 21;
 pub const CMD_SYSTEM_THEME: c_int = 22;
 pub const CMD_NEW_TAB: c_int = 23;
 pub const CMD_SETTINGS: c_int = 24;
+pub const CMD_OPEN_FOLDER: c_int = 25;
 
 extern "C" {
     fn mdv_run_app(debug: c_int);
@@ -43,6 +44,7 @@ extern "C" {
     fn mdv_window_toggle_fullscreen(win: u64);
     fn mdv_window_set_doc_state(win: u64, has_doc: c_int, has_path: c_int, dirty: c_int);
     fn mdv_window_sync_mode(win: u64, mode: *const c_char);
+    fn mdv_window_set_mode_visible(win: u64, visible: c_int);
     fn mdv_window_apply_theme(win: u64, theme: *const c_char);
     fn mdv_window_set_header_transparent(win: u64, transparent: c_int);
 
@@ -66,6 +68,7 @@ extern "C" {
     fn mdv_tab_unwatch(win: u64, tab: u64);
 
     fn mdv_dialog_open(win: u64, req: u64, dir: *const c_char);
+    fn mdv_dialog_folder(win: u64, req: u64, dir: *const c_char);
     fn mdv_dialog_save(
         win: u64,
         req: u64,
@@ -133,6 +136,10 @@ pub fn window_set_doc_state(win: u64, has_doc: bool, has_path: bool, dirty: bool
 pub fn window_sync_mode(win: u64, mode: &str) {
     let mode = c_string(mode);
     unsafe { mdv_window_sync_mode(win, mode.as_ptr()) }
+}
+
+pub fn window_set_mode_visible(win: u64, visible: bool) {
+    unsafe { mdv_window_set_mode_visible(win, visible as c_int) }
 }
 
 pub fn window_apply_theme(win: u64, theme: &str) {
@@ -203,6 +210,17 @@ pub fn dialog_open(win: u64, request: u64, dir: Option<&str>) {
     let dir = dir.map(c_string);
     unsafe {
         mdv_dialog_open(
+            win,
+            request,
+            dir.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+        )
+    }
+}
+
+pub fn dialog_folder(win: u64, request: u64, dir: Option<&str>) {
+    let dir = dir.map(c_string);
+    unsafe {
+        mdv_dialog_folder(
             win,
             request,
             dir.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),

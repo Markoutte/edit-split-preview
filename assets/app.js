@@ -41,6 +41,7 @@ const STORE = {
   autosave: 'mdview.autosave',
   codeWrap: 'mdview.codeWrap',
   codeWhitespace: 'mdview.codeWhitespace',
+  projectSidebar: 'mdview.projectSidebar',
 };
 
 // Autosave waits for this quiet period after the last edit before writing.
@@ -450,6 +451,10 @@ const state = {
   codeWrap: false,
   codeWhitespace: false,
   modeBeforeCode: null,
+  project: null,
+  projectOpen: true,
+  projectSeq: 0,
+  projectDirRequests: new Map(),
   csvSettings: null,
   csvStats: null,
   csvSort: null,
@@ -7695,6 +7700,165 @@ function setupCodeControls() {
 }
 
 /* ------------------------------------------------------------------ *
+ * Project sidebar (desktop shells)
+ * ------------------------------------------------------------------ */
+const PROJECT_FOLDER_ICON =
+  '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1.5 9.7V3.2c0-.3.2-.5.5-.5h2.4l1 1.2h4.6c.3 0 .5.2.5.5v5.3c0 .3-.2.5-.5.5H2c-.3 0-.5-.2-.5-.5Z"/></svg>';
+const PROJECT_FILE_ICON =
+  '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 1.5h3.7L9.5 4.4v6.1H3V1.5Z"/><path d="M6.7 1.5v3h2.8"/></svg>';
+const PROJECT_CHEVRON =
+  '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="m3.5 2.2 3.2 2.8-3.2 2.8"/></svg>';
+
+function applyProjectSidebar() {
+  const hasProject = !!state.project;
+  if (dom.projectSidebar) {
+    dom.projectSidebar.hidden = !hasProject;
+    dom.projectSidebar.classList.toggle(
+      'collapsed',
+      hasProject && !state.projectOpen
+    );
+  }
+  if (dom.projectExpand) {
+    dom.projectExpand.hidden = !hasProject || state.projectOpen;
+  }
+}
+
+function requestProjectDir(path, callback) {
+  const id = ++state.projectSeq;
+  state.projectDirRequests.set(id, callback);
+  native.send('list-dir', { id, path });
+}
+
+function renderProjectEntries(list, entries, depth) {
+  list.textContent = '';
+  if (!entries || !entries.length) {
+    const empty = document.createElement('li');
+    empty.className = 'project-empty';
+    empty.textContent = 'Empty folder';
+    list.appendChild(empty);
+    return;
+  }
+  for (const entry of entries) {
+    const node = document.createElement('li');
+    node.className = 'project-node';
+    node.dataset.path = entry.path || '';
+    node.dataset.dir = entry.dir ? '1' : '0';
+    node.dataset.depth = String(depth);
+
+    const row = document.createElement('div');
+    row.className = 'project-row';
+    row.style.paddingLeft = 6 + depth * 12 + 'px';
+
+    const chevron = document.createElement('span');
+    chevron.className = 'project-chevron';
+    if (entry.dir) chevron.innerHTML = PROJECT_CHEVRON;
+
+    const icon = document.createElement('span');
+    icon.className = 'project-icon';
+    icon.innerHTML = entry.dir ? PROJECT_FOLDER_ICON : PROJECT_FILE_ICON;
+
+    const name = document.createElement('span');
+    name.className = 'project-name';
+    name.textContent = entry.name || '';
+    name.title = entry.path || '';
+
+    row.appendChild(chevron);
+    row.appendChild(icon);
+    row.appendChild(name);
+    node.appendChild(row);
+    if (entry.dir) {
+      const children = document.createElement('ul');
+      children.className = 'project-children';
+      node.appendChild(children);
+    }
+    list.appendChild(node);
+  }
+}
+
+function toggleProjectDir(node) {
+  const open = !node.classList.contains('open');
+  node.classList.toggle('open', open);
+  if (!open || node.dataset.loaded === '1') return;
+  node.dataset.loaded = '1';
+  const children = node.querySelector('.project-children');
+  if (!children) return;
+  children.textContent = '';
+  const loading = document.createElement('li');
+  loading.className = 'project-empty';
+  loading.textContent = 'Loading…';
+  children.appendChild(loading);
+  const depth = parseInt(node.dataset.depth || '0', 10) + 1;
+  requestProjectDir(node.dataset.path, (entries) => {
+    renderProjectEntries(children, entries, depth);
+  });
+}
+
+function loadProjectRoot() {
+  if (!state.project || !dom.projectTree) return;
+  dom.projectTree.textContent = '';
+  const list = document.createElement('ul');
+  list.className = 'project-root';
+  dom.projectTree.appendChild(list);
+  const loading = document.createElement('li');
+  loading.className = 'project-empty';
+  loading.textContent = 'Loading…';
+  list.appendChild(loading);
+  requestProjectDir(state.project.root, (entries) => {
+    renderProjectEntries(list, entries, 0);
+  });
+}
+
+function renderProjectSidebar() {
+  if (dom.projectTitle) {
+    dom.projectTitle.textContent = state.project ? state.project.name : '';
+  }
+  applyProjectSidebar();
+  if (state.project) loadProjectRoot();
+}
+
+function setupProjectSidebar() {
+  if (dom.projectCollapse) {
+    dom.projectCollapse.addEventListener('click', () => {
+      state.projectOpen = false;
+      store(STORE.projectSidebar, '0');
+      applyProjectSidebar();
+    });
+  }
+  if (dom.projectExpand) {
+    dom.projectExpand.addEventListener('click', () => {
+      state.projectOpen = true;
+      store(STORE.projectSidebar, '1');
+      applyProjectSidebar();
+    });
+  }
+  if (dom.projectRefresh) {
+    dom.projectRefresh.addEventListener('click', () => loadProjectRoot());
+  }
+  if (dom.projectTree) {
+    dom.projectTree.addEventListener('click', (event) => {
+      if (event.detail > 1) return;
+      const row = event.target.closest('.project-row');
+      const node = row && row.parentElement;
+      if (!row || !node) return;
+      if (node.dataset.dir === '1') {
+        toggleProjectDir(node);
+        return;
+      }
+      event.preventDefault();
+      native.send('open-path', { path: node.dataset.path, preview: true });
+    });
+    dom.projectTree.addEventListener('dblclick', (event) => {
+      const row = event.target.closest('.project-row');
+      const node = row && row.parentElement;
+      if (!row || !node || node.dataset.dir === '1') return;
+      event.preventDefault();
+      native.send('open-path', { path: node.dataset.path, preview: false });
+    });
+  }
+  applyProjectSidebar();
+}
+
+/* ------------------------------------------------------------------ *
  * Welcome
  * ------------------------------------------------------------------ */
 function renderRecents(recents) {
@@ -7773,6 +7937,13 @@ window.mdtool = {
     applyTopInset(data.topInset);
     state.systemTheme = data.systemTheme === 'dark' ? 'dark' : 'light';
     state.cwdHref = data.cwdHref || '';
+    state.project =
+      data.project && data.project.root
+        ? {
+            root: String(data.project.root),
+            name: String(data.project.name || 'Project'),
+          }
+        : null;
     if (!state.baseHref) dom.base.href = state.cwdHref;
 
     // A tab joins the window with the window's current mode, theme and zoom,
@@ -7801,6 +7972,7 @@ window.mdtool = {
     sendUiState();
     sendZoomState();
     renderChrome();
+    renderProjectSidebar();
     if (data.welcome === false) showDocumentLoading();
     if (data.welcome !== false) showWelcomeScreen();
   },
@@ -7813,6 +7985,15 @@ window.mdtool = {
     chromeState.maximized = value === true;
     renderChrome();
     updateWindowResizeHandles();
+  },
+
+  projectDir(payload) {
+    const data = payload || {};
+    const id = Number(data.id);
+    const callback = state.projectDirRequests.get(id);
+    if (!callback) return;
+    state.projectDirRequests.delete(id);
+    callback(Array.isArray(data.entries) ? data.entries : []);
   },
 
   loadDocument(doc) {
@@ -8389,6 +8570,12 @@ function cacheDom() {
   dom.codeHighlightCode = document.getElementById('code-highlight-code');
   dom.codeGutter = document.getElementById('code-gutter');
   dom.codeGutterInner = document.getElementById('code-gutter-inner');
+  dom.projectSidebar = document.getElementById('project-sidebar');
+  dom.projectTitle = document.getElementById('project-title');
+  dom.projectTree = document.getElementById('project-tree');
+  dom.projectCollapse = document.getElementById('project-collapse');
+  dom.projectExpand = document.getElementById('project-expand');
+  dom.projectRefresh = document.getElementById('project-refresh');
   dom.openFolder = document.getElementById('open-folder');
   dom.toastHost = document.getElementById('toast-host');
   dom.docLoading = document.getElementById('doc-loading');
@@ -8456,6 +8643,7 @@ function boot() {
   state.autosave = stored(STORE.autosave, '1') !== '0';
   state.codeWrap = stored(STORE.codeWrap, '0') === '1';
   state.codeWhitespace = stored(STORE.codeWhitespace, '0') === '1';
+  state.projectOpen = stored(STORE.projectSidebar, '1') !== '0';
 
   createEditor();
   setupDivider();
@@ -8464,6 +8652,7 @@ function boot() {
   setupChrome();
   setupCsvSettings();
   setupCodeControls();
+  setupProjectSidebar();
   setupCsvChart();
   setupCsvFilters();
   setupDotControls();

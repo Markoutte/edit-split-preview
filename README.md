@@ -103,15 +103,18 @@ network access required.
 
 ![Markdown and CSV documents open in tabs](docs/tabs.png)
 
-**Project folders (Linux)**
-- **Open Folder…** (<kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>O</kbd>) opens a
-  folder as a project in its own window. Project windows are independent from
-  the ordinary document window, and each folder gets exactly one window;
-  asking for a folder that is already open brings that window forward.
-- A collapsible file browser sits on the left. Click the sidebar icon in the
-  header to hide or show it. Folders load lazily when expanded, and the folder
-  name/refresh actions live at the top of the tree. A single click opens a
-  file in a reusable preview tab; double-clicking opens a persistent tab.
+**Project folders**
+- **Open Folder…** (<kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>O</kbd>, or
+  <kbd>⌘</kbd> <kbd>Shift</kbd> <kbd>O</kbd> on macOS) opens a folder as a
+  project in its own independent window. On Linux an already-open folder brings
+  its window forward; on macOS and Windows each project opens in its own
+  process/window.
+- A collapsible file browser sits on the left. On Linux use the sidebar icon in
+  the header; elsewhere use the chevron at the top of the browser (a small
+  button on the left edge brings it back). Folders load lazily when expanded,
+  and the folder name/refresh actions live at the top of the tree. A single
+  click opens a file in a reusable preview tab; double-clicking opens a
+  persistent tab.
 - Markdown, CSV, todo.txt and Graphviz DOT files keep their rich views. Every
   other readable text or source file opens in a plain code view with local
   syntax highlighting, line numbers and no split preview. Choose the encoding,

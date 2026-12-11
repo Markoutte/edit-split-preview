@@ -27,7 +27,7 @@ thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
 }
 
-pub fn main(cli_paths: Vec<String>) {
+pub fn main(cli_paths: Vec<String>, project: Option<PathBuf>) {
     attach_parent_console();
     if shell::debug_enabled() {
         shell::startup_log(&format!(
@@ -51,15 +51,19 @@ pub fn main(cli_paths: Vec<String>) {
         shell::startup_log("after shell::init");
     }
     // Files opened from Explorer, or a second launch, join the running window.
-    let forwarded = shell::forward_to_existing(&cli_paths);
-    if shell::debug_enabled() {
-        shell::startup_log(&format!("forward result: {forwarded}"));
-    }
-    if forwarded {
-        return;
+    // A project window is deliberately its own process/window, so it skips
+    // forwarding and never joins the ordinary window.
+    if project.is_none() {
+        let forwarded = shell::forward_to_existing(&cli_paths);
+        if shell::debug_enabled() {
+            shell::startup_log(&format!("forward result: {forwarded}"));
+        }
+        if forwarded {
+            return;
+        }
     }
 
-    let app = App::new(crate::assets_dir(), debug, cli_paths, smoke);
+    let app = App::new(crate::assets_dir(), debug, cli_paths, smoke, project);
     APP.with(|slot| {
         *slot.borrow_mut() = Some(app);
     });

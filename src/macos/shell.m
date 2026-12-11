@@ -1225,6 +1225,11 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
     [self addRustItem:fileMenu title:@"New Tab" key:@"t" tag:MDV_CMD_NEW_TAB];
     [self addRustItem:fileMenu title:@"New Document…" key:@"n" tag:MDV_CMD_NEW];
     [self addRustItem:fileMenu title:@"Open…" key:@"o" tag:MDV_CMD_OPEN];
+    [self addRustItem:fileMenu
+                title:@"Open Folder…"
+                  key:@"o"
+                  tag:MDV_CMD_OPEN_FOLDER
+            modifiers:NSEventModifierFlagCommand | NSEventModifierFlagShift];
     [fileMenu addItem:[NSMenuItem separatorItem]];
     [self addRustItem:fileMenu title:@"Save" key:@"s" tag:MDV_CMD_SAVE];
     [self addRustItem:fileMenu
@@ -1560,6 +1565,16 @@ void mdv_window_sync_mode(uint64_t win, const char *mode) {
     [window syncMode:MDVString(mode) ?: @"split"];
 }
 
+void mdv_window_set_mode_visible(uint64_t win, int visible) {
+    MDVWindow *window = MDVWindowFor(win);
+    if (!window) {
+        return;
+    }
+    for (MDVSegmentButton *button in window.modeButtons) {
+        button.hidden = visible == 0;
+    }
+}
+
 void mdv_window_apply_theme(uint64_t win, const char *theme) {
     MDVWindow *window = MDVWindowFor(win);
     [window applyTheme:MDVString(theme) ?: @"light"];
@@ -1669,6 +1684,28 @@ void mdv_dialog_open(uint64_t win, uint64_t req, const char *dir) {
     panel.allowsMultipleSelection = NO;
     // Like the GTK chooser's "All files" filter, the panel does not restrict
     // the selection; unsupported files simply open as plain Markdown.
+    NSString *directory = MDVString(dir);
+    if (directory.isAbsolutePath) {
+        panel.directoryURL = [NSURL fileURLWithPath:directory isDirectory:YES];
+    }
+    [panel beginSheetModalForWindow:window.window
+                  completionHandler:^(NSModalResponse response) {
+                      NSString *path = response == NSModalResponseOK ? panel.URL.path : nil;
+                      mdv_rust_dialog_path(req, path.UTF8String);
+                  }];
+}
+
+void mdv_dialog_folder(uint64_t win, uint64_t req, const char *dir) {
+    MDVWindow *window = MDVWindowFor(win);
+    if (!window) {
+        mdv_rust_dialog_path(req, NULL);
+        return;
+    }
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.canChooseFiles = NO;
+    panel.canChooseDirectories = YES;
+    panel.allowsMultipleSelection = NO;
+    panel.title = @"Open Folder";
     NSString *directory = MDVString(dir);
     if (directory.isAbsolutePath) {
         panel.directoryURL = [NSURL fileURLWithPath:directory isDirectory:YES];

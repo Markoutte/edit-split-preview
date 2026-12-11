@@ -40,6 +40,7 @@ enum {
     MDV_CMD_SYSTEM_THEME,
     MDV_CMD_NEW_TAB,
     MDV_CMD_SETTINGS,
+    MDV_CMD_OPEN_FOLDER,
 };
 
 /* ------------------------------------------------------------------------- *
@@ -56,6 +57,7 @@ void mdv_window_set_title(uint64_t win, const char *title);
 void mdv_window_toggle_fullscreen(uint64_t win);
 void mdv_window_set_doc_state(uint64_t win, int has_doc, int has_path, int dirty);
 void mdv_window_sync_mode(uint64_t win, const char *mode);
+void mdv_window_set_mode_visible(uint64_t win, int visible);
 void mdv_window_apply_theme(uint64_t win, const char *theme);
 void mdv_window_set_header_transparent(uint64_t win, int transparent);
 
@@ -75,6 +77,7 @@ void mdv_tab_watch(uint64_t win, uint64_t tab, const char *path);
 void mdv_tab_unwatch(uint64_t win, uint64_t tab);
 
 void mdv_dialog_open(uint64_t win, uint64_t req, const char *dir);
+void mdv_dialog_folder(uint64_t win, uint64_t req, const char *dir);
 void mdv_dialog_save(uint64_t win, uint64_t req, const char *dir,
                      const char *name, const char *ext, const char *title);
 void mdv_dialog_confirm(uint64_t win, uint64_t req, const char *title,

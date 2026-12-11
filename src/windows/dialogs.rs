@@ -19,7 +19,7 @@ use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     FileOpenDialog, FileSaveDialog, IFileOpenDialog, IFileSaveDialog, IShellItem,
     SHCreateItemFromParsingName, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT,
-    FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH,
+    FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
 
 use webview2_com::take_pwstr;
@@ -28,6 +28,10 @@ use crate::windows::{on_dialog_answer, on_dialog_path};
 
 pub enum Dialog {
     Open {
+        request: u64,
+        dir: Option<String>,
+    },
+    Folder {
         request: u64,
         dir: Option<String>,
     },
@@ -139,6 +143,36 @@ unsafe fn open_dialog(hwnd: HWND, request: u64, dir: Option<&str>) {
         Ok(path) => on_dialog_path(request, path),
         Err(error) => {
             eprintln!("mdview: open dialog failed: {error}");
+            on_dialog_path(request, None);
+        }
+    }
+}
+
+unsafe fn folder_dialog(hwnd: HWND, request: u64, dir: Option<&str>) {
+    let result = (|| -> windows::core::Result<Option<PathBuf>> {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        let options =
+            dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_PICKFOLDERS;
+        dialog.SetOptions(options)?;
+        let title = HSTRING::from("Open Folder");
+        let _ = dialog.SetTitle(&title);
+        if let Some(dir) = dir.filter(|dir| !dir.is_empty()) {
+            if let Ok(item) = folder_item(dir) {
+                let _ = dialog.SetFolder(&item);
+            }
+        }
+        if dialog.Show(Some(hwnd)).is_err() {
+            return Ok(None);
+        }
+        let item = dialog.GetResult()?;
+        Ok(Some(item_path(&item)?))
+    })();
+
+    match result {
+        Ok(path) => on_dialog_path(request, path),
+        Err(error) => {
+            eprintln!("mdview: folder dialog failed: {error}");
             on_dialog_path(request, None);
         }
     }
@@ -291,6 +325,7 @@ pub fn run(hwnd: HWND, dialog: Dialog) {
     unsafe {
         match dialog {
             Dialog::Open { request, dir } => open_dialog(hwnd, request, dir.as_deref()),
+            Dialog::Folder { request, dir } => folder_dialog(hwnd, request, dir.as_deref()),
             Dialog::Save {
                 request,
                 dir,

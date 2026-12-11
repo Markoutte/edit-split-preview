@@ -266,27 +266,50 @@ fn register_window(
 
 #[cfg(target_os = "macos")]
 fn main() {
-    let mut args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = std::env::args().collect();
     if handle_cli(&args) {
         return;
     }
-    // Every non-option argument is a document to open in its own tab.
-    let paths: Vec<String> = args
-        .drain(1..)
-        .filter(|arg| !arg.starts_with('-') && !arg.is_empty())
-        .collect();
-    macos::main(paths);
+    let mut paths = Vec::new();
+    let mut project = None;
+    let mut index = 1;
+    while index < args.len() {
+        let arg = args[index].clone();
+        if arg == "--project" {
+            if let Some(folder) = args.get(index + 1) {
+                project = Some(PathBuf::from(folder));
+                index += 2;
+                continue;
+            }
+        } else if !arg.starts_with('-') && !arg.is_empty() {
+            paths.push(arg);
+        }
+        index += 1;
+    }
+    macos::main(paths, project);
 }
 
 #[cfg(target_os = "windows")]
 fn main() {
-    let mut args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = std::env::args().collect();
     if handle_cli(&args) {
         return;
     }
-    let paths: Vec<String> = args
-        .drain(1..)
-        .filter(|arg| !arg.starts_with('-') && !arg.is_empty())
-        .collect();
-    windows::main(paths);
+    let mut paths = Vec::new();
+    let mut project = None;
+    let mut index = 1;
+    while index < args.len() {
+        let arg = args[index].clone();
+        if arg == "--project" {
+            if let Some(folder) = args.get(index + 1) {
+                project = Some(PathBuf::from(folder));
+                index += 2;
+                continue;
+            }
+        } else if !arg.starts_with('-') && !arg.is_empty() {
+            paths.push(arg);
+        }
+        index += 1;
+    }
+    windows::main(paths, project);
 }

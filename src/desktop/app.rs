@@ -30,6 +30,7 @@ const TAB_BAR_HEIGHT: f64 = 32.0;
 #[derive(Clone)]
 enum PendingDoc {
     Path(PathBuf),
+    CodePath(PathBuf),
     Empty(&'static str),
 }
 
@@ -62,6 +63,10 @@ struct Tab {
     pending: Option<PendingDoc>,
     path: Option<PathBuf>,
     untitled_kind: &'static str,
+    kind: &'static str,
+    language: &'static str,
+    encoding: String,
+    preview: bool,
     saved_text: String,
     eol: String,
     dirty: bool,
@@ -86,6 +91,10 @@ pub struct App {
     index_uri: String,
     debug: bool,
 
+    /// Folder opened as a project. Project windows never touch the document
+    /// session; each folder runs in its own process/window.
+    project: Option<PathBuf>,
+
     saving: bool,
     closing: bool,
     force_close: bool,
@@ -102,7 +111,13 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(assets: PathBuf, debug: bool, cli_paths: Vec<String>, smoke: bool) -> Self {
+    pub fn new(
+        assets: PathBuf,
+        debug: bool,
+        cli_paths: Vec<String>,
+        smoke: bool,
+        project: Option<PathBuf>,
+    ) -> Self {
         let index_uri = files::file_uri(&assets.join("index.html"));
         Self {
             win: WIN,
@@ -117,6 +132,7 @@ impl App {
             assets,
             index_uri,
             debug,
+            project,
             saving: false,
             closing: false,
             force_close: false,
@@ -152,7 +168,13 @@ impl App {
         backend::window_sync_mode(self.win, &self.mode);
 
         let cli_paths = std::mem::take(&mut self.cli_paths);
-        if cli_paths.is_empty() {
+        if self.project.is_some() {
+            // A project window starts fresh and never restores the document
+            // session of the ordinary window.
+            for path in cli_paths {
+                self.open_project_file_mode(PathBuf::from(path), false);
+            }
+        } else if cli_paths.is_empty() {
             self.restore_session();
         } else {
             for path in cli_paths {
@@ -162,7 +184,7 @@ impl App {
         // No session and no usable command-line files? Then this is a welcome
         // tab. Avoid creating one upfront so restored files never flash it.
         if self.tabs.is_empty() {
-            self.add_tab(None, true);
+            self.add_tab(None, true, false);
         }
         self.update_chrome();
         self.session_ready = true;
@@ -282,17 +304,39 @@ impl App {
         }
     }
 
-    fn add_tab(&mut self, pending: Option<PendingDoc>, activate: bool) -> u64 {
+    fn add_tab(&mut self, pending: Option<PendingDoc>, activate: bool, preview: bool) -> u64 {
         let id = self.next_tab;
         self.next_tab += 1;
 
-        let (path, has_doc, pending, untitled_kind) = match pending {
+        let (path, has_doc, pending, untitled_kind, kind, language) = match pending {
             Some(PendingDoc::Path(path)) => {
                 let kind = files::document_kind(Some(&path));
-                (Some(path.clone()), true, Some(PendingDoc::Path(path)), kind)
+                (
+                    Some(path.clone()),
+                    true,
+                    Some(PendingDoc::Path(path.clone())),
+                    kind,
+                    kind,
+                    files::language_for(&path),
+                )
             }
-            Some(PendingDoc::Empty(kind)) => (None, true, Some(PendingDoc::Empty(kind)), kind),
-            None => (None, false, None, "markdown"),
+            Some(PendingDoc::CodePath(path)) => (
+                Some(path.clone()),
+                true,
+                Some(PendingDoc::CodePath(path.clone())),
+                "code",
+                "code",
+                files::language_for(&path),
+            ),
+            Some(PendingDoc::Empty(kind)) => (
+                None,
+                true,
+                Some(PendingDoc::Empty(kind)),
+                kind,
+                kind,
+                "text",
+            ),
+            None => (None, false, None, "markdown", "markdown", "text"),
         };
 
         self.tabs.push(Tab {
@@ -301,6 +345,10 @@ impl App {
             pending,
             path,
             untitled_kind,
+            kind,
+            language,
+            encoding: "utf-8".to_string(),
+            preview,
             saved_text: String::new(),
             eol: "\n".to_string(),
             dirty: false,
@@ -378,12 +426,25 @@ impl App {
     }
 
     fn update_title(&mut self) {
+        let project = self.project.as_ref().map(|root| {
+            root.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| root.to_string_lossy().into_owned())
+        });
         let title = match self.active_tab() {
             Some(tab) if tab.has_doc => {
                 let mark = if tab.dirty { "• " } else { "" };
-                format!("{mark}{} — {APP_NAME}", Self::tab_name(tab))
+                match &project {
+                    Some(project) => {
+                        format!("{mark}{} — {project} — {APP_NAME}", Self::tab_name(tab))
+                    }
+                    None => format!("{mark}{} — {APP_NAME}", Self::tab_name(tab)),
+                }
             }
-            _ => APP_NAME.to_string(),
+            _ => match project {
+                Some(project) => format!("{project} — {APP_NAME}"),
+                None => APP_NAME.to_string(),
+            },
         };
         backend::window_set_title(self.win, &title);
     }
@@ -396,9 +457,14 @@ impl App {
         backend::window_set_doc_state(self.win, has_doc, has_path, dirty);
         let transparent_header = self
             .active_tab()
-            .map(|tab| files::document_kind(tab.path.as_deref()) != "csv")
+            .map(|tab| tab.kind != "csv")
             .unwrap_or(true);
         backend::window_set_header_transparent(self.win, transparent_header);
+        let code_doc = self
+            .active_tab()
+            .map(|tab| tab.kind == "code")
+            .unwrap_or(false);
+        backend::window_set_mode_visible(self.win, !code_doc);
         self.update_title();
         self.sync_shell_ui();
     }
@@ -436,12 +502,7 @@ impl App {
                 })
                 .collect();
             let (has_doc, has_path, dirty, kind) = match self.active_tab() {
-                Some(tab) => (
-                    tab.has_doc,
-                    tab.path.is_some(),
-                    tab.dirty,
-                    files::document_kind(tab.path.as_deref()),
-                ),
+                Some(tab) => (tab.has_doc, tab.path.is_some(), tab.dirty, tab.kind),
                 None => (false, false, false, "markdown"),
             };
             let payload = json!({
@@ -537,10 +598,7 @@ impl App {
     // Documents
     // ------------------------------------------------------------------
     fn document_payload(tab: &Tab, text: &str, preserve: bool) -> Value {
-        let kind = match &tab.path {
-            Some(path) => files::document_kind(Some(path)),
-            None => tab.untitled_kind,
-        };
+        let kind = tab.kind;
         let (name, base) = match &tab.path {
             Some(path) => (
                 path.file_name()
@@ -560,6 +618,8 @@ impl App {
             "content": text,
             "preserve": preserve,
             "kind": kind,
+            "language": tab.language,
+            "encoding": tab.encoding,
         })
     }
 
@@ -574,7 +634,9 @@ impl App {
     pub fn open_uri(&mut self, uri: &str) {
         match files::uri_to_path(uri) {
             Some(path) => {
-                if files::is_supported(&path) {
+                if self.project.is_some() {
+                    self.open_project_file_mode(path, false);
+                } else if files::is_supported(&path) {
                     self.open_path(path);
                 } else {
                     self.open_external(uri);
@@ -589,6 +651,10 @@ impl App {
     }
 
     pub fn open_path(&mut self, path: PathBuf) {
+        if self.project.is_some() {
+            self.open_project_file_mode(path, false);
+            return;
+        }
         let path = files::normalize_path(&path.to_string_lossy());
         if !path.is_file() {
             self.toast(&format!("File not found: {}", path.display()), "error");
@@ -622,8 +688,124 @@ impl App {
         if let Some(id) = welcome {
             self.assign_path(id, path);
         } else {
-            self.add_tab(Some(PendingDoc::Path(path)), true);
+            self.add_tab(Some(PendingDoc::Path(path)), true, false);
         }
+    }
+
+    /// Open a file from the project sidebar. `preview` reuses the single
+    /// preview tab; double-clicks pass `false` for a persistent tab.
+    pub fn open_project_file_mode(&mut self, path: PathBuf, preview: bool) {
+        let path = files::normalize_path(&path.to_string_lossy());
+        if !path.is_file() {
+            self.toast(&format!("File not found: {}", path.display()), "error");
+            return;
+        }
+        let rich = files::is_todoish(&path)
+            || files::is_dotish(&path)
+            || files::is_csvish(&path)
+            || files::is_markdown_source(&path);
+        if rich {
+            self.open_project_file(path, false, preview);
+            return;
+        }
+        if !files::is_probably_text_file(&path) {
+            self.toast(
+                &format!("{} does not look like a text file", path.display()),
+                "error",
+            );
+            return;
+        }
+        self.open_project_file(path, true, preview);
+    }
+
+    fn open_project_file(&mut self, path: PathBuf, force_code: bool, preview: bool) {
+        if self.busy() {
+            return;
+        }
+
+        let existing = self
+            .tabs
+            .iter()
+            .find(|tab| tab.path.as_deref() == Some(path.as_path()))
+            .map(|tab| tab.id);
+        if let Some(id) = existing {
+            self.select_tab(id);
+            if !preview {
+                if let Some(tab) = self.tab_mut(id) {
+                    tab.preview = false;
+                }
+                self.sync_shell_ui();
+            }
+            return;
+        }
+
+        let pending = if force_code {
+            PendingDoc::CodePath(path.clone())
+        } else {
+            PendingDoc::Path(path.clone())
+        };
+
+        if preview {
+            if let Some(id) = self.tabs.iter().find(|tab| tab.preview).map(|tab| tab.id) {
+                self.select_tab(id);
+                self.assign_document_or_prompt(id, path, force_code);
+                return;
+            }
+            if let Some(id) = self
+                .tabs
+                .iter()
+                .find(|tab| !tab.has_doc && tab.path.is_none())
+                .map(|tab| tab.id)
+            {
+                self.select_tab(id);
+                if let Some(tab) = self.tab_mut(id) {
+                    tab.preview = true;
+                }
+                self.assign_path_kind(id, path, force_code);
+                return;
+            }
+            self.add_tab(Some(pending), true, true);
+        } else {
+            self.add_tab(Some(pending), true, false);
+        }
+    }
+
+    fn assign_document_or_prompt(&mut self, id: u64, path: PathBuf, force_code: bool) {
+        let dirty = self.tab(id).map(|tab| tab.dirty).unwrap_or(false);
+        if !dirty {
+            self.assign_path_kind(id, path, force_code);
+            return;
+        }
+        let name = self
+            .tab(id)
+            .map(Self::tab_name)
+            .unwrap_or_else(|| "Untitled".to_string());
+        let request = self.new_request();
+        self.confirm_callbacks.insert(
+            request,
+            Box::new(move |app, answer| match answer {
+                Confirm::Accept => app.request_save_tab(
+                    id,
+                    false,
+                    Some(Box::new(move |app, saved| {
+                        if saved {
+                            app.assign_path_kind(id, path.clone(), force_code);
+                        }
+                    })),
+                ),
+                Confirm::Reject => app.assign_path_kind(id, path.clone(), force_code),
+                Confirm::Cancel => {}
+            }),
+        );
+        backend::dialog_confirm(
+            self.win,
+            request,
+            &format!("Save changes to “{name}” before opening another file?"),
+            "Your changes will be lost if you don’t save them before opening another file.",
+            "Save",
+            "Discard Changes",
+            "Cancel",
+        );
     }
 
     fn new_document(&mut self, kind: &'static str) {
@@ -643,7 +825,7 @@ impl App {
         if let Some(id) = welcome {
             self.assign_empty(id, kind);
         } else {
-            self.add_tab(Some(PendingDoc::Empty(kind)), true);
+            self.add_tab(Some(PendingDoc::Empty(kind)), true, false);
         }
     }
 
@@ -673,7 +855,7 @@ impl App {
             self.select_tab(id);
             return;
         }
-        self.add_tab(None, true);
+        self.add_tab(None, true, false);
     }
 
     fn restore_session(&mut self) {
@@ -696,6 +878,9 @@ impl App {
     }
 
     fn save_session(&self) {
+        if self.project.is_some() {
+            return;
+        }
         if !self.session_ready {
             return;
         }
@@ -720,13 +905,27 @@ impl App {
     }
 
     fn assign_path(&mut self, id: u64, path: PathBuf) {
+        self.assign_path_kind(id, path, false);
+    }
+
+    fn assign_path_kind(&mut self, id: u64, path: PathBuf, force_code: bool) {
         let ready = match self.tab_mut(id) {
             Some(tab) => {
                 tab.path = Some(path.clone());
                 tab.has_doc = true;
                 tab.dirty = false;
+                tab.kind = if force_code {
+                    "code"
+                } else {
+                    files::document_kind(Some(&path))
+                };
+                tab.language = files::language_for(&path);
                 if !tab.ready {
-                    tab.pending = Some(PendingDoc::Path(path.clone()));
+                    tab.pending = Some(if force_code {
+                        PendingDoc::CodePath(path.clone())
+                    } else {
+                        PendingDoc::Path(path.clone())
+                    });
                 }
                 tab.ready
             }
@@ -747,6 +946,8 @@ impl App {
             Some(tab) => {
                 tab.path = None;
                 tab.untitled_kind = kind;
+                tab.kind = kind;
+                tab.language = "text";
                 tab.has_doc = true;
                 tab.dirty = false;
                 if !tab.ready {
@@ -771,8 +972,20 @@ impl App {
         Ok((text, eol, replaced))
     }
 
+    fn read_document(path: &Path, kind: &str) -> std::io::Result<(String, String, bool, String)> {
+        if kind == "code" {
+            let (raw, encoding) = files::read_text_with_encoding(path)?;
+            let (text, eol) = files::normalize_newlines(&raw);
+            Ok((text, eol, false, encoding.to_string()))
+        } else {
+            let (text, eol, replaced) = Self::read_normalized(path)?;
+            Ok((text, eol, replaced, "utf-8".to_string()))
+        }
+    }
+
     fn load_path(&mut self, id: u64, path: &Path) {
-        let (text, eol, replaced) = match Self::read_normalized(path) {
+        let kind = self.tab(id).map(|tab| tab.kind).unwrap_or("markdown");
+        let (text, eol, replaced, encoding) = match Self::read_document(path, kind) {
             Ok(value) => value,
             Err(error) => {
                 self.toast_tab(id, &format!("Could not open file: {error}"), "error");
@@ -787,6 +1000,7 @@ impl App {
             };
             tab.path = Some(path.to_path_buf());
             tab.eol = eol;
+            tab.encoding = encoding;
             tab.saved_text = text.clone();
             tab.dirty = false;
             tab.has_doc = true;
@@ -800,7 +1014,9 @@ impl App {
         }
         self.watch_tab(id, Some(path));
         self.send_document(id, &text, false);
-        recents::add(path);
+        if kind != "code" {
+            recents::add(path);
+        }
         if replaced {
             self.toast_tab(
                 id,
@@ -849,6 +1065,7 @@ impl App {
         self.send_init_tab(id);
         match pending {
             Some(PendingDoc::Path(path)) => self.load_path(id, &path),
+            Some(PendingDoc::CodePath(path)) => self.load_path(id, &path),
             Some(PendingDoc::Empty(_)) => self.load_empty(id),
             None => {}
         }
@@ -1012,16 +1229,21 @@ impl App {
         autosave: bool,
         then: Then,
     ) {
-        let eol = self
+        let (eol, encoding, kind) = self
             .tab(id)
-            .map(|tab| tab.eol.clone())
-            .unwrap_or_else(|| "\n".to_string());
+            .map(|tab| (tab.eol.clone(), tab.encoding.clone(), tab.kind))
+            .unwrap_or_else(|| ("\n".to_string(), "utf-8".to_string(), "markdown"));
         let disk_text = if eol == "\n" {
             text.to_string()
         } else {
             text.replace('\n', &eol)
         };
-        if let Err(error) = files::write_text(path, &disk_text) {
+        let saved = if kind == "code" {
+            files::write_text_with_encoding(path, &disk_text, &encoding)
+        } else {
+            files::write_text(path, &disk_text)
+        };
+        if let Err(error) = saved {
             self.finish_save(false, then);
             self.show_error("Could not save the file", &error.to_string());
             return;
@@ -1058,6 +1280,10 @@ impl App {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let (saved_kind, language, encoding) = self
+            .tab(id)
+            .map(|tab| (tab.kind, tab.language, tab.encoding.clone()))
+            .unwrap_or(("markdown", "text", "utf-8".to_string()));
         self.js_call(
             id,
             "markSaved",
@@ -1066,7 +1292,9 @@ impl App {
                 "path": path.to_string_lossy(),
                 "name": name,
                 "baseHref": files::dir_uri(path),
-                "kind": files::document_kind(Some(path)),
+                "kind": saved_kind,
+                "language": language,
+                "encoding": encoding,
             })),
         );
         if !autosave {
@@ -1130,7 +1358,8 @@ impl App {
     }
 
     fn reload_tab_now(&mut self, id: u64, path: &Path) {
-        let (text, eol, replaced) = match Self::read_normalized(path) {
+        let kind = self.tab(id).map(|tab| tab.kind).unwrap_or("markdown");
+        let (text, eol, replaced, encoding) = match Self::read_document(path, kind) {
             Ok(value) => value,
             Err(error) => {
                 self.toast_tab(id, &format!("Could not reload file: {error}"), "error");
@@ -1142,6 +1371,7 @@ impl App {
                 return;
             };
             tab.eol = eol;
+            tab.encoding = encoding;
             tab.saved_text = text.clone();
             tab.dirty = false;
             tab.has_doc = true;
@@ -1211,8 +1441,9 @@ impl App {
             tab.missing_notified = false;
         }
 
-        let (text, eol) = match Self::read_normalized(&path) {
-            Ok((text, eol, _)) => (text, eol),
+        let kind = self.tab(id).map(|tab| tab.kind).unwrap_or("markdown");
+        let (text, eol, _, encoding) = match Self::read_document(&path, kind) {
+            Ok(value) => value,
             Err(_) => return,
         };
         let (dirty, saved) = match self.tab(id) {
@@ -1221,6 +1452,7 @@ impl App {
         };
         if let Some(tab) = self.tab_mut(id) {
             tab.eol = eol;
+            tab.encoding = encoding;
         }
 
         if text == saved {
@@ -1275,11 +1507,35 @@ impl App {
             request,
             Box::new(|app, chosen| {
                 if let Some(path) = chosen {
-                    app.open_path(path);
+                    if app.project.is_some() {
+                        app.open_project_file_mode(path, false);
+                    } else {
+                        app.open_path(path);
+                    }
                 }
             }),
         );
         backend::dialog_open(self.win, request, dir.as_deref());
+    }
+
+    fn ask_open_folder(&mut self) {
+        if self.busy() {
+            return;
+        }
+        let dir = self.project.clone().or_else(default_directory);
+        let dir_text = dir.map(|path| path.to_string_lossy().into_owned());
+        let request = self.new_request();
+        self.path_callbacks.insert(
+            request,
+            Box::new(|_app, chosen| {
+                if let Some(path) = chosen {
+                    if path.is_dir() {
+                        spawn_project_window(&path);
+                    }
+                }
+            }),
+        );
+        backend::dialog_folder(self.win, request, dir_text.as_deref());
     }
 
     pub fn on_window_should_close(&mut self, win: u64) {
@@ -1729,6 +1985,33 @@ impl App {
             "save-as-request" => self.request_save_tab(id, true, None),
             "autosave-request" => self.autosave_tab(id),
             "open-request" => self.ask_open(),
+            "open-folder-request" => self.ask_open_folder(),
+            "code-options" => {
+                if let Some(encoding) = payload.get("encoding").and_then(Value::as_str) {
+                    if is_known_encoding(encoding) {
+                        if let Some(tab) = self.tab_mut(id) {
+                            tab.encoding = encoding.to_string();
+                        }
+                    }
+                }
+            }
+            "list-dir" => {
+                let request = payload.get("id").and_then(Value::as_u64).unwrap_or(0);
+                let path = payload
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from);
+                let entries = path.as_deref().map(directory_entries).unwrap_or_default();
+                self.js_call(
+                    id,
+                    "projectDir",
+                    Some(json!({
+                        "id": request,
+                        "path": path.as_ref().map(|path| path.to_string_lossy().into_owned()),
+                        "entries": entries,
+                    })),
+                );
+            }
             "new-request" => {
                 let doc_kind =
                     files::document_kind_from_wire(payload.get("kind").and_then(Value::as_str));
@@ -1768,8 +2051,18 @@ impl App {
                     .get("uri")
                     .or_else(|| payload.get("path"))
                     .and_then(Value::as_str);
+                let preview = payload
+                    .get("preview")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 if let Some(value) = value {
-                    self.open_uri(value);
+                    if self.project.is_some() {
+                        if let Some(path) = files::uri_to_path(value) {
+                            self.open_project_file_mode(path, preview);
+                        }
+                    } else {
+                        self.open_uri(value);
+                    }
                 }
             }
             "open-external" => {
@@ -1795,6 +2088,7 @@ impl App {
             backend::CMD_NEW => self.prompt_new_document(),
             backend::CMD_NEW_TAB => self.new_welcome_tab(),
             backend::CMD_OPEN => self.ask_open(),
+            backend::CMD_OPEN_FOLDER => self.ask_open_folder(),
             backend::CMD_SAVE => self.request_save(false, None),
             backend::CMD_SAVE_AS => self.request_save(true, None),
             backend::CMD_RELOAD => {
@@ -1883,6 +2177,15 @@ impl App {
             .tab(id)
             .map(|tab| !tab.has_doc && tab.path.is_none())
             .unwrap_or(false);
+        let project = self.project.as_ref().map(|root| {
+            json!({
+                "root": root.to_string_lossy(),
+                "name": root
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| root.to_string_lossy().into_owned()),
+            })
+        });
         let payload = json!({
             "systemTheme": self.system_theme,
             "mode": self.mode,
@@ -1894,6 +2197,7 @@ impl App {
             "platform": PLATFORM,
             "topInset": self.top_inset(),
             "welcome": welcome,
+            "project": project,
         });
         self.js_call(id, "init", Some(payload));
     }
@@ -1966,6 +2270,90 @@ fn default_directory() -> Option<PathBuf> {
 fn is_external_scheme(uri: &str) -> bool {
     let scheme = uri.split(':').next().unwrap_or("").to_lowercase();
     scheme == "http" || scheme == "https" || scheme == "mailto"
+}
+
+fn is_known_encoding(value: &str) -> bool {
+    matches!(
+        value,
+        "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be" | "latin1"
+    )
+}
+
+/// Directory listing for the web project sidebar. Directories sort before
+/// files, case-insensitively.
+fn directory_entries(directory: &Path) -> Vec<Value> {
+    let Ok(read_dir) = std::fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<PathBuf> = read_dir.flatten().map(|entry| entry.path()).collect();
+    entries.sort_by(|a, b| {
+        let a_dir = a.is_dir();
+        let b_dir = b.is_dir();
+        let a_name = a
+            .file_name()
+            .map(|name| name.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let b_name = b
+            .file_name()
+            .map(|name| name.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        b_dir.cmp(&a_dir).then_with(|| a_name.cmp(&b_name))
+    });
+    entries
+        .into_iter()
+        .map(|path| {
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            json!({
+                "name": name,
+                "path": path.to_string_lossy(),
+                "uri": files::file_uri(&path),
+                "dir": path.is_dir(),
+            })
+        })
+        .collect()
+}
+
+/// Launch a separate process for a folder. Each project window is independent,
+/// which keeps the single-window native shells unchanged.
+fn spawn_project_window(root: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe)
+                .arg("--project")
+                .arg(root)
+                .spawn();
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let bundle = exe
+            .parent()
+            .and_then(|path| path.parent())
+            .and_then(|path| path.parent())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "app"));
+        if let Some(bundle) = bundle {
+            let _ = std::process::Command::new("open")
+                .arg("-n")
+                .arg("-a")
+                .arg(bundle)
+                .arg("--args")
+                .arg("--project")
+                .arg(root)
+                .spawn();
+        } else {
+            let _ = std::process::Command::new(exe)
+                .arg("--project")
+                .arg(root)
+                .spawn();
+        }
+    }
 }
 
 fn background_color(theme: &str) -> &'static str {
