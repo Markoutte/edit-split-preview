@@ -804,6 +804,22 @@ impl App {
             return;
         }
 
+        let rich = files::is_todoish(&path)
+            || files::is_dotish(&path)
+            || files::is_csvish(&path)
+            || files::is_markdownish(&path);
+        let force_code = if rich {
+            false
+        } else if files::is_probably_text_file(&path) {
+            true
+        } else {
+            self.toast(
+                &format!("{} does not look like a text file", path.display()),
+                "error",
+            );
+            return;
+        };
+
         let existing = self
             .tabs
             .iter()
@@ -826,9 +842,14 @@ impl App {
         };
 
         if let Some(id) = welcome {
-            self.assign_path(id, path);
+            self.assign_path_kind(id, path, force_code);
         } else {
-            self.add_tab(Some(PendingDoc::Path(path)), true, false);
+            let pending = if force_code {
+                PendingDoc::CodePath(path)
+            } else {
+                PendingDoc::Path(path)
+            };
+            self.add_tab(Some(pending), true, false);
         }
     }
 
@@ -1062,10 +1083,6 @@ impl App {
             .filter_map(|tab| tab.path.clone())
             .collect::<Vec<_>>();
         session::save(&paths, active);
-    }
-
-    fn assign_path(&mut self, id: u64, path: PathBuf) {
-        self.assign_path_kind(id, path, false);
     }
 
     fn assign_path_kind(&mut self, id: u64, path: PathBuf, force_code: bool) {
@@ -2285,6 +2302,33 @@ impl App {
                         }
                     }
                 }
+            }
+            "set-language" => {
+                if let Some(language) = payload.get("language").and_then(Value::as_str) {
+                    if files::is_known_language(language) {
+                        if let Some(tab) = self.tab_mut(logical) {
+                            tab.language = files::known_language(language);
+                        }
+                    }
+                }
+            }
+            "jq-run" => {
+                let request = payload.get("request").and_then(Value::as_u64).unwrap_or(0);
+                let filter = payload.get("filter").and_then(Value::as_str).unwrap_or(".");
+                let text = payload.get("text").and_then(Value::as_str).unwrap_or("");
+                let result = crate::jq::run(text, filter);
+                self.js_call(
+                    logical,
+                    "jqResult",
+                    Some(json!({
+                        "request": request,
+                        "ok": result.ok,
+                        "output": result.output,
+                        "error": result.error,
+                        "missing": result.missing,
+                        "install": result.install,
+                    })),
+                );
             }
             "list-dir" => {
                 let request = payload.get("id").and_then(Value::as_u64).unwrap_or(0);

@@ -46,6 +46,7 @@ const STORE = {
   editorFontSize: 'mdview.editorFontSize',
   previewFontFamily: 'mdview.previewFontFamily',
   previewFontSize: 'mdview.previewFontSize',
+  jqFilter: 'mdview.jqFilter',
 };
 
 // Autosave waits for this quiet period after the last edit before writing.
@@ -466,6 +467,8 @@ const state = {
   projectDirRequests: new Map(),
   projectTabs: [],
   projectActive: 0,
+  jqRequest: 0,
+  jqFilter: '.',
   docProjectRoot: '',
   breadcrumbMenuOpen: false,
   breadcrumbFolder: null,
@@ -5335,6 +5338,40 @@ function hljsLanguageFor(language) {
     : null;
 }
 
+const CODE_LANGUAGE_OPTIONS = [
+  'text',
+  'application/json',
+  'text/javascript',
+  'text/jsx',
+  'application/typescript',
+  'text/html',
+  'application/xml',
+  'text/css',
+  'text/x-python',
+  'text/x-rustsrc',
+  'text/x-go',
+  'text/x-csrc',
+  'text/x-c++src',
+  'text/x-objectivec',
+  'text/x-csharp',
+  'text/x-java',
+  'text/x-kotlin',
+  'text/x-scala',
+  'text/x-swift',
+  'application/x-httpd-php',
+  'text/x-ruby',
+  'text/x-lua',
+  'text/x-sh',
+  'text/x-sql',
+  'text/x-yaml',
+  'text/x-toml',
+  'text/x-properties',
+  'text/x-diff',
+  'text/x-cmake',
+  'text/x-rsrc',
+  'text/x-dockerfile',
+];
+
 let codeHighlighterPromise = null;
 let codeHighlightTimer = null;
 
@@ -5558,12 +5595,19 @@ function updateCodeControls() {
   if (dom.codeEditor) dom.codeEditor.hidden = !isCode;
   document.body.classList.toggle('code-wrap-on', isCode && !!state.codeWrap);
   if (dom.codeEncodingWrap) dom.codeEncodingWrap.hidden = !isCode;
-  if (!isCode) setEncodingMenuOpen(false);
-  syncEncodingMenu();
-  if (dom.codeLanguage) {
-    dom.codeLanguage.hidden = !isCode;
-    dom.codeLanguage.textContent = codeLanguageLabel(state.codeLanguage);
+  if (dom.codeLanguageWrap) dom.codeLanguageWrap.hidden = !isCode;
+  if (!isCode) {
+    setEncodingMenuOpen(false);
+    setCodeLanguageMenuOpen(false);
   }
+  syncEncodingMenu();
+  if (dom.codeLanguageLabel) {
+    dom.codeLanguageLabel.textContent = codeLanguageLabel(state.codeLanguage);
+  }
+  syncCodeLanguageMenu();
+  const isJson = isCode && state.codeLanguage === 'application/json';
+  if (dom.jqBtn) dom.jqBtn.hidden = !isJson;
+  if (!isJson) closeJqPanel();
   if (dom.codeWrap) {
     dom.codeWrap.hidden = !isCode;
     dom.codeWrap.setAttribute('aria-pressed', String(!!state.codeWrap));
@@ -5575,6 +5619,57 @@ function updateCodeControls() {
     dom.codeWhitespace.classList.toggle('is-active', !!state.codeWhitespace);
   }
   if (dom.codeSep) dom.codeSep.hidden = !isCode;
+}
+
+function syncCodeLanguageMenu() {
+  if (!dom.codeLanguageMenu) return;
+  dom.codeLanguageMenu.querySelectorAll('[data-language]').forEach((button) => {
+    button.setAttribute(
+      'aria-selected',
+      String(button.dataset.language === state.codeLanguage)
+    );
+  });
+}
+
+function positionStatusMenu(menu, wrap) {
+  if (!menu || !wrap) return;
+  menu.style.left = '0px';
+  const rect = wrap.getBoundingClientRect();
+  const width = menu.offsetWidth;
+  const viewport = window.innerWidth;
+  let left = 0;
+  if (rect.left + width > viewport - 8) {
+    left = viewport - 8 - width - rect.left;
+  }
+  if (rect.left + left < 8) {
+    left = 8 - rect.left;
+  }
+  menu.style.left = left + 'px';
+}
+
+function setCodeLanguageMenuOpen(open) {
+  if (!dom.codeLanguageMenu) return;
+  if (!open) {
+    dom.codeLanguageMenu.hidden = true;
+    if (dom.codeLanguage) {
+      dom.codeLanguage.setAttribute('aria-expanded', 'false');
+    }
+    return;
+  }
+  dom.codeLanguageMenu.hidden = false;
+  positionStatusMenu(dom.codeLanguageMenu, dom.codeLanguageWrap);
+  if (dom.codeLanguage) {
+    dom.codeLanguage.setAttribute('aria-expanded', 'true');
+  }
+}
+
+function setCodeLanguage(language) {
+  if (!CODE_LANGUAGE_OPTIONS.includes(language)) return;
+  state.codeLanguage = language;
+  native.send('set-language', { language });
+  if (state.kind === 'code') setDocumentKind('code');
+  syncCodeLanguageMenu();
+  updateStats();
 }
 
 function syncEncodingMenu() {
@@ -7814,6 +7909,44 @@ function setupCodeControls() {
     });
   }
 
+  if (dom.codeLanguage) {
+    dom.codeLanguage.addEventListener('click', (event) => {
+      event.stopPropagation();
+      setCodeLanguageMenuOpen(dom.codeLanguageMenu.hidden);
+    });
+  }
+  if (dom.codeLanguageMenu) {
+    if (!dom.codeLanguageMenu.dataset.ready) {
+      dom.codeLanguageMenu.dataset.ready = '1';
+      for (const language of CODE_LANGUAGE_OPTIONS) {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.setAttribute('role', 'option');
+        item.dataset.language = language;
+        item.textContent = codeLanguageLabel(language);
+        dom.codeLanguageMenu.appendChild(item);
+      }
+    }
+    dom.codeLanguageMenu.addEventListener('click', (event) => {
+      const item = event.target.closest('[data-language]');
+      if (!item) return;
+      setCodeLanguage(item.dataset.language);
+      setCodeLanguageMenuOpen(false);
+      if (dom.codeInput) dom.codeInput.focus();
+    });
+    document.addEventListener('pointerdown', (event) => {
+      if (dom.codeLanguageMenu.hidden) return;
+      if (dom.codeLanguageWrap && dom.codeLanguageWrap.contains(event.target)) return;
+      setCodeLanguageMenuOpen(false);
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || dom.codeLanguageMenu.hidden) return;
+      event.preventDefault();
+      setCodeLanguageMenuOpen(false);
+      if (dom.codeLanguage) dom.codeLanguage.focus();
+    });
+  }
+
   if (dom.codeWrap) {
     dom.codeWrap.addEventListener('click', () => {
       state.codeWrap = !state.codeWrap;
@@ -7833,6 +7966,92 @@ function setupCodeControls() {
   }
 
   updateCodeControls();
+}
+
+/* ------------------------------------------------------------------ *
+ * jq filter panel
+ * ------------------------------------------------------------------ */
+function closeJqPanel() {
+  if (dom.jqPanel) dom.jqPanel.hidden = true;
+}
+
+function openJqPanel() {
+  if (state.kind !== 'code' || state.codeLanguage !== 'application/json') return;
+  if (dom.csvPanel && !dom.csvPanel.hidden) closeCsvPanel();
+  if (dom.chartOverlay && !dom.chartOverlay.hidden) closeCsvChart();
+  if (dom.jqPanel) dom.jqPanel.hidden = false;
+  if (dom.jqFilter && !dom.jqFilter.value.trim()) {
+    dom.jqFilter.value = state.jqFilter || '.';
+  }
+  if (dom.jqFilter) dom.jqFilter.focus({ preventScroll: true });
+}
+
+function runJq() {
+  if (state.kind !== 'code' || state.codeLanguage !== 'application/json') return;
+  const filter = (dom.jqFilter && dom.jqFilter.value.trim()) || '.';
+  state.jqFilter = filter;
+  store(STORE.jqFilter, filter);
+  const request = ++state.jqRequest;
+  if (dom.jqHint) dom.jqHint.hidden = true;
+  if (dom.jqOutput) {
+    dom.jqOutput.hidden = false;
+    dom.jqOutput.textContent = 'Running…';
+  }
+  if (dom.jqCopy) dom.jqCopy.hidden = true;
+  native.send('jq-run', {
+    request,
+    filter,
+    text: currentText(),
+  });
+}
+
+function setupJqTools() {
+  if (dom.jqBtn) {
+    dom.jqBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (dom.jqPanel && !dom.jqPanel.hidden) closeJqPanel();
+      else openJqPanel();
+    });
+  }
+  if (dom.jqClose) {
+    dom.jqClose.addEventListener('click', closeJqPanel);
+  }
+  if (dom.jqRun) {
+    dom.jqRun.addEventListener('click', runJq);
+  }
+  if (dom.jqFilter) {
+    dom.jqFilter.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        runJq();
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        closeJqPanel();
+      }
+    });
+  }
+  if (dom.jqCopy) {
+    dom.jqCopy.addEventListener('click', async () => {
+      const output = dom.jqOutput ? dom.jqOutput.textContent : '';
+      if (!output) return;
+      const ok = await copyText(output);
+      dom.jqCopy.textContent = ok ? 'Copied' : 'Copy failed';
+      setTimeout(() => {
+        if (dom.jqCopy) dom.jqCopy.textContent = 'Copy';
+      }, 1300);
+    });
+  }
+  document.addEventListener('pointerdown', (event) => {
+    if (!dom.jqPanel || dom.jqPanel.hidden) return;
+    if (dom.jqPanel.contains(event.target)) return;
+    if (dom.jqBtn && dom.jqBtn.contains(event.target)) return;
+    closeJqPanel();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || !dom.jqPanel || dom.jqPanel.hidden) return;
+    event.preventDefault();
+    closeJqPanel();
+  });
 }
 
 /* ------------------------------------------------------------------ *
@@ -8290,6 +8509,7 @@ function renderRecents(recents) {
 function showWelcomeScreen() {
   if (state.hasDoc) return;
   hideBreadcrumbs();
+  closeJqPanel();
   if (bootRevealTimer !== null) {
     clearTimeout(bootRevealTimer);
     bootRevealTimer = null;
@@ -8403,6 +8623,27 @@ window.mdtool = {
     renderProjectTabs();
   },
 
+  jqResult(payload) {
+    const data = payload || {};
+    const request = Number(data.request) || 0;
+    if (request !== state.jqRequest) return;
+    if (data.ok) {
+      if (dom.jqHint) dom.jqHint.hidden = true;
+      if (dom.jqOutput) {
+        dom.jqOutput.hidden = false;
+        dom.jqOutput.textContent = data.output || '(no output)';
+      }
+      if (dom.jqCopy) dom.jqCopy.hidden = false;
+    } else {
+      if (dom.jqHint) {
+        dom.jqHint.hidden = false;
+        dom.jqHint.textContent = data.error || 'jq failed';
+      }
+      if (dom.jqOutput) dom.jqOutput.hidden = true;
+      if (dom.jqCopy) dom.jqCopy.hidden = true;
+    }
+  },
+
   loadDocument(doc) {
     const data = doc || {};
     if (bootRevealTimer !== null) {
@@ -8410,6 +8651,7 @@ window.mdtool = {
       bootRevealTimer = null;
     }
     if (!dom.lightbox.hidden) closeOverlays();
+    closeJqPanel();
     const load = showDocumentLoading();
     const preserve = data.preserve === true;
     const oldCursor = editor ? editor.getCursor() : null;
@@ -8970,6 +9212,17 @@ function cacheDom() {
   dom.statusStats = document.getElementById('status-stats');
   dom.statusRead = document.getElementById('status-read');
   dom.codeLanguage = document.getElementById('code-language');
+  dom.codeLanguageWrap = document.getElementById('code-language-wrap');
+  dom.codeLanguageLabel = document.getElementById('code-language-label');
+  dom.codeLanguageMenu = document.getElementById('code-language-menu');
+  dom.jqBtn = document.getElementById('jq-btn');
+  dom.jqPanel = document.getElementById('jq-panel');
+  dom.jqFilter = document.getElementById('jq-filter');
+  dom.jqRun = document.getElementById('jq-run');
+  dom.jqClose = document.getElementById('jq-close');
+  dom.jqCopy = document.getElementById('jq-copy');
+  dom.jqOutput = document.getElementById('jq-output');
+  dom.jqHint = document.getElementById('jq-hint');
   dom.codeEncoding = document.getElementById('code-encoding');
   dom.codeEncodingWrap = document.getElementById('code-encoding-wrap');
   dom.codeEncodingLabel = document.getElementById('code-encoding-label');
@@ -9069,6 +9322,7 @@ function boot() {
   state.editorFontSize = clampFontSize(stored(STORE.editorFontSize, '14'), 14);
   state.previewFontFamily = sanitizeFontFamily(stored(STORE.previewFontFamily, ''));
   state.previewFontSize = clampFontSize(stored(STORE.previewFontSize, '16'), 16);
+  state.jqFilter = stored(STORE.jqFilter, '.') || '.';
 
   createEditor();
   setupDivider();
@@ -9077,6 +9331,7 @@ function boot() {
   setupChrome();
   setupCsvSettings();
   setupCodeControls();
+  setupJqTools();
   setupFontSettings();
   setupProjectSidebar();
   setupProjectTabs();

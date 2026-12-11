@@ -951,9 +951,9 @@ impl Window {
                     return;
                 };
                 let is_project = win.borrow().project.is_some();
-                let path = paths
-                    .into_iter()
-                    .find(|path| is_project || files::is_supported(path));
+                let path = paths.into_iter().find(|path| {
+                    is_project || files::is_supported(path) || files::is_probably_text_file(path)
+                });
                 let Some(path) = path else {
                     return;
                 };
@@ -1650,7 +1650,28 @@ impl Window {
     }
 
     pub fn open_path(win: &SharedWindow, path: PathBuf) {
-        Window::open_document(win, path, false);
+        let path = files::normalize_path(&path.to_string_lossy());
+        if !path.is_file() {
+            Window::toast(win, &format!("File not found: {}", path.display()), "error");
+            return;
+        }
+        let rich = files::is_todoish(&path)
+            || files::is_dotish(&path)
+            || files::is_csvish(&path)
+            || files::is_markdownish(&path);
+        if rich {
+            Window::open_document(win, path, false);
+            return;
+        }
+        if !files::is_probably_text_file(&path) {
+            Window::toast(
+                win,
+                &format!("{} does not look like a text file", path.display()),
+                "error",
+            );
+            return;
+        }
+        Window::open_document(win, path, true);
     }
 
     /// Open a file from the project tree. Markdown, CSV, todo.txt and DOT keep
@@ -3164,6 +3185,35 @@ impl Window {
                         }
                     }
                 }
+            }
+            "set-language" => {
+                if let Some(language) = payload.get("language").and_then(Value::as_str) {
+                    if files::is_known_language(language) {
+                        if let Some(tab) = win.borrow_mut().tabs.iter_mut().find(|tab| tab.id == id)
+                        {
+                            tab.language = files::known_language(language);
+                        }
+                    }
+                }
+            }
+            "jq-run" => {
+                let request = payload.get("request").and_then(Value::as_u64).unwrap_or(0);
+                let filter = payload.get("filter").and_then(Value::as_str).unwrap_or(".");
+                let text = payload.get("text").and_then(Value::as_str).unwrap_or("");
+                let result = crate::jq::run(text, filter);
+                Window::js_call_tab(
+                    win,
+                    id,
+                    "jqResult",
+                    Some(json!({
+                        "request": request,
+                        "ok": result.ok,
+                        "output": result.output,
+                        "error": result.error,
+                        "missing": result.missing,
+                        "install": result.install,
+                    })),
+                );
             }
             "new-request" => {
                 let doc_kind =

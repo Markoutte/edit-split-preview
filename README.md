@@ -120,11 +120,15 @@ network access required.
 - Markdown, CSV, todo.txt and Graphviz DOT files keep their rich views. Every
   other readable text or source file opens in a plain code view with local
   syntax highlighting, line numbers and no split preview. Choose the encoding,
-  toggle visible whitespace and wrap long lines from the status bar. Common
+  syntax type, toggle visible whitespace and wrap long lines from the status
+  bar. Picking the type by hand is useful for extension-less files. Common
   languages (JavaScript/TypeScript/JSX, HTML, CSS, JSON, XML, Python, Rust,
   Go, C/C++, C#, Java, Kotlin, Swift, PHP, Ruby, Lua, Shell, SQL, YAML, TOML,
   Diff, Dockerfile, CMake and R) are highlighted by the bundled highlight.js
-  build — no network access or external highlighter is used.
+  build — no network access or external highlighter is used. When the type is
+  JSON, the **jq** button runs a filter locally through the `jq` executable
+  without modifying the document; if `jq` is missing, the panel shows the
+  install command for the current platform.
 - Encodings are detected on open (UTF-8, UTF-8 with BOM, UTF-16 LE/BE and
   ISO-8859-1) and reused when the file is saved, so UTF-16 and Latin-1 source
   files survive editing without being converted.

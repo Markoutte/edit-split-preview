@@ -59,6 +59,53 @@ pub fn is_markdown_source(path: &Path) -> bool {
         .any(|ext| name.ends_with(ext))
 }
 
+/// CodeMirror/highlight.js MIME names offered by the manual syntax-type menu.
+pub const CODE_LANGUAGES: &[&str] = &[
+    "text",
+    "text/javascript",
+    "text/jsx",
+    "application/typescript",
+    "application/json",
+    "text/html",
+    "application/xml",
+    "text/css",
+    "text/x-python",
+    "text/x-rustsrc",
+    "text/x-go",
+    "text/x-csrc",
+    "text/x-c++src",
+    "text/x-objectivec",
+    "text/x-csharp",
+    "text/x-java",
+    "text/x-kotlin",
+    "text/x-scala",
+    "text/x-swift",
+    "application/x-httpd-php",
+    "text/x-ruby",
+    "text/x-lua",
+    "text/x-sh",
+    "text/x-sql",
+    "text/x-yaml",
+    "text/x-toml",
+    "text/x-properties",
+    "text/x-diff",
+    "text/x-cmake",
+    "text/x-rsrc",
+    "text/x-dockerfile",
+];
+
+pub fn is_known_language(value: &str) -> bool {
+    CODE_LANGUAGES.contains(&value)
+}
+
+pub fn known_language(value: &str) -> &'static str {
+    CODE_LANGUAGES
+        .iter()
+        .copied()
+        .find(|candidate| *candidate == value)
+        .unwrap_or("text")
+}
+
 /// CodeMirror MIME type for a source file, or `"text"` for plain text.
 pub fn language_for(path: &Path) -> &'static str {
     let name = path
@@ -903,6 +950,15 @@ mod tests {
         assert_eq!(default_extension("markdown"), "md");
         assert_eq!(default_extension("csv"), "csv");
         assert_eq!(default_extension("todo"), "todo.txt");
+    }
+
+    #[test]
+    fn manual_language_names_are_validated() {
+        assert!(is_known_language("application/json"));
+        assert!(is_known_language("text/x-rustsrc"));
+        assert!(!is_known_language("application/x-not-a-language"));
+        assert_eq!(known_language("application/json"), "application/json");
+        assert_eq!(known_language("application/x-not-a-language"), "text");
     }
 
     #[test]

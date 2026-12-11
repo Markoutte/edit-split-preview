@@ -13,6 +13,7 @@
 
 mod exporter;
 mod files;
+mod jq;
 mod session;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]

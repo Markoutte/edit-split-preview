@@ -165,7 +165,14 @@
       <span id="status-pos">Ln 1, Col 1</span>
       <span id="status-dirty" class="status-dirty" hidden>Unsaved</span>
       <span class="status-spacer"></span>
-      <span id="code-language" class="status-code-lang" hidden>Text</span>
+      <span id="code-language-wrap" class="status-menu-wrap status-code-lang-wrap" hidden>
+        <button id="code-language" class="status-select" type="button" title="Syntax type"
+                aria-haspopup="listbox" aria-expanded="false">
+          <span id="code-language-label">Text</span>
+        </button>
+        <div id="code-language-menu" class="status-menu status-menu-wide"
+             role="listbox" aria-label="Syntax type" hidden></div>
+      </span>
       <span id="code-encoding-wrap" class="status-menu-wrap" hidden>
         <button id="code-encoding" class="status-select" type="button" title="File encoding"
                 aria-haspopup="listbox" aria-expanded="false">
@@ -181,6 +188,7 @@
       </span>
       <button id="code-whitespace" class="status-btn" type="button" title="Show spaces and tabs" aria-pressed="false" hidden>Whitespace</button>
       <button id="code-wrap" class="status-btn" type="button" title="Wrap long lines" aria-pressed="false" hidden>Wrap</button>
+      <button id="jq-btn" class="status-btn" type="button" title="Filter JSON with jq" hidden>jq</button>
       <span class="status-sep" id="code-sep" aria-hidden="true" hidden>·</span>
       <span id="status-stats">0 words</span>
       <span id="status-read-sep" class="status-sep" aria-hidden="true">·</span>
@@ -279,6 +287,27 @@
     <div class="csv-panel-foot">
       <button id="csv-reset" class="csv-reset" type="button">Reset defaults</button>
     </div>
+  </div>
+
+  <div id="jq-panel" class="jq-panel" hidden role="dialog" aria-label="jq filter">
+    <div class="jq-panel-head">
+      <h2>jq filter</h2>
+      <button id="jq-close" class="csv-panel-close" type="button" aria-label="Close jq filter">&times;</button>
+    </div>
+    <div class="jq-filter-row">
+      <input id="jq-filter" type="text" value="." placeholder=".[] | .name"
+             spellcheck="false" autocomplete="off" autocapitalize="off">
+      <button id="jq-run" class="primary-btn jq-run" type="button">Run</button>
+    </div>
+    <div id="jq-hint" class="jq-hint" hidden></div>
+    <div class="jq-output-wrap">
+      <div class="jq-output-head">
+        <span>Result</span>
+        <button id="jq-copy" class="text-btn" type="button" hidden>Copy</button>
+      </div>
+      <pre id="jq-output" class="jq-output" hidden></pre>
+    </div>
+    <p class="jq-tip">Runs locally with the <code>jq</code> command. The document is not modified.</p>
   </div>
 
   <div id="dot-layout-panel" class="dot-panel dot-layout-panel" hidden
