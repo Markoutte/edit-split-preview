@@ -5453,8 +5453,8 @@ function updateBinaryView() {
   }
   const metrics = binaryMetrics(bin, d.scroll);
   state.binaryTopOffset = metrics.topByte;
-  if (document.activeElement !== d.offsetInput) {
-    d.offsetInput.value = String(metrics.topByte);
+  if (dom.binaryOffsetInput && document.activeElement !== dom.binaryOffsetInput) {
+    dom.binaryOffsetInput.value = String(metrics.topByte);
   }
   const span = Math.max(HEX_ROW_BYTES, metrics.endByte - metrics.topByte);
   const covered = binaryChunkCovers(bin, metrics.topByte, span);
@@ -5562,60 +5562,6 @@ function renderBinaryPreview() {
   view.setAttribute('role', 'region');
   view.setAttribute('aria-label', 'Binary file hex view');
 
-  const toolbar = document.createElement('div');
-  toolbar.className = 'binary-toolbar';
-
-  const offsetLabel = document.createElement('label');
-  offsetLabel.className = 'binary-field';
-  const offsetCaption = document.createElement('span');
-  offsetCaption.textContent = 'Offset';
-  const offsetInput = document.createElement('input');
-  offsetInput.type = 'text';
-  offsetInput.className = 'binary-input';
-  offsetInput.spellcheck = false;
-  offsetInput.autocomplete = 'off';
-  offsetInput.inputMode = 'numeric';
-  offsetInput.value = String(bin.offset);
-  offsetInput.title = 'Jump to offset: decimal, 0x hex, or KiB/MiB';
-  offsetLabel.append(offsetCaption, offsetInput);
-
-  const go = () => {
-    const offset = parseByteCount(offsetInput.value);
-    if (offset == null) {
-      showToast('Enter a valid offset', 'error');
-      return;
-    }
-    revealBinaryOffset(Math.min(offset, Math.max(0, bin.fileSize - 1)), true, 'start');
-  };
-  const goButton = document.createElement('button');
-  goButton.type = 'button';
-  goButton.className = 'binary-load primary-btn';
-  goButton.textContent = 'Go';
-  goButton.addEventListener('click', go);
-  offsetInput.addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter') return;
-    event.preventDefault();
-    go();
-  });
-
-  const previousLine = document.createElement('button');
-  previousLine.type = 'button';
-  previousLine.className = 'binary-jump binary-line';
-  previousLine.textContent = '<<';
-  previousLine.title = 'Previous line (16 bytes)';
-  previousLine.setAttribute('aria-label', 'Previous line');
-  previousLine.addEventListener('click', () => binaryScrollByRows(-1));
-
-  const nextLine = document.createElement('button');
-  nextLine.type = 'button';
-  nextLine.className = 'binary-jump binary-line';
-  nextLine.textContent = '>>';
-  nextLine.title = 'Next line (16 bytes)';
-  nextLine.setAttribute('aria-label', 'Next line');
-  nextLine.addEventListener('click', () => binaryScrollByRows(1));
-
-  toolbar.append(offsetLabel, goButton, previousLine, nextLine);
-  view.appendChild(toolbar);
 
   const searchbar = document.createElement('div');
   searchbar.className = 'binary-searchbar';
@@ -5709,7 +5655,6 @@ function renderBinaryPreview() {
   state.binaryDom = {
     scroll,
     window: windowElement,
-    offsetInput,
     searchInput,
     searchMode,
     searchStatus,
@@ -6827,6 +6772,10 @@ function setDocumentKind(kind) {
   document.body.classList.toggle('document-dot', isDot);
   document.body.classList.toggle('document-code', isCode);
   document.body.classList.toggle('document-binary', isBinary);
+  if (dom.binaryControls) dom.binaryControls.hidden = !isBinary;
+  if (isBinary && dom.binaryOffsetInput) {
+    dom.binaryOffsetInput.value = String(state.binary ? state.binary.offset : 0);
+  }
 
   if (editor) {
     if (!isCode) {
@@ -8618,6 +8567,36 @@ function syncFontControls() {
   if (dom.previewFontSize) dom.previewFontSize.value = String(state.previewFontSize);
 }
 
+function jumpToBinaryOffset() {
+  const bin = state.binary;
+  if (!bin || !dom.binaryOffsetInput) return;
+  const offset = parseByteCount(dom.binaryOffsetInput.value);
+  if (offset == null) {
+    showToast('Enter a valid offset', 'error');
+    return;
+  }
+  revealBinaryOffset(Math.min(offset, Math.max(0, bin.fileSize - 1)), true, 'start');
+}
+
+function setupBinaryControls() {
+  if (dom.binaryJump) {
+    dom.binaryJump.addEventListener('click', jumpToBinaryOffset);
+  }
+  if (dom.binaryOffsetInput) {
+    dom.binaryOffsetInput.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      jumpToBinaryOffset();
+    });
+  }
+  if (dom.binaryPrevLine) {
+    dom.binaryPrevLine.addEventListener('click', () => binaryScrollByRows(-1));
+  }
+  if (dom.binaryNextLine) {
+    dom.binaryNextLine.addEventListener('click', () => binaryScrollByRows(1));
+  }
+}
+
 function syncBinaryBufferControl() {
   if (dom.binaryBufferInput) dom.binaryBufferInput.value = String(state.binaryBufferMB);
 }
@@ -9574,6 +9553,7 @@ function showWelcomeScreen() {
   hideBreadcrumbs();
   closeJqPanel();
   closePreviewSearch();
+  if (dom.binaryControls) dom.binaryControls.hidden = true;
   if (bootRevealTimer !== null) {
     clearTimeout(bootRevealTimer);
     bootRevealTimer = null;
@@ -10438,6 +10418,11 @@ function cacheDom() {
   dom.previewFontFamily = document.getElementById('setting-preview-font-family');
   dom.previewFontSize = document.getElementById('setting-preview-font-size');
   dom.binaryBufferInput = document.getElementById('setting-binary-buffer');
+  dom.binaryControls = document.getElementById('binary-controls');
+  dom.binaryOffsetInput = document.getElementById('binary-offset');
+  dom.binaryJump = document.getElementById('binary-jump');
+  dom.binaryPrevLine = document.getElementById('binary-prev-line');
+  dom.binaryNextLine = document.getElementById('binary-next-line');
   dom.newDocOverlay = document.getElementById('new-doc-overlay');
   dom.dotLayoutBtn = document.getElementById('dot-layout-btn');
   dom.dotSearchBtn = document.getElementById('dot-search-btn');
@@ -10508,6 +10493,7 @@ function boot() {
   setupChrome();
   setupCsvSettings();
   setupCodeControls();
+  setupBinaryControls();
   setupJqTools();
   setupFontSettings();
   setupProjectSidebar();

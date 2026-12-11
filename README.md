@@ -133,13 +133,14 @@ network access required.
 - Binary and other unsupported files open in a read-only hex preview instead of
   being rejected. It follows the layout of `hexyl` with an offset column, two
   groups of eight hex bytes, an ASCII panel and distinct colours for printable
-  characters, whitespace, control bytes and non-ASCII data. The offset is shown
-  in decimal and also accepts `0x` hex or `KiB`/`MiB` input. `<<` and `>>` move
-  one line (16 bytes) at a time; the status bar shows the visible byte interval
-  and file size. Bytes are buffered in 200 MiB chunks by default and reloaded
-  when scrolling leaves the chunk; the buffer size can be changed in
-  **Settings** (1–512 MB). The search bar scans the file for text (ASCII
-  case-insensitive) or hex bytes and jumps to the match. Binary tabs are
+  characters, whitespace, control bytes and non-ASCII data. The offset field,
+  **Jump** button and previous/next line buttons live in the status bar. The
+  offset is shown in decimal and also accepts `0x` hex or `KiB`/`MiB` input.
+  The line buttons move one line (16 bytes) at a time; the status bar shows the
+  visible byte interval and file size. Bytes are buffered in 200 MiB chunks by
+  default and reloaded when scrolling leaves the chunk; the buffer size can be
+  changed in **Settings** (1–512 MB). The search bar scans the file for text
+  (ASCII case-insensitive) or hex bytes and jumps to the match. Binary tabs are
   preview-only: editing, saving and HTML export are disabled.
 - Encodings are detected on open (UTF-8, UTF-8 with BOM, UTF-16 LE/BE and
   ISO-8859-1) and reused when the file is saved, so UTF-16 and Latin-1 source
