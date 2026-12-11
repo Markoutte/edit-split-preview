@@ -2782,16 +2782,13 @@ body.document-binary.mode-preview #preview {
   position: relative;
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
   background: var(--code-bg);
   outline: none;
   overscroll-behavior: contain;
+  user-select: text;
 }
-.binary-spacer { width: 1px; }
 .binary-window {
-  position: absolute;
-  top: 0;
-  left: 0;
   width: max-content;
   min-width: 100%;
 }

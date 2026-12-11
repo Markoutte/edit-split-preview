@@ -5191,7 +5191,6 @@ async function renderDotPreview(source, token) {
  * ------------------------------------------------------------------ */
 const HEX_ROW_BYTES = 16;
 const HEX_ROW_HEIGHT = 22;
-const HEX_MAX_VIRTUAL_HEIGHT = 12_000_000;
 const HEX_BUFFER_BYTES = 5 * 1024 * 1024;
 const HEX_PRELOAD_BYTES = 512 * 1024;
 
@@ -5352,17 +5351,16 @@ function binaryRowHtml(bin, row, offsetDigits) {
 function binaryMetrics(bin, scroll) {
   const totalRows = Math.ceil(bin.fileSize / HEX_ROW_BYTES);
   const viewport = Math.max(1, scroll.clientHeight);
-  const visibleRows = Math.ceil(viewport / HEX_ROW_HEIGHT) + 8;
-  const maxScroll = Math.max(0, scroll.scrollHeight - viewport);
-  const fraction =
-    maxScroll > 0 ? Math.min(1, Math.max(0, scroll.scrollTop / maxScroll)) : 0;
+  const visibleRows = Math.max(1, Math.floor(viewport / HEX_ROW_HEIGHT));
   const maxStart = Math.max(0, totalRows - visibleRows);
-  const startRow = Math.min(maxStart, Math.round(fraction * maxStart));
+  const startRow = Math.min(
+    maxStart,
+    Math.max(0, Math.floor(state.binaryTopOffset / HEX_ROW_BYTES))
+  );
   const endRow = Math.min(totalRows, startRow + visibleRows);
   return {
     totalRows,
     visibleRows,
-    maxScroll,
     maxStart,
     startRow,
     endRow,
@@ -5462,7 +5460,6 @@ function updateBinaryView() {
   if (document.activeElement !== d.offsetInput) {
     d.offsetInput.value = '0x' + binaryFormatOffset(metrics.topByte, binaryOffsetDigits(bin));
   }
-  d.window.style.top = d.scroll.scrollTop + 'px';
   const span = Math.max(HEX_ROW_BYTES, metrics.endByte - metrics.topByte);
   const covered = binaryChunkCovers(bin, metrics.topByte, span);
   const chunkEnd = bin.offset + bin.length;
@@ -5476,34 +5473,79 @@ function updateBinaryView() {
   updateStats();
 }
 
+function binaryScrollByRows(delta) {
+  const d = state.binaryDom;
+  const bin = state.binary;
+  if (!d || !bin) return;
+  const totalRows = Math.ceil(bin.fileSize / HEX_ROW_BYTES);
+  const visibleRows = Math.max(1, Math.floor(d.scroll.clientHeight / HEX_ROW_HEIGHT));
+  const maxStart = Math.max(0, totalRows - visibleRows);
+  const current = Math.floor(state.binaryTopOffset / HEX_ROW_BYTES);
+  const next = Math.min(maxStart, Math.max(0, current + delta));
+  if (next === current) return;
+  state.binaryTopOffset = next * HEX_ROW_BYTES;
+  updateBinaryView();
+}
+
 function setupBinaryScroll(d) {
-  const schedule = () => {
-    if (d.frame) return;
-    d.frame = window.requestAnimationFrame(() => {
-      d.frame = 0;
-      updateBinaryView();
-    });
-  };
-  d.scroll.addEventListener('scroll', schedule, { passive: true });
+  const page = () => Math.max(1, Math.floor(d.scroll.clientHeight / HEX_ROW_HEIGHT) - 2);
+  d.scroll.addEventListener(
+    'wheel',
+    (event) => {
+      if (event.ctrlKey || !event.deltaY) return;
+      event.preventDefault();
+      const visibleRows = Math.max(1, Math.floor(d.scroll.clientHeight / HEX_ROW_HEIGHT));
+      const amount = Math.max(
+        1,
+        Math.min(visibleRows, Math.round(Math.abs(event.deltaY) / HEX_ROW_HEIGHT) || 1)
+      );
+      binaryScrollByRows(event.deltaY > 0 ? amount : -amount);
+    },
+    { passive: false }
+  );
+  d.scroll.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      binaryScrollByRows(1);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      binaryScrollByRows(-1);
+    } else if (event.key === 'PageDown' || event.key === ' ') {
+      event.preventDefault();
+      binaryScrollByRows(page());
+    } else if (event.key === 'PageUp') {
+      event.preventDefault();
+      binaryScrollByRows(-page());
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      revealBinaryOffset(0, true, 'start');
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      revealBinaryOffset(Math.max(0, state.binary.fileSize - 1), true, 'end');
+    }
+  });
+  d.scroll.addEventListener('pointerdown', () => d.scroll.focus({ preventScroll: true }));
   if (typeof ResizeObserver !== 'undefined') {
-    const observer = new ResizeObserver(schedule);
+    const observer = new ResizeObserver(() => updateBinaryView());
     observer.observe(d.scroll);
     state.binaryObserver = observer;
   }
 }
 
-function revealBinaryOffset(offset, immediate) {
+function revealBinaryOffset(offset, immediate, align) {
   const d = state.binaryDom;
   const bin = state.binary;
   if (!d || !bin) return;
-  const metrics = binaryMetrics(bin, d.scroll);
+  const totalRows = Math.ceil(bin.fileSize / HEX_ROW_BYTES);
+  const visibleRows = Math.max(1, Math.floor(d.scroll.clientHeight / HEX_ROW_HEIGHT));
+  const maxStart = Math.max(0, totalRows - visibleRows);
   const row = Math.floor(offset / HEX_ROW_BYTES);
-  const target = Math.min(
-    metrics.maxStart,
-    Math.max(0, row - Math.floor(metrics.visibleRows / 3))
-  );
-  d.scroll.scrollTop =
-    metrics.maxStart > 0 ? (target / metrics.maxStart) * metrics.maxScroll : 0;
+  let target;
+  if (align === 'end') target = row - visibleRows + 1;
+  else if (align === 'start') target = row;
+  else target = row - Math.floor(visibleRows / 3);
+  target = Math.min(maxStart, Math.max(0, target));
+  state.binaryTopOffset = target * HEX_ROW_BYTES;
   updateBinaryView();
   if (!binaryChunkCovers(bin, offset, HEX_ROW_BYTES)) {
     scheduleBinaryChunk(offset, immediate === true);
@@ -5551,7 +5593,7 @@ function renderBinaryPreview() {
       showToast('Enter a valid offset', 'error');
       return;
     }
-    revealBinaryOffset(Math.min(offset, Math.max(0, bin.fileSize - 1)), true);
+    revealBinaryOffset(Math.min(offset, Math.max(0, bin.fileSize - 1)), true, 'start');
   };
   const goButton = document.createElement('button');
   goButton.type = 'button';
@@ -5568,14 +5610,14 @@ function renderBinaryPreview() {
   startButton.type = 'button';
   startButton.className = 'binary-jump';
   startButton.textContent = 'Start';
-  startButton.addEventListener('click', () => revealBinaryOffset(0, true));
+  startButton.addEventListener('click', () => revealBinaryOffset(0, true, 'start'));
 
   const endButton = document.createElement('button');
   endButton.type = 'button';
   endButton.className = 'binary-jump';
   endButton.textContent = 'End';
   endButton.addEventListener('click', () =>
-    revealBinaryOffset(Math.max(0, bin.fileSize - 1), true)
+    revealBinaryOffset(Math.max(0, bin.fileSize - 1), true, 'end')
   );
 
   const buffer = document.createElement('span');
@@ -5665,14 +5707,11 @@ function renderBinaryPreview() {
   const scroll = document.createElement('div');
   scroll.className = 'binary-scroll';
   scroll.tabIndex = 0;
-  const spacer = document.createElement('div');
-  spacer.className = 'binary-spacer';
+  scroll.title = 'Scroll to move through the file. Arrow keys and Page Up/Down also work.';
+  scroll.setAttribute('aria-label', 'Hex bytes; scroll to move through the file');
   const windowElement = document.createElement('div');
   windowElement.className = 'binary-window';
-  const totalRows = Math.ceil(bin.fileSize / HEX_ROW_BYTES);
-  const virtualHeight = Math.min(totalRows * HEX_ROW_HEIGHT, HEX_MAX_VIRTUAL_HEIGHT);
-  spacer.style.height = String(virtualHeight + 4000) + 'px';
-  scroll.append(spacer, windowElement);
+  scroll.appendChild(windowElement);
   view.appendChild(scroll);
   dom.preview.replaceChildren(view);
 
@@ -5685,7 +5724,6 @@ function renderBinaryPreview() {
     searchMode,
     searchStatus,
     buffer,
-    frame: 0,
     renderedStart: -1,
     renderedEnd: -1,
   };
