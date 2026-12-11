@@ -525,11 +525,14 @@ body.project-mode #app-main { --mdv-top-inset: 0px; }
 body.project-mode .doc-loading { z-index: 26; }
 
 body.empty #workspace { display: none; }
+body.empty #statusbar,
+body.empty #breadcrumbs { display: none; }
 #workspace {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
+  position: relative;
 }
 body:not(.empty) #welcome { display: none; }
 /* The native shell decides whether this tab is a document or a welcome tab.

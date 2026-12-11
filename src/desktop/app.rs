@@ -185,6 +185,7 @@ impl App {
             backend::tab_load(self.win, self.view_id, &self.index_uri);
             backend::tab_set_zoom(self.win, self.view_id, self.zoom);
             backend::tab_set_background(self.win, self.view_id, background_color(&self.theme));
+            backend::tab_select(self.win, self.view_id);
             backend::tab_set_bar_visible(self.win, false);
             // A project window starts fresh and never restores the document
             // session of the ordinary window.
