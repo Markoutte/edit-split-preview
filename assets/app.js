@@ -5994,8 +5994,21 @@ function runBinarySearch(fromNext) {
   }, 0);
 }
 
+function resolvePreviewFragments(text) {
+  // The preview is written into an iframe whose URL is the app page, while a
+  // <base> points relative assets at the document folder. Resolve `#anchor`
+  // links explicitly so they stay in the preview document and can scroll.
+  const docUrl = escapeHtml(window.location.href.split('#')[0]);
+  return text.replace(/<a\b[^>]*>/gi, (tag) =>
+    tag.replace(
+      /href\s*=\s*(["'])#([^"']*)\1/i,
+      (match, quote, fragment) => 'href=' + quote + docUrl + '#' + fragment + quote
+    )
+  );
+}
+
 function htmlPreviewDocument(source, base) {
-  const text = String(source == null ? '' : source);
+  const text = resolvePreviewFragments(String(source == null ? '' : source));
   const hasBase = /<base[\s>]/i.test(text);
   const baseTag =
     !hasBase && base

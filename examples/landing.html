@@ -26,6 +26,7 @@
     </a>
     <nav class="site-nav" aria-label="Main">
       <a href="#features">Features</a>
+      <a href="#screenshots">Screenshots</a>
       <a href="#modes">Preview modes</a>
       <a href="#platforms">Platforms</a>
     </nav>
@@ -154,6 +155,53 @@
           <h3>Binary viewer</h3>
           <p>Inspect large files with a cached hex and ASCII view. Click or drag bytes to edit them in place, without loading the whole file.</p>
         </article>
+      </div>
+    </section>
+
+    <section class="section shots" id="screenshots">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">In action</p>
+          <h2>Rendered from the example files</h2>
+        </div>
+      </div>
+
+      <div class="shot-grid">
+        <figure class="shot">
+          <img src="screenshots/mermaid.png" alt="ESP split view with Mermaid flowchart source on the left and the rendered flowchart and sequence diagram on the right" width="1400" height="946" loading="lazy">
+          <figcaption>
+            <h3>Mermaid diagrams</h3>
+            <p>Six diagram types from one Markdown file — flowchart, sequence, class, state, Gantt and pie — rendered locally beside the source.</p>
+            <span class="shot-file">examples/mermaid.md</span>
+          </figcaption>
+        </figure>
+
+        <figure class="shot">
+          <img src="screenshots/csv.png" alt="ESP CSV view with a sortable metrics table and a multi-series line chart for desktop, mobile and tablet" width="1400" height="946" loading="lazy">
+          <figcaption>
+            <h3>CSV tables and charts</h3>
+            <p>Sort and filter rows, select numeric columns, then compare desktop, mobile and tablet as three series on one shared chart.</p>
+            <span class="shot-file">examples/metrics.csv</span>
+          </figcaption>
+        </figure>
+
+        <figure class="shot">
+          <img src="screenshots/dot.png" alt="ESP Graphviz view showing the rendered pipeline graph with clusters, a decision diamond and labelled edges" width="1400" height="946" loading="lazy">
+          <figcaption>
+            <h3>Graphviz DOT</h3>
+            <p>Clusters, a decision diamond and labelled edges from <code>pipeline.dot</code>, rendered live and searchable without leaving the app.</p>
+            <span class="shot-file">examples/pipeline.dot</span>
+          </figcaption>
+        </figure>
+
+        <figure class="shot">
+          <img src="screenshots/binary.png" alt="ESP binary viewer showing hex and ASCII panels, a highlighted range and the byte editor popup" width="1400" height="946" loading="lazy">
+          <figcaption>
+            <h3>Binary viewer</h3>
+            <p>A 544-byte sample covering <code>0x00</code>–<code>0xFF</code>; click a byte or drag a range to edit it in place from either panel.</p>
+            <span class="shot-file">examples/binary-sample.bin</span>
+          </figcaption>
+        </figure>
       </div>
     </section>
 

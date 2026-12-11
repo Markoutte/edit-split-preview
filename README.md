@@ -135,7 +135,8 @@ network access required.
 - HTML pages open in the normal editor with a live visual preview in split or
   preview mode. The preview is sandboxed and does not execute scripts; a
   `<base>` for the page directory is added so relative images and stylesheets
-  load. HTML pages are editable and save like Markdown documents.
+  load, while in-page `#anchor` links still scroll inside the preview. HTML
+  pages are editable and save like Markdown documents.
 - Binary and other unsupported files open in a read-only hex preview instead of
   being rejected. It follows the layout of `hexyl` with an offset column, two
   groups of eight hex bytes, an ASCII panel and distinct colours for printable
@@ -344,7 +345,8 @@ for multi-column charts. `examples/binary-sample.bin` contains every byte value
 from `0x00` to `0xFF` for the hex viewer and byte editor.
 `examples/landing.html` is a small HTML/CSS/JS landing page for the app itself:
 open it in split view to check relative stylesheets, images and the sandboxed
-preview. Its theme switch, preview-mode switch and feature filter are CSS-only,
+preview. It includes real app screenshots of the Mermaid, CSV, DOT and binary
+samples. Its theme switch, preview-mode switch and feature filter are CSS-only,
 so they keep working while preview scripts are blocked.
 
 <details>
@@ -594,6 +596,7 @@ examples/
   landing.html     HTML/CSS/JS landing page sample for the live preview
   landing.css      styles used by landing.html
   landing.js       small progressive-enhancement script
+  screenshots/     real app captures used by landing.html
 tools/
   make-macos-icon.py  regenerates the macOS Dock icon (Pillow)
   make-windows-icon.py regenerates the Windows 11 icon and assets/icon.ico (Pillow)
