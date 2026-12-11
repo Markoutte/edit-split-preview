@@ -295,6 +295,10 @@ launcher works on Linux and macOS:
 ./mdview examples/sales.csv   # multi-column chart demo
 ./mdview examples/todo.txt    # todo.txt task view
 ./mdview examples/graph.dot   # Graphviz graph
+./mdview examples/pipeline.dot # clustered Graphviz pipeline
+./mdview examples/mermaid.md  # Mermaid diagram gallery
+./mdview examples/metrics.csv # chartable multi-series CSV
+./mdview examples/binary-sample.bin # binary hex and ASCII viewer
 ./mdview examples/landing.html # HTML page with live preview
 ./mdview --version
 ```
@@ -333,6 +337,11 @@ cargo run -- examples\demo.md
 then press **Chart** for a combined multi-series chart. `examples/todo.txt`
 shows priorities, projects, contexts, due dates and completed tasks.
 `examples/graph.dot` shows the Graphviz view and can be edited live.
+`examples/pipeline.dot` adds clusters, a decision diamond and styled edge
+labels. `examples/mermaid.md` is a gallery of flowchart, sequence, class,
+state, Gantt and pie diagrams. `examples/metrics.csv` has three numeric series
+for multi-column charts. `examples/binary-sample.bin` contains every byte value
+from `0x00` to `0xFF` for the hex viewer and byte editor.
 `examples/landing.html` is a small HTML/CSS/JS landing page for the app itself:
 open it in split view to check relative stylesheets, images and the sandboxed
 preview. Its theme switch, preview-mode switch and feature filter are CSS-only,
@@ -578,6 +587,10 @@ examples/
   graph.dot        Graphviz graph with a light embedded palette
   graph-dark.dot   Graphviz graph with a dark embedded palette
   graph-plain.dot  Graphviz graph that follows the app theme
+  pipeline.dot     clustered Graphviz pipeline with styled nodes
+  mermaid.md       Mermaid flowchart, sequence, class, state, Gantt and pie
+  metrics.csv      CSV demo with three numeric chart series
+  binary-sample.bin  every byte value from 0x00 to 0xFF for the hex viewer
   landing.html     HTML/CSS/JS landing page sample for the live preview
   landing.css      styles used by landing.html
   landing.js       small progressive-enhancement script

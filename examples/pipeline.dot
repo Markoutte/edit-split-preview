@@ -1,0 +1,69 @@
+digraph ESPPipeline {
+  graph [
+    rankdir=LR
+    bgcolor="#f6f7fb"
+    pad="0.35"
+    nodesep="0.45"
+    ranksep="0.65"
+    fontname="Noto Sans"
+    fontsize=13
+  ];
+  node [
+    shape=box
+    style="rounded,filled"
+    color="#3584e4"
+    fillcolor="#ffffff"
+    fontcolor="#172033"
+    fontname="Noto Sans"
+    fontsize=12
+    margin="0.14,0.09"
+  ];
+  edge [
+    color="#5d6a80"
+    fontcolor="#5d6a80"
+    fontname="Noto Sans"
+    fontsize=10
+    arrowsize=0.7
+  ];
+
+  subgraph cluster_sources {
+    label="Sources"
+    labeljust="l"
+    fontcolor="#1d63b8"
+    color="#b9d3f2"
+    style="rounded,dashed"
+    margin=14
+
+    md  [label="Markdown\n.md", fillcolor="#dceafd"]
+    csv [label="CSV / TSV\n.csv", fillcolor="#dff3e4"]
+    dot [label="Graphviz\n.dot / .gv", fillcolor="#fff0cc"]
+    bin [label="Binary\n.bin", fillcolor="#f3e2ff"]
+  }
+
+  classify [shape=diamond, label="Detect\ntype", fillcolor="#fff3d6", color="#c58a00", margin="0.04,0.02"]
+  render   [label="Render + edit", fillcolor="#dceafd"]
+
+  subgraph cluster_outputs {
+    label="Outputs"
+    labeljust="l"
+    fontcolor="#1d63b8"
+    color="#b9d3f2"
+    style="rounded,dashed"
+    margin=14
+
+    preview [label="Split preview", fillcolor="#dff3e4"]
+    export  [label="HTML export", shape=note, fillcolor="#fff0cc"]
+    hex     [label="Hex + ASCII view", fillcolor="#f3e2ff"]
+    editor  [label="Byte editor", fillcolor="#f3e2ff"]
+  }
+
+  md  -> classify
+  csv -> classify [label="table"]
+  dot -> classify [label="graph"]
+  bin -> classify [label="bytes"]
+  classify -> render [label="text"]
+  classify -> hex [label="binary"]
+  render -> preview
+  render -> export [style=dashed]
+  hex -> editor [label="click / drag"]
+}
