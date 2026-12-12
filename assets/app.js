@@ -498,6 +498,10 @@ const state = {
   imageError: '',
   previewSearch: null,
   previewSearchTimer: null,
+  editorSearch: null,
+  editorSearchTimer: null,
+  editorSearchRefreshTimer: null,
+  focusPane: 'editor',
   docProjectRoot: '',
   breadcrumbMenuOpen: false,
   breadcrumbFolder: null,
@@ -6458,6 +6462,8 @@ function openPreviewSearch() {
     showToast('Preview search is available for Markdown documents', '');
     return;
   }
+  if (state.editorSearch && state.editorSearch.open) closeEditorSearch();
+  state.focusPane = 'preview';
   if (state.mode === 'edit') {
     applyMode('split', { persist: false });
   }
@@ -6551,6 +6557,435 @@ function setupPreviewSearch() {
   if (dom.previewSearchClose) {
     dom.previewSearchClose.addEventListener('click', closePreviewSearch);
   }
+}
+
+/* ------------------------------------------------------------------ *
+ * Raw-text (editor) search
+ * ------------------------------------------------------------------ */
+function editorSearchAvailable() {
+  return !!(
+    state.hasDoc &&
+    editor &&
+    state.mode !== 'preview' &&
+    state.kind !== 'code' &&
+    state.kind !== 'binary'
+  );
+}
+
+function newEditorSearchState() {
+  return {
+    open: true,
+    query: '',
+    matches: [],
+    marks: [],
+    activeMark: null,
+    active: -1,
+    fuzzy: false,
+    usedRegex: false,
+    regexMode: false,
+    error: false,
+  };
+}
+
+function compileEditorRegex(source, flags) {
+  let normalized = String(flags || '').toLowerCase().replace(/[^gimsu]/g, '');
+  if (normalized.indexOf('g') === -1) normalized += 'g';
+  // Find behaves like the preview bar: matching is case-insensitive by default.
+  if (normalized.indexOf('i') === -1) normalized += 'i';
+  let pattern = String(source == null ? '' : source);
+  // Be forgiving with PCRE-style inline case-insensitivity.
+  if (pattern.indexOf('(?i)') === 0) pattern = pattern.slice(4);
+  try {
+    return new RegExp(pattern, normalized);
+  } catch (e) {
+    return null;
+  }
+}
+
+function parseEditorSearchQuery(raw, forceRegex) {
+  const text = String(raw == null ? '' : raw).trim();
+  if (!text) return { regexLike: false, regex: null, empty: true };
+  if (forceRegex) {
+    return { regexLike: true, regex: compileEditorRegex(text, '') };
+  }
+  if (text.charAt(0) === '/') {
+    const end = text.lastIndexOf('/');
+    if (end > 0) {
+      return {
+        regexLike: true,
+        regex: compileEditorRegex(text.slice(1, end), text.slice(end + 1)),
+      };
+    }
+    // An unfinished leading slash still searches as a regex while typing.
+    return { regexLike: true, regex: compileEditorRegex(text.slice(1), '') };
+  }
+  const prefix = /^(?:re|regex):/i.exec(text);
+  if (prefix) {
+    let body = text.slice(prefix[0].length);
+    let flags = '';
+    if (body.length >= 2 && body.charAt(0) === '/') {
+      const end = body.lastIndexOf('/');
+      if (end > 0) {
+        flags = body.slice(end + 1);
+        body = body.slice(1, end);
+      }
+    }
+    return { regexLike: true, regex: compileEditorRegex(body, flags) };
+  }
+  return { regexLike: false, regex: null };
+}
+
+function clearEditorSearchMarks() {
+  const search = state.editorSearch;
+  if (!search) return;
+  if (search.activeMark) {
+    search.activeMark.clear();
+    search.activeMark = null;
+  }
+  if (search.marks && search.marks.length) {
+    for (const mark of search.marks) mark.clear();
+    search.marks = [];
+  }
+}
+
+function updateEditorSearchCount() {
+  const count = dom.editorSearchCount;
+  if (!count) return;
+  const search = state.editorSearch;
+  count.classList.remove('is-error', 'is-fuzzy', 'is-regex');
+  if (!search || !search.open || !search.query.trim()) {
+    count.textContent = '';
+    return;
+  }
+  if (search.error) {
+    count.textContent = 'Invalid regex';
+    count.classList.add('is-error');
+    return;
+  }
+  const total = search.matches ? search.matches.length : 0;
+  if (!total) {
+    count.textContent = 'No results';
+    count.classList.add('is-error');
+    return;
+  }
+  const active = Math.max(0, Math.min(search.active, total - 1));
+  count.textContent = active + 1 + ' / ' + total;
+  if (search.fuzzy) {
+    count.textContent += ' \u00b7 fuzzy';
+    count.classList.add('is-fuzzy');
+  } else if (search.usedRegex) {
+    count.textContent += ' \u00b7 regex';
+    count.classList.add('is-regex');
+  }
+}
+
+function setEditorSearchActive(index, scroll, select) {
+  const search = state.editorSearch;
+  if (!search || !search.matches || !search.matches.length || !editor) return;
+  const total = search.matches.length;
+  const next = ((index % total) + total) % total;
+  search.active = next;
+  if (search.activeMark) {
+    search.activeMark.clear();
+    search.activeMark = null;
+  }
+  const match = search.matches[next];
+  if (match) {
+    search.activeMark = editor.markText(match.from, match.to, {
+      className: 'cm-find-match cm-find-active',
+    });
+  }
+  if (select !== false && match) {
+    editor.setSelection(match.from, match.to);
+  }
+  if (scroll !== false && match) {
+    editor.scrollIntoView({ from: match.from, to: match.to }, 40);
+  }
+  updateEditorSearchCount();
+}
+
+function navigateEditorSearch(delta) {
+  const search = state.editorSearch;
+  if (!search || !search.matches || !search.matches.length) return;
+  setEditorSearchActive(search.active + delta, true, true);
+}
+
+function firstEditorMatchAtOrAfterCursor(matches) {
+  if (!editor || !matches.length) return 0;
+  const cursor = editor.getCursor('from');
+  const index = matches.findIndex(
+    (match) => CodeMirror.cmpPos(match.from, cursor) >= 0
+  );
+  return index < 0 ? 0 : index;
+}
+
+function runEditorSearch(query, options) {
+  const opts = options || {};
+  const search = state.editorSearch || newEditorSearchState();
+  state.editorSearch = search;
+  search.open = true;
+  search.query = String(query == null ? '' : query);
+  const previousActive = Number.isInteger(opts.activeIndex)
+    ? opts.activeIndex
+    : search.active;
+  clearEditorSearchMarks();
+  search.matches = [];
+  search.fuzzy = false;
+  search.usedRegex = false;
+  search.error = false;
+  const rawQuery = search.query.trim();
+  if (!rawQuery || !editorSearchAvailable()) {
+    search.active = -1;
+    updateEditorSearchCount();
+    return;
+  }
+
+  const parsed = parseEditorSearchQuery(rawQuery, search.regexMode === true);
+  const text = editor.getValue();
+  const matches = [];
+  let fuzzy = false;
+
+  if (parsed.regexLike) {
+    search.usedRegex = true;
+    if (!parsed.regex) {
+      search.error = true;
+      search.active = -1;
+      updateEditorSearchCount();
+      return;
+    }
+    for (const match of text.matchAll(parsed.regex)) {
+      if (!match[0]) continue;
+      matches.push({
+        from: editor.posFromIndex(match.index),
+        to: editor.posFromIndex(match.index + match[0].length),
+        fuzzy: false,
+      });
+    }
+  } else {
+    const pattern = compileEditorRegex(escapeSearchRegex(rawQuery), '');
+    if (pattern) {
+      for (const match of text.matchAll(pattern)) {
+        if (!match[0]) continue;
+        matches.push({
+          from: editor.posFromIndex(match.index),
+          to: editor.posFromIndex(match.index + match[0].length),
+          fuzzy: false,
+        });
+      }
+    }
+    if (!matches.length && rawQuery.length >= 2) {
+      fuzzy = true;
+      for (let line = 0; line < editor.lineCount(); line++) {
+        const hit = fuzzyPreviewMatch(editor.getLine(line), rawQuery);
+        if (!hit) continue;
+        matches.push({
+          from: { line, ch: hit.start },
+          to: { line, ch: hit.end },
+          fuzzy: true,
+        });
+      }
+      if (!matches.length) fuzzy = false;
+    }
+  }
+
+  if (!matches.length) {
+    search.active = -1;
+    search.fuzzy = false;
+    updateEditorSearchCount();
+    return;
+  }
+
+  search.matches = matches;
+  search.fuzzy = fuzzy;
+  search.marks = matches.map((match) =>
+    editor.markText(match.from, match.to, {
+      className: 'cm-find-match' + (match.fuzzy ? ' is-fuzzy' : ''),
+    })
+  );
+
+  let active;
+  if (opts.keepActive && Number.isFinite(previousActive) && previousActive >= 0) {
+    active = previousActive;
+  } else if (Number.isInteger(opts.activeIndex) && opts.activeIndex >= 0) {
+    active = opts.activeIndex;
+  } else {
+    active = firstEditorMatchAtOrAfterCursor(matches);
+  }
+  active = Math.max(0, Math.min(active, matches.length - 1));
+  setEditorSearchActive(active, opts.scroll !== false, opts.select !== false);
+}
+
+function refreshEditorSearch(preserveActive) {
+  const search = state.editorSearch;
+  if (!search || !search.open) return;
+  runEditorSearch(search.query, {
+    keepActive: preserveActive === true,
+    activeIndex: search.active,
+    scroll: false,
+    select: false,
+  });
+}
+
+function scheduleEditorSearchRefresh() {
+  if (state.editorSearchRefreshTimer) {
+    clearTimeout(state.editorSearchRefreshTimer);
+  }
+  state.editorSearchRefreshTimer = setTimeout(() => {
+    state.editorSearchRefreshTimer = null;
+    refreshEditorSearch(true);
+  }, 140);
+}
+
+function syncEditorSearchModeButton() {
+  if (!dom.editorSearchRegex) return;
+  const regexMode = !!(state.editorSearch && state.editorSearch.regexMode);
+  dom.editorSearchRegex.classList.toggle('is-active', regexMode);
+  dom.editorSearchRegex.setAttribute('aria-pressed', String(regexMode));
+}
+
+function openEditorSearch() {
+  if (!editorSearchAvailable()) {
+    showToast('Text search is not available in this view', '');
+    return;
+  }
+  if (state.previewSearch && state.previewSearch.open) closePreviewSearch();
+  const wasOpen = !!(state.editorSearch && state.editorSearch.open);
+  if (!state.editorSearch) state.editorSearch = newEditorSearchState();
+  state.editorSearch.open = true;
+  state.focusPane = 'editor';
+  syncEditorSearchModeButton();
+  if (dom.editorSearch) dom.editorSearch.hidden = false;
+  if (dom.editorSearchInput) {
+    dom.editorSearchInput.focus();
+    dom.editorSearchInput.select();
+  }
+  if (!wasOpen && state.editorSearch.query.trim()) {
+    runEditorSearch(state.editorSearch.query, { scroll: true, select: true });
+  } else if (!state.editorSearch.query.trim()) {
+    updateEditorSearchCount();
+  }
+}
+
+function closeEditorSearch() {
+  if (state.editorSearchTimer) {
+    clearTimeout(state.editorSearchTimer);
+    state.editorSearchTimer = null;
+  }
+  if (state.editorSearchRefreshTimer) {
+    clearTimeout(state.editorSearchRefreshTimer);
+    state.editorSearchRefreshTimer = null;
+  }
+  if (state.editorSearch) {
+    state.editorSearch.open = false;
+    state.editorSearch.active = -1;
+  }
+  clearEditorSearchMarks();
+  if (dom.editorSearch) dom.editorSearch.hidden = true;
+  updateEditorSearchCount();
+  if (
+    dom.editorSearch &&
+    document.activeElement &&
+    dom.editorSearch.contains(document.activeElement) &&
+    editor
+  ) {
+    editor.focus();
+  }
+}
+
+function setupEditorSearch() {
+  if (dom.editorSearchInput) {
+    dom.editorSearchInput.addEventListener('input', () => {
+      if (!state.editorSearch) state.editorSearch = newEditorSearchState();
+      state.editorSearch.open = true;
+      if (dom.editorSearch) dom.editorSearch.hidden = false;
+      const query = dom.editorSearchInput.value;
+      if (state.editorSearchTimer) clearTimeout(state.editorSearchTimer);
+      state.editorSearchTimer = setTimeout(() => {
+        state.editorSearchTimer = null;
+        if (!state.editorSearch || !state.editorSearch.open) return;
+        runEditorSearch(query, { scroll: true, select: true });
+      }, 120);
+    });
+    dom.editorSearchInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeEditorSearch();
+      } else if (event.key === 'Enter') {
+        event.preventDefault();
+        navigateEditorSearch(event.shiftKey ? -1 : 1);
+      }
+    });
+  }
+  if (dom.editorSearchRegex) {
+    dom.editorSearchRegex.addEventListener('click', () => {
+      if (!state.editorSearch) state.editorSearch = newEditorSearchState();
+      state.editorSearch.regexMode = !state.editorSearch.regexMode;
+      syncEditorSearchModeButton();
+      if (dom.editorSearchInput && dom.editorSearchInput.value.trim()) {
+        runEditorSearch(dom.editorSearchInput.value, { scroll: true, select: true });
+      } else {
+        updateEditorSearchCount();
+      }
+      if (dom.editorSearchInput) dom.editorSearchInput.focus();
+    });
+  }
+  if (dom.editorSearchPrev) {
+    dom.editorSearchPrev.addEventListener('click', () => navigateEditorSearch(-1));
+  }
+  if (dom.editorSearchNext) {
+    dom.editorSearchNext.addEventListener('click', () => navigateEditorSearch(1));
+  }
+  if (dom.editorSearchClose) {
+    dom.editorSearchClose.addEventListener('click', closeEditorSearch);
+  }
+
+  document.addEventListener('focusin', (event) => {
+    const target = event.target;
+    if (!target || !target.closest) return;
+    if (target.closest('#editor-search') || target.closest('#editor-pane')) {
+      state.focusPane = 'editor';
+    } else if (target.closest('#preview-search') || target.closest('#preview-pane')) {
+      state.focusPane = 'preview';
+    }
+  });
+  if (dom.editorSearch) {
+    dom.editorSearch.addEventListener(
+      'pointerdown',
+      () => { state.focusPane = 'editor'; },
+      true
+    );
+  }
+  if (dom.previewSearch) {
+    dom.previewSearch.addEventListener(
+      'pointerdown',
+      () => { state.focusPane = 'preview'; },
+      true
+    );
+  }
+  if (dom.editorPane) {
+    dom.editorPane.addEventListener(
+      'pointerdown',
+      () => { state.focusPane = 'editor'; },
+      true
+    );
+  }
+  if (dom.previewPane) {
+    dom.previewPane.addEventListener(
+      'pointerdown',
+      () => { state.focusPane = 'preview'; },
+      true
+    );
+  }
+}
+
+function findShortcutTarget() {
+  if (state.mode === 'edit') return 'editor';
+  if (state.mode === 'preview') return 'preview';
+  // Split view: follow the last pane or find bar the user clicked or focused.
+  return state.focusPane === 'preview' && state.kind === 'markdown'
+    ? 'preview'
+    : 'editor';
 }
 
 /* ------------------------------------------------------------------ *
@@ -7411,6 +7846,9 @@ function setDocumentKind(kind) {
   if (next !== 'markdown' && state.previewSearch && state.previewSearch.open) {
     closePreviewSearch();
   }
+  if ((isCode || isBinary) && state.editorSearch && state.editorSearch.open) {
+    closeEditorSearch();
+  }
   if (next !== 'binary' && dom.byteEditor && !dom.byteEditor.hidden) {
     closeByteEditor();
   }
@@ -7683,6 +8121,7 @@ function createEditor() {
     clearTimeout(statsTimer);
     statsTimer = setTimeout(updateStats, 120);
     scheduleRender(false);
+    if (state.editorSearch && state.editorSearch.open) scheduleEditorSearchRefresh();
   });
   editor.on('cursorActivity', updateCursor);
   editor.on('scroll', syncFromEditor);
@@ -8151,6 +8590,9 @@ function applyMode(mode, opts) {
   }
   if (mode === 'edit' && state.previewSearch && state.previewSearch.open) {
     closePreviewSearch();
+  }
+  if (mode === 'preview' && state.editorSearch && state.editorSearch.open) {
+    closeEditorSearch();
   }
   state.mode = mode;
   document.body.classList.remove('mode-edit', 'mode-split', 'mode-preview');
@@ -10667,6 +11109,7 @@ function showWelcomeScreen() {
   hideBreadcrumbs();
   closeJqPanel();
   closePreviewSearch();
+  closeEditorSearch();
   closeByteEditor();
   if (dom.binaryControls) dom.binaryControls.hidden = true;
   if (bootRevealTimer !== null) {
@@ -11478,9 +11921,15 @@ function setupKeyboard() {
     if (mod && !event.altKey) {
       const lower = key.toLowerCase();
       if (lower === 'f') {
-        if (state.kind === 'markdown' && state.hasDoc) {
+        const target = findShortcutTarget();
+        if (target === 'preview') {
+          if (state.kind === 'markdown' && state.hasDoc) {
+            event.preventDefault();
+            openPreviewSearch();
+          }
+        } else if (editorSearchAvailable()) {
           event.preventDefault();
-          openPreviewSearch();
+          openEditorSearch();
         }
         return;
       }
@@ -11520,6 +11969,11 @@ function setupKeyboard() {
       if (dom.byteEditor && !dom.byteEditor.hidden) {
         event.preventDefault();
         closeByteEditor();
+        return;
+      }
+      if (state.editorSearch && state.editorSearch.open) {
+        event.preventDefault();
+        closeEditorSearch();
         return;
       }
       if (state.previewSearch && state.previewSearch.open) {
@@ -11575,6 +12029,7 @@ function cacheDom() {
   dom.bannerReload = document.getElementById('banner-reload');
   dom.bannerDismiss = document.getElementById('banner-dismiss');
   dom.split = document.getElementById('split');
+  dom.editorPane = document.getElementById('editor-pane');
   dom.editor = document.getElementById('editor');
   dom.divider = document.getElementById('divider');
   dom.previewPane = document.getElementById('preview-pane');
@@ -11596,6 +12051,13 @@ function cacheDom() {
   dom.previewSearchPrev = document.getElementById('preview-search-prev');
   dom.previewSearchNext = document.getElementById('preview-search-next');
   dom.previewSearchClose = document.getElementById('preview-search-close');
+  dom.editorSearch = document.getElementById('editor-search');
+  dom.editorSearchInput = document.getElementById('editor-search-input');
+  dom.editorSearchCount = document.getElementById('editor-search-count');
+  dom.editorSearchRegex = document.getElementById('editor-search-regex');
+  dom.editorSearchPrev = document.getElementById('editor-search-prev');
+  dom.editorSearchNext = document.getElementById('editor-search-next');
+  dom.editorSearchClose = document.getElementById('editor-search-close');
   dom.statusPos = document.getElementById('status-pos');
   dom.statusDirty = document.getElementById('status-dirty');
   dom.statusStats = document.getElementById('status-stats');
@@ -11737,6 +12199,7 @@ function boot() {
   setupOverlays();
   setupKeyboard();
   setupPreviewSearch();
+  setupEditorSearch();
   setupChrome();
   setupCsvSettings();
   setupCodeControls();
@@ -11807,6 +12270,10 @@ function boot() {
     applyTheme,
     applyMode,
     openViewer,
+    openPreviewSearch,
+    openEditorSearch,
+    closePreviewSearch,
+    closeEditorSearch,
     closeOverlays,
     fitViewer,
     zoomViewer,

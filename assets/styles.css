@@ -729,6 +729,7 @@ body.code-wrap-on .code-gutter { display: none; }
 .ws-tab::after { content: '→'; }
 
 #editor-pane {
+  position: relative;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -932,6 +933,7 @@ body.resizing #divider { cursor: col-resize; }
   white-space: nowrap;
 }
 .preview-search-count.is-fuzzy { color: var(--accent); }
+.preview-search-count.is-regex { color: var(--accent); }
 .preview-search-count.is-error { color: var(--danger); }
 .preview-search-btn {
   flex: 0 0 auto;
@@ -953,6 +955,27 @@ body.resizing #divider { cursor: col-resize; }
   box-shadow: 0 0 0 2px var(--selection);
 }
 .preview-search-close { color: var(--text-faint); }
+.preview-search-toggle {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+.preview-search-toggle.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--bg);
+}
+.preview-search-toggle.is-active:hover {
+  background: var(--accent);
+  color: var(--bg);
+}
+.editor-search {
+  position: absolute;
+  top: calc(12px + var(--mdv-top-inset));
+  right: 18px;
+  left: auto;
+  max-width: calc(100% - 36px);
+}
 @media (max-width: 620px) {
   .preview-search {
     left: 8px;
@@ -1244,6 +1267,24 @@ body.mode-edit .CodeMirror-lines {
 .cm-s-mdtool .cm-variable-2 { color: var(--link); }
 .cm-s-mdtool .cm-tag { color: var(--accent); }
 .cm-s-mdtool .cm-attribute { color: var(--text-dim); }
+
+/* In-editor find highlights. The extra specificity beats token colours. */
+.cm-s-mdtool .cm-find-match {
+  background: var(--find-bg) !important;
+  color: var(--find-fg) !important;
+  border-radius: 3px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.cm-s-mdtool .cm-find-match.is-fuzzy {
+  background: var(--find-fuzzy-bg) !important;
+  color: var(--find-fuzzy-fg) !important;
+  box-shadow: inset 0 -1px 0 currentColor;
+}
+.cm-s-mdtool .cm-find-match.cm-find-active {
+  background: var(--find-active-bg) !important;
+  color: var(--find-active-fg) !important;
+}
 
 /* ---------- Preview typography ---------- */
 #preview {

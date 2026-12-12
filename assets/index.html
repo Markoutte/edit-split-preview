@@ -166,6 +166,20 @@
     <div id="split">
       <section id="editor-pane" aria-label="Document editor">
         <div id="editor"></div>
+        <div id="editor-search" class="preview-search editor-search" hidden role="search" aria-label="Search raw text">
+          <input id="editor-search-input" type="search" placeholder="Find in text…"
+                 spellcheck="false" autocomplete="off" aria-label="Find in text">
+          <span id="editor-search-count" class="preview-search-count" aria-live="polite"></span>
+          <button id="editor-search-regex" class="preview-search-btn preview-search-toggle" type="button"
+                  title="Regular expression (also /pattern/ or re:pattern)" aria-label="Use regular expression"
+                  aria-pressed="false">.*</button>
+          <button id="editor-search-prev" class="preview-search-btn" type="button"
+                  title="Previous match (Shift+Enter)" aria-label="Previous match">↑</button>
+          <button id="editor-search-next" class="preview-search-btn" type="button"
+                  title="Next match (Enter)" aria-label="Next match">↓</button>
+          <button id="editor-search-close" class="preview-search-btn preview-search-close" type="button"
+                  title="Close search (Esc)" aria-label="Close search">&times;</button>
+        </div>
         <div id="code-editor" class="code-editor" hidden>
           <div id="code-scroll" class="code-scroll">
             <div id="code-gutter" class="code-gutter" aria-hidden="true">
