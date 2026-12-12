@@ -586,7 +586,9 @@ body.document-code #editor-pane { display: flex; }
 body.document-code #editor { display: none; }
 
 /* Plain-text code view: a transparent textarea over a locally highlighted
-   <pre>. This keeps editing native and avoids any online syntax service. */
+   <pre>. The gutter, the highlighted text and the editing surface all live
+   inside one native scroller, so line numbers and text can never drift apart
+   (including rubber-band overscroll at the top and bottom of the file). */
 .code-editor {
   display: none;
   flex: 1;
@@ -594,10 +596,23 @@ body.document-code #editor { display: none; }
   min-height: 0;
 }
 body.document-code .code-editor { display: flex; }
+.code-scroll {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: stretch;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
 .code-gutter {
+  position: sticky;
+  left: 0;
+  z-index: 3;
   flex: 0 0 auto;
+  align-self: stretch;
   min-width: 44px;
-  overflow: hidden;
+  background: var(--bg);
   border-right: 1px solid var(--border);
   user-select: none;
 }
@@ -612,14 +627,13 @@ body.document-code .code-editor { display: flex; }
 }
 .code-surface {
   position: relative;
-  flex: 1;
+  flex: 1 0 auto;
   min-width: 0;
-  min-height: 0;
+  height: max-content;
+  min-height: 100%;
 }
 .code-input,
 .code-highlight {
-  position: absolute;
-  inset: 0;
   box-sizing: border-box;
   margin: 0;
   border: 0;
@@ -631,9 +645,11 @@ body.document-code .code-editor { display: flex; }
   -moz-tab-size: 4;
 }
 .code-input {
+  position: absolute;
+  inset: 0;
   z-index: 2;
   resize: none;
-  overflow: auto;
+  overflow: hidden;
   background: transparent;
   color: transparent;
   caret-color: var(--text);
@@ -643,8 +659,10 @@ body.document-code .code-editor { display: flex; }
 }
 .code-input::selection { background: var(--selection); color: transparent; }
 .code-highlight {
+  position: relative;
   z-index: 1;
-  overflow: hidden;
+  width: max-content;
+  overflow: visible;
   pointer-events: none;
   white-space: pre;
   overflow-wrap: normal;
@@ -652,9 +670,7 @@ body.document-code .code-editor { display: flex; }
   color: var(--text);
 }
 .code-highlight.hljs {
-  overflow: hidden;
   background: transparent;
-  padding: calc(26px + var(--mdv-top-inset)) 26px 160px;
 }
 .code-highlight code.hljs {
   background: transparent;
@@ -666,9 +682,35 @@ body.code-wrap-on .code-highlight {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-body.code-wrap-on .code-input { overflow-y: scroll; }
-body.code-wrap-on .code-highlight { padding-right: 37px; }
+body.code-wrap-on .code-surface { flex: 1 1 auto; width: 100%; }
+body.code-wrap-on .code-highlight { width: 100%; }
+body.code-wrap-on .code-scroll { overflow-x: hidden; }
 body.code-wrap-on .code-gutter { display: none; }
+
+/* Hidden mirror used to place the caret when long lines are wrapped. */
+.code-caret-mirror {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  visibility: hidden;
+  pointer-events: none;
+  box-sizing: border-box;
+  padding: calc(26px + var(--mdv-top-inset)) 26px 160px;
+  font-family: var(--editor-font);
+  font-size: var(--editor-size);
+  line-height: 1.62;
+  tab-size: 4;
+  -moz-tab-size: 4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.code-caret-marker {
+  display: inline-block;
+  width: 0;
+  height: 1px;
+  vertical-align: top;
+}
 
 /* Visible whitespace is overlaid without changing the underlying advance. */
 .ws-space,

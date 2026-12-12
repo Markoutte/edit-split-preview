@@ -1574,6 +1574,10 @@ void mdv_window_set_mode_visible(uint64_t win, int visible) {
     if (!window) {
         return;
     }
+    // Hide the whole group, not just its segments: code and binary documents
+    // have no split preview, and hiding only the buttons left the empty pill
+    // floating in the title bar.
+    window.modeGroup.hidden = visible == 0;
     for (MDVSegmentButton *button in window.modeButtons) {
         button.hidden = visible == 0;
     }

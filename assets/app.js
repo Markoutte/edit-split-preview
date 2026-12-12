@@ -6792,14 +6792,127 @@ function codeCursorFromInput() {
   return { line, ch: before.length - lastBreak - 1 };
 }
 
-function syncCodeScroll() {
-  if (!dom.codeInput || !dom.codeHighlight) return;
-  dom.codeHighlight.scrollTop = dom.codeInput.scrollTop;
-  dom.codeHighlight.scrollLeft = dom.codeInput.scrollLeft;
-  if (dom.codeGutterInner) {
-    dom.codeGutterInner.style.transform =
-      'translateY(' + -dom.codeInput.scrollTop + 'px)';
+let codeMeasureContext = null;
+let codeCaretMirror = null;
+let codeCaretFrame = null;
+
+function measureCodeText(text, style) {
+  if (!text) return 0;
+  if (!codeMeasureContext) {
+    codeMeasureContext = document.createElement('canvas').getContext('2d');
   }
+  if (!codeMeasureContext) return 0;
+  codeMeasureContext.font =
+    style.font || `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+  let width = 0;
+  const parts = text.split('\t');
+  for (let index = 0; index < parts.length; index++) {
+    width += codeMeasureContext.measureText(parts[index]).width;
+    if (index < parts.length - 1) {
+      const space = codeMeasureContext.measureText(' ').width || 1;
+      const stop = space * 4;
+      width += stop - (width % stop || 0);
+    }
+  }
+  return width;
+}
+
+function codeCaretMirrorElement() {
+  if (codeCaretMirror && codeCaretMirror.isConnected) return codeCaretMirror;
+  const surface = dom.codeInput ? dom.codeInput.parentElement : null;
+  if (!surface) return null;
+  codeCaretMirror = document.createElement('div');
+  codeCaretMirror.className = 'code-caret-mirror';
+  codeCaretMirror.setAttribute('aria-hidden', 'true');
+  surface.appendChild(codeCaretMirror);
+  return codeCaretMirror;
+}
+
+// Caret rectangle in viewport coordinates. Wrapped lines are measured with a
+// hidden mirror of the textarea; unwrapped lines need only the line index.
+function codeCaretBox() {
+  const input = dom.codeInput;
+  if (!input || !dom.codeHighlight) return null;
+  const style = getComputedStyle(input);
+  const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.62;
+  const direction = input.selectionDirection;
+  const offset =
+    direction === 'backward'
+      ? input.selectionStart
+      : direction === 'forward'
+        ? input.selectionEnd
+        : input.selectionStart;
+  const before = input.value.slice(0, offset);
+  const line = (before.match(/\n/g) || []).length;
+  const prefix = before.slice(before.lastIndexOf('\n') + 1);
+
+  if (state.codeWrap) {
+    const mirror = codeCaretMirrorElement();
+    if (!mirror) return null;
+    mirror.style.width = input.clientWidth + 'px';
+    mirror.textContent = before;
+    const marker = document.createElement('span');
+    marker.className = 'code-caret-marker';
+    marker.textContent = '\u200b';
+    mirror.appendChild(marker);
+    const markerRect = marker.getBoundingClientRect();
+    const rect = {
+      left: markerRect.left,
+      right: markerRect.left,
+      top: markerRect.top,
+      bottom: markerRect.top + lineHeight,
+    };
+    mirror.textContent = '';
+    return rect;
+  }
+
+  const surface = dom.codeInput.parentElement;
+  if (!surface) return null;
+  const surfaceRect = surface.getBoundingClientRect();
+  const padTop = parseFloat(style.paddingTop) || 0;
+  const padLeft = parseFloat(style.paddingLeft) || 0;
+  const left = surfaceRect.left + padLeft + measureCodeText(prefix, style);
+  const top = surfaceRect.top + padTop + line * lineHeight;
+  return { left, right: left, top, bottom: top + lineHeight };
+}
+
+// Keep the native caret inside the visible part of the shared scroller. The
+// gutter is sticky, so its width is excluded when revealing horizontally.
+function revealCodeCaret() {
+  if (state.kind !== 'code' || !dom.codeScroll || !dom.codeInput) return;
+  if (document.activeElement !== dom.codeInput) return;
+  const box = codeCaretBox();
+  if (!box) return;
+  const view = dom.codeScroll.getBoundingClientRect();
+  const inset =
+    parseFloat(
+      getComputedStyle(document.documentElement).getPropertyValue('--mdv-top-inset')
+    ) || 0;
+  const margin = 14;
+  const top = view.top + inset + margin;
+  const bottom = view.bottom - margin;
+  let left = view.left + margin;
+  if (dom.codeGutter && dom.codeGutter.offsetParent !== null) {
+    left = Math.max(left, dom.codeGutter.getBoundingClientRect().right + margin);
+  }
+  const right = view.right - margin;
+
+  let dx = 0;
+  let dy = 0;
+  if (box.bottom > bottom) dy = box.bottom - bottom;
+  else if (box.top < top) dy = box.top - top;
+  if (box.right > right) dx = box.right - right;
+  else if (box.left < left) dx = box.left - left;
+  if (dy) dom.codeScroll.scrollTop += dy;
+  if (dx) dom.codeScroll.scrollLeft += dx;
+}
+
+function scheduleRevealCodeCaret() {
+  if (codeCaretFrame !== null) return;
+  codeCaretFrame = window.requestAnimationFrame(() => {
+    codeCaretFrame = null;
+    revealCodeCaret();
+  });
 }
 
 function updateCodeGutter(text) {
@@ -6868,7 +6981,7 @@ function renderCodeHighlight() {
   if (state.codeWhitespace) html = decorateCodeWhitespace(html);
   dom.codeHighlightCode.innerHTML = html;
   updateCodeGutter(text);
-  syncCodeScroll();
+  if (document.activeElement === dom.codeInput) scheduleRevealCodeCaret();
 }
 
 function scheduleCodeHighlight() {
@@ -6882,6 +6995,7 @@ function applyCodeWrap() {
     state.kind === 'code' && !!state.codeWrap
   );
   renderCodeHighlight();
+  scheduleRevealCodeCaret();
 }
 
 function setCodeValue(text, preserve, selection, scrollTop) {
@@ -6895,9 +7009,11 @@ function setCodeValue(text, preserve, selection, scrollTop) {
     dom.codeInput.selectionStart = 0;
     dom.codeInput.selectionEnd = 0;
   }
-  dom.codeInput.scrollTop = preserve && scrollTop ? scrollTop : 0;
-  dom.codeInput.scrollLeft = 0;
   renderCodeHighlight();
+  if (dom.codeScroll) {
+    dom.codeScroll.scrollTop = preserve && scrollTop ? scrollTop : 0;
+    dom.codeScroll.scrollLeft = 0;
+  }
   ensureCodeHighlighter();
 }
 
@@ -8962,7 +9078,7 @@ function applyFontSettings() {
   if (editor) editor.refresh();
   if (state.kind === 'code') {
     renderCodeHighlight();
-    syncCodeScroll();
+    scheduleRevealCodeCaret();
   }
 }
 
@@ -9351,12 +9467,20 @@ function setupCodeControls() {
       clearTimeout(statsTimer);
       statsTimer = setTimeout(updateStats, 120);
       scheduleCodeHighlight();
+      scheduleRevealCodeCaret();
     });
-    dom.codeInput.addEventListener('scroll', syncCodeScroll, { passive: true });
-    dom.codeInput.addEventListener('click', updateCursor);
-    dom.codeInput.addEventListener('keyup', updateCursor);
-    dom.codeInput.addEventListener('select', updateCursor);
+    const codeCaretActivity = () => {
+      updateCursor();
+      scheduleRevealCodeCaret();
+    };
+    dom.codeInput.addEventListener('click', codeCaretActivity);
+    dom.codeInput.addEventListener('keyup', codeCaretActivity);
+    dom.codeInput.addEventListener('select', codeCaretActivity);
     dom.codeInput.addEventListener('keydown', handleCodeKeydown);
+    dom.codeInput.addEventListener('focus', scheduleRevealCodeCaret);
+    document.addEventListener('selectionchange', () => {
+      if (document.activeElement === dom.codeInput) scheduleRevealCodeCaret();
+    });
   }
 
   if (dom.codeEncoding) {
@@ -10218,7 +10342,7 @@ window.mdtool = {
     const oldCodeSelection = dom.codeInput
       ? [dom.codeInput.selectionStart, dom.codeInput.selectionEnd]
       : null;
-    const oldCodeScroll = dom.codeInput ? dom.codeInput.scrollTop : 0;
+    const oldCodeScroll = dom.codeScroll ? dom.codeScroll.scrollTop : 0;
 
     state.hasDoc = true;
     state.taskFocus = null;
@@ -10329,8 +10453,10 @@ window.mdtool = {
         if (dom.codeInput) {
           dom.codeInput.selectionStart = 0;
           dom.codeInput.selectionEnd = 0;
-          dom.codeInput.scrollTop = 0;
-          dom.codeInput.scrollLeft = 0;
+        }
+        if (dom.codeScroll) {
+          dom.codeScroll.scrollTop = 0;
+          dom.codeScroll.scrollLeft = 0;
         }
       } else {
         editor.setCursor({ line: 0, ch: 0 });
@@ -10864,6 +10990,7 @@ function cacheDom() {
   dom.codeWhitespace = document.getElementById('code-whitespace');
   dom.codeSep = document.getElementById('code-sep');
   dom.codeEditor = document.getElementById('code-editor');
+  dom.codeScroll = document.getElementById('code-scroll');
   dom.codeInput = document.getElementById('code-input');
   dom.codeHighlight = document.getElementById('code-highlight');
   dom.codeHighlightCode = document.getElementById('code-highlight-code');
