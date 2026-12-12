@@ -385,6 +385,12 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
     if (!tab) {
         return;
     }
+    // HTML previews are rendered in an iframe. A script-enabled preview must
+    // never reach the native file/open bridge, so only the main frame may post
+    // bridge messages.
+    if (message.frameInfo && !message.frameInfo.mainFrame) {
+        return;
+    }
     id body = message.body;
     if (![NSJSONSerialization isValidJSONObject:body]) {
         return;
@@ -541,6 +547,16 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
 
     if (absolute.length == 0) {
         decisionHandler(WKNavigationActionPolicyCancel);
+        return;
+    }
+    // The script-enabled HTML preview loads its document through an iframe
+    // srcdoc. That is a subframe navigation to about:srcdoc and must be allowed
+    // or the preview stays blank.
+    BOOL subframe = navigationAction.targetFrame != nil &&
+                    !navigationAction.targetFrame.isMainFrame;
+    if (subframe && ([absolute isEqualToString:@"about:srcdoc"] ||
+                     [absolute isEqualToString:@"about:blank"])) {
+        decisionHandler(WKNavigationActionPolicyAllow);
         return;
     }
     if ([absolute isEqualToString:expected]) {

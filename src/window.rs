@@ -909,6 +909,11 @@ impl Window {
                     .unwrap_or_default();
                 let base = uri.split('#').next().unwrap_or("").to_string();
 
+                // The script-enabled HTML preview is an iframe srcdoc.
+                if uri == "about:srcdoc" || uri == "about:blank" {
+                    return false;
+                }
+
                 if uri == expected_uri {
                     let initialized = win
                         .borrow()

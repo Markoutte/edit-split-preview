@@ -79,7 +79,14 @@ binaries=()
 for triple in "${targets[@]}"; do
   built="$root/target/$triple/release/esp"
   if ((no_build)); then
-    [[ -x "$built" ]] || die "--no-build was given but $built does not exist"
+    # A plain `cargo build --release` writes target/release/esp, while this
+    # script writes target/<triple>/release/esp. Reuse whichever is newest so
+    # --no-build never packages an older binary.
+    host_bin="$root/target/release/esp"
+    if ((!universal)) && [[ -x "$host_bin" && ( ! -e "$built" || "$host_bin" -nt "$built" ) ]]; then
+      built="$host_bin"
+    fi
+    [[ -x "$built" ]] || die "--no-build was given but no release binary exists (run cargo build --release first)"
   else
     if ! rustup target list --installed 2>/dev/null | grep -qx "$triple"; then
       command -v rustup >/dev/null 2>&1 || die "the Rust target $triple is not installed"

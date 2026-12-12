@@ -4205,3 +4205,7 @@ html[data-theme="dark"] .chrome-icon-moon { display: none; }
   font-size: 10.5px;
   font-style: italic;
 }
+.companion-note.is-on {
+  color: var(--success);
+  font-style: normal;
+}

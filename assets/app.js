@@ -522,6 +522,8 @@ const state = {
   pendingPreviewScroll: null,
   /// Second file shown below the main editor on HTML pages.
   companion: null,
+  /// Opt-in execution of page and companion scripts in the HTML preview.
+  runScripts: false,
 };
 
 let editor = null;
@@ -6037,21 +6039,34 @@ function htmlPreviewDocument(source, base) {
       text +
       '</body></html>';
   }
-  return injectCompanionCss(html);
+  return injectPreviewExtras(html);
 }
 
 function renderHtmlPreview(source) {
+  const sandbox = state.runScripts ? 'allow-scripts' : 'allow-same-origin';
   let frame = dom.preview.querySelector('iframe.html-preview');
+  if (frame && frame.getAttribute('sandbox') !== sandbox) {
+    frame.remove();
+    frame = null;
+  }
   if (!frame) {
     dom.preview.replaceChildren();
     frame = document.createElement('iframe');
     frame.className = 'html-preview';
-    frame.setAttribute('sandbox', 'allow-same-origin');
+    frame.setAttribute('sandbox', sandbox);
     frame.setAttribute('title', 'HTML preview');
     dom.preview.appendChild(frame);
   }
   const base = state.baseHref || state.cwdHref || document.baseURI;
   const html = htmlPreviewDocument(source, base);
+
+  if (state.runScripts) {
+    // An opaque-origin frame cannot be reached from the parent; srcdoc is the
+    // only way to load it (and the only mode that enables scripts).
+    frame.srcdoc = html;
+    return;
+  }
+
   let scrollTop = 0;
   try {
     scrollTop = frame.contentWindow ? frame.contentWindow.scrollY : 0;
@@ -7392,6 +7407,7 @@ function setDocumentKind(kind) {
   const isCode = next === 'code';
   const isBinary = next === 'binary';
   const isHtml = next === 'html';
+  if (!isHtml) state.runScripts = false;
   if (next !== 'markdown' && state.previewSearch && state.previewSearch.open) {
     closePreviewSearch();
   }
@@ -7470,6 +7486,7 @@ function setDocumentKind(kind) {
     renderCodeHighlight();
     ensureCodeHighlighter();
   }
+  updateRunScriptsUI();
   updateCompanionUI();
   updateStats();
 }
@@ -7749,9 +7766,14 @@ function updateCompanionUI() {
   }
   if (dom.companionDirty) dom.companionDirty.hidden = !companion.dirty;
   if (dom.companionNote) {
-    const scriptsOff = companion.kind === 'js';
-    dom.companionNote.hidden = !scriptsOff;
-    dom.companionNote.textContent = scriptsOff ? 'preview scripts off' : '';
+    const isJs = companion.kind === 'js';
+    dom.companionNote.hidden = !isJs;
+    dom.companionNote.textContent = isJs
+      ? state.runScripts
+        ? 'scripts on'
+        : 'preview scripts off'
+      : '';
+    dom.companionNote.classList.toggle('is-on', isJs && state.runScripts);
   }
 }
 
@@ -7876,7 +7898,41 @@ function toggleCompanion() {
   }
 }
 
+let runScriptsWarningShown = false;
+
+function updateRunScriptsUI() {
+  if (!dom.runScriptsBtn) return;
+  const available = state.hasDoc && state.kind === 'html';
+  dom.runScriptsBtn.hidden = !available;
+  dom.runScriptsBtn.classList.toggle('is-active', available && !!state.runScripts);
+  dom.runScriptsBtn.setAttribute('aria-pressed', String(available && !!state.runScripts));
+  dom.runScriptsBtn.title = state.runScripts
+    ? 'Scripts run in the preview (sandboxed) — click to disable'
+    : 'Run scripts in the HTML preview (sandboxed)';
+}
+
+function toggleRunScripts() {
+  if (!state.hasDoc || state.kind !== 'html') return;
+  state.runScripts = !state.runScripts;
+  updateRunScriptsUI();
+  updateCompanionUI();
+  if (state.runScripts) {
+    showToast(
+      runScriptsWarningShown
+        ? 'Preview scripts enabled'
+        : 'Preview scripts enabled — only use this with trusted pages',
+      '',
+      3400
+    );
+    runScriptsWarningShown = true;
+  }
+  scheduleRender(true);
+}
+
 function setupCompanion() {
+  if (dom.runScriptsBtn) {
+    dom.runScriptsBtn.addEventListener('click', toggleRunScripts);
+  }
   if (dom.companionBtn) {
     dom.companionBtn.addEventListener('click', toggleCompanion);
   }
@@ -7893,6 +7949,7 @@ function setupCompanion() {
     dom.companionClose.addEventListener('click', closeCompanion);
   }
   ensureCompanionEditor();
+  updateRunScriptsUI();
   updateCompanionUI();
 }
 
@@ -7905,12 +7962,91 @@ function companionPreviewCss() {
   return css.replace(/<\/style/gi, '<\\/style');
 }
 
-function injectCompanionCss(html) {
+function companionPreviewJs() {
+  const companion = state.companion;
+  if (!state.runScripts || !companion || !companion.visible || companion.kind !== 'js') {
+    return '';
+  }
+  const js = companionText();
+  if (!js.trim()) return '';
+  return js.replace(/<\/script/gi, '<\\/script');
+}
+
+function scriptMatchesCompanion(src) {
+  const companion = state.companion;
+  if (!companion || !companion.path) return false;
+  let clean = String(src || '').split(/[?#]/)[0];
+  try { clean = decodeURIComponent(clean); } catch (e) {}
+  const name = clean.split(/[\\/]/).pop().toLowerCase();
+  const companionName = companion.path.split(/[\\/]/).pop().toLowerCase();
+  return !!name && name === companionName;
+}
+
+// When scripts are enabled the preview keeps an opaque origin, so it cannot
+// reach the parent document. Also disable the native bridge object inside the
+// frame as a second line of defence (the main frame bridge remains available).
+function previewBridgeGuard() {
+  return (
+    '<script data-esp-guard>(function(){' +
+      'try{delete window.webkit;}catch(e){}' +
+      'try{delete window.chrome.webview;}catch(e){}' +
+      'try{var b=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.bridge;' +
+      'if(b){var n=function(){};' +
+      'try{Object.defineProperty(b,"postMessage",{value:n,writable:false,configurable:false});}' +
+      'catch(e){b.postMessage=n;}}}catch(e){}' +
+      'try{var cv=window.chrome&&window.chrome.webview;' +
+      'if(cv){var n2=function(){};' +
+      'try{Object.defineProperty(cv,"postMessage",{value:n2,writable:false,configurable:false});}' +
+      'catch(e){cv.postMessage=n2;}}}catch(e){}' +
+    '})();</' + 'script>'
+  );
+}
+
+function injectPreviewExtras(html) {
+  let output = html;
+  if (state.runScripts) {
+    const guard = previewBridgeGuard();
+    if (/<head[^>]*>/i.test(output)) {
+      output = output.replace(/<head([^>]*)>/i, '<head$1>' + guard);
+    } else {
+      output = guard + output;
+    }
+  }
   const css = companionPreviewCss();
-  if (!css) return html;
-  const tag = '<style data-esp-companion>\n' + css + '\n</style>';
-  if (/<\/head>/i.test(html)) return html.replace(/<\/head>/i, tag + '</head>');
-  return html + tag;
+  if (css) {
+    const tag = '<style data-esp-companion>\n' + css + '\n</style>';
+    if (/<\/head>/i.test(output)) output = output.replace(/<\/head>/i, tag + '</head>');
+    else output += tag;
+  }
+  if (state.runScripts) {
+    const js = companionPreviewJs();
+    if (js) {
+      let inserted = false;
+      output = output.replace(
+        /<script\b([^>]*)>([\s\S]*?)<\/script>/gi,
+        (match, attrs) => {
+          if (inserted) return match;
+          const src = attrs.match(/\bsrc\s*=\s*(["'])([^"']*)\1/i);
+          if (!src || !scriptMatchesCompanion(src[2])) return match;
+          inserted = true;
+          const kept = attrs.replace(/\s*\bsrc\s*=\s*(["'])[^"']*\1/i, '').trim();
+          return (
+            '<script data-esp-companion' +
+            (kept ? ' ' + kept : '') +
+            '>\n' +
+            js +
+            '\n</script>'
+          );
+        }
+      );
+      if (!inserted) {
+        const tag = '<script data-esp-companion>\n' + js + '\n</script>';
+        if (/<\/body>/i.test(output)) output = output.replace(/<\/body>/i, tag + '</body>');
+        else output += tag;
+      }
+    }
+  }
+  return output;
 }
 
 /* ------------------------------------------------------------------ *
@@ -10756,6 +10892,7 @@ window.mdtool = {
     const data = doc || {};
     // The native shell resends the companion (if any) right after the document.
     state.companion = null;
+    state.runScripts = false;
     if (bootRevealTimer !== null) {
       clearTimeout(bootRevealTimer);
       bootRevealTimer = null;
@@ -11444,6 +11581,7 @@ function cacheDom() {
   dom.preview = document.getElementById('preview');
   dom.binaryEditor = document.getElementById('binary-editor');
   dom.companionPane = document.getElementById('companion-pane');
+  dom.runScriptsBtn = document.getElementById('run-scripts-btn');
   dom.companionEditor = document.getElementById('companion-editor');
   dom.companionTitle = document.getElementById('companion-title');
   dom.companionDirty = document.getElementById('companion-dirty');

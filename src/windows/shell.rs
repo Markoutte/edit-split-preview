@@ -749,6 +749,7 @@ fn is_shell_uri(target: &str, home: &str) -> bool {
     target == home
         || target.is_empty()
         || target == "about:blank"
+        || target == "about:srcdoc"
         || target.starts_with("data:")
         || target.starts_with("blob:")
 }

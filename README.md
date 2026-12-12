@@ -140,9 +140,11 @@ network access required.
 - The status bar's **Second file** button opens one companion file (CSS,
   JavaScript, HTML or text) in an editor below an HTML page. The same button
   hides and shows that pane. CSS edits are injected into the live preview as
-  you type, so a page and its stylesheet can be edited side by side; scripts
-  stay disabled in the preview, so JavaScript is editable but not executed
-  there.
+  you type, so a page and its stylesheet can be edited side by side.
+- Preview scripts are off by default. The **Run JS** status-bar toggle executes
+  the page and the edited companion script in a sandboxed iframe with an opaque
+  origin; the native bridge and parent document stay inaccessible. Use it only
+  for trusted local pages.
 - PNG, JPEG, GIF, WebP, BMP, ICO, TIFF, AVIF, HEIC/HEIF and SVG files open
   with an image preview. Image documents keep the usual **Edit**, **Split** and
   **Preview** switch: Preview shows the image, Edit shows its source (the code
