@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <clipPath id="icon-tile">
+      <rect width="128" height="128" rx="28"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#icon-tile)">
+    <rect width="128" height="128" fill="#3584e4"/>
+    <rect x="64" width="64" height="128" fill="#ffffff"/>
+    <path d="M64 2H28A26 26 0 0 0 2 28V100A26 26 0 0 0 28 126H64" fill="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round"/>
+    <path d="M22 42h34M22 64h22M22 86h28" fill="none" stroke="#ffffff" stroke-width="8" stroke-linecap="round"/>
+  </g>
+</svg>

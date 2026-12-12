@@ -364,9 +364,9 @@ for multi-column charts. `examples/binary-sample.bin` contains every byte value
 from `0x00` to `0xFF` for the hex viewer and byte editor.
 `examples/landing.html` is a small HTML/CSS/JS landing page for the app itself:
 open it in split view to check relative stylesheets, images and the sandboxed
-preview. It includes real app screenshots of the Mermaid, CSV, DOT and binary
-samples. Its theme switch, preview-mode switch and feature filter are CSS-only,
-so they keep working while preview scripts are blocked.
+preview. It includes real app screenshots of the Mermaid, CSV, DOT, binary and
+todo.txt samples. Its theme switch, preview-mode switch and feature filter are
+CSS-only, so they keep working while preview scripts are blocked.
 
 <details>
 <summary>First launch / welcome screen</summary>
