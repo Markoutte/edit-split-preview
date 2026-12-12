@@ -77,11 +77,26 @@ struct Tab {
     has_doc: bool,
     missing_notified: bool,
     external_seen: Option<String>,
+    /// A second file shown below an HTML page (usually CSS or JavaScript).
+    companion: Option<Companion>,
+    /// True while the second editor owns keyboard focus, so the native Save
+    /// command can save that file instead of the main document.
+    companion_focused: bool,
     /// Current slice of a binary tab, so reloads keep the user's position.
     hex_offset: u64,
     hex_length: u64,
     /// Native buffer for the binary view. Only a small window is sent to JS.
     hex_cache: Option<crate::hexview::Cache>,
+}
+
+struct Companion {
+    path: PathBuf,
+    kind: &'static str,
+    language: &'static str,
+    encoding: String,
+    eol: String,
+    /// Last text read from or written to disk.
+    text: String,
 }
 
 pub struct App {
@@ -389,6 +404,8 @@ impl App {
             has_doc,
             missing_notified: false,
             external_seen: None,
+            companion: None,
+            companion_focused: false,
             hex_offset: 0,
             hex_length: crate::hexview::window_bytes(),
             hex_cache: None,
@@ -802,6 +819,176 @@ impl App {
             None => return,
         };
         self.js_call(id, "loadDocument", Some(payload));
+        self.send_companion(id);
+    }
+
+    fn companion_payload(comp: &Companion) -> Value {
+        let name = comp
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Second file".to_string());
+        json!({
+            "path": comp.path.to_string_lossy(),
+            "name": name,
+            "kind": comp.kind,
+            "language": comp.language,
+            "encoding": comp.encoding,
+            "content": comp.text,
+        })
+    }
+
+    fn send_companion(&mut self, id: u64) {
+        let payload = self
+            .tab(id)
+            .and_then(|tab| tab.companion.as_ref())
+            .map(Self::companion_payload);
+        match payload {
+            Some(payload) => self.js_call(id, "companionLoaded", Some(payload)),
+            None => self.js_call(id, "companionClosed", None),
+        }
+    }
+
+    fn load_companion(&mut self, id: u64, path: PathBuf) {
+        let path = files::normalize_path(&path.to_string_lossy());
+        let Some(tab) = self.tab(id) else {
+            return;
+        };
+        if tab.kind != "html" {
+            return;
+        }
+        if !path.is_file() {
+            self.toast_tab(id, &format!("File not found: {}", path.display()), "error");
+            return;
+        }
+        let (raw, encoding) = match files::read_text_with_encoding(&path) {
+            Ok(value) => value,
+            Err(error) => {
+                self.toast_tab(
+                    id,
+                    &format!("Could not open the second file: {error}"),
+                    "error",
+                );
+                return;
+            }
+        };
+        let (text, eol) = files::normalize_newlines(&raw);
+        let kind = files::companion_kind(&path);
+        let language = files::language_for(&path);
+        let companion = Companion {
+            path,
+            kind,
+            language,
+            encoding: encoding.to_string(),
+            eol,
+            text,
+        };
+        if let Some(tab) = self.tab_mut(id) {
+            tab.companion = Some(companion);
+        }
+        self.send_companion(id);
+    }
+
+    fn ask_open_companion(&mut self) {
+        let id = self.active;
+        let Some(tab) = self.tab(id) else {
+            return;
+        };
+        if tab.kind != "html" || self.busy() {
+            return;
+        }
+        let dir = tab
+            .companion
+            .as_ref()
+            .and_then(|companion| companion.path.parent())
+            .or_else(|| tab.path.as_ref().and_then(|path| path.parent()))
+            .map(|path| path.to_string_lossy().into_owned());
+        let request = self.new_request();
+        self.path_callbacks.insert(
+            request,
+            Box::new(move |app, chosen| {
+                if let Some(path) = chosen {
+                    app.load_companion(id, path);
+                }
+            }),
+        );
+        backend::dialog_open(self.win, request, dir.as_deref());
+    }
+
+    fn save_companion(&mut self, id: u64, payload: &Value) {
+        let request = payload.get("request").and_then(Value::as_u64).unwrap_or(0);
+        let text = payload
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let info = self.tab(id).and_then(|tab| {
+            tab.companion.as_ref().map(|companion| {
+                (
+                    companion.path.clone(),
+                    companion.encoding.clone(),
+                    companion.eol.clone(),
+                )
+            })
+        });
+        let Some((path, encoding, eol)) = info else {
+            self.js_call(
+                id,
+                "companionSaved",
+                Some(json!({
+                    "request": request,
+                    "ok": false,
+                    "error": "No second file is open",
+                })),
+            );
+            return;
+        };
+        let disk_text = if eol == "\n" {
+            text.clone()
+        } else {
+            text.replace('\n', &eol)
+        };
+        match files::write_text_with_encoding(&path, &disk_text, &encoding) {
+            Ok(()) => {
+                if let Some(companion) = self.tab_mut(id).and_then(|tab| tab.companion.as_mut()) {
+                    companion.text = text;
+                }
+                self.js_call(
+                    id,
+                    "companionSaved",
+                    Some(json!({
+                        "request": request,
+                        "ok": true,
+                        "error": Value::Null,
+                        "path": path.to_string_lossy(),
+                    })),
+                );
+            }
+            Err(error) => {
+                let message = error.to_string();
+                self.js_call(
+                    id,
+                    "companionSaved",
+                    Some(json!({
+                        "request": request,
+                        "ok": false,
+                        "error": message,
+                    })),
+                );
+                self.toast_tab(
+                    id,
+                    &format!("Could not save the second file: {error}"),
+                    "error",
+                );
+            }
+        }
+    }
+
+    fn close_companion(&mut self, id: u64) {
+        if let Some(tab) = self.tab_mut(id) {
+            tab.companion = None;
+        }
+        self.js_call(id, "companionClosed", None);
     }
 
     fn send_binary(&mut self, id: u64, request: u64, offset: u64, length: u64, initial: bool) {
@@ -898,6 +1085,9 @@ impl App {
             if initial { "loadDocument" } else { "hexData" },
             Some(payload),
         );
+        if initial {
+            self.send_companion(id);
+        }
     }
 
     fn apply_binary_edit(&mut self, id: u64, request: u64, offset: u64, data: &[u8]) {
@@ -1261,6 +1451,7 @@ impl App {
                 tab.has_doc = true;
                 tab.dirty = false;
                 tab.hex_cache = None;
+                tab.companion = None;
                 tab.kind = match kind {
                     files::OpenKind::Auto => files::document_kind(Some(&path)),
                     files::OpenKind::Code => "code",
@@ -1310,6 +1501,7 @@ impl App {
                 tab.language = "text";
                 tab.has_doc = true;
                 tab.dirty = false;
+                tab.companion = None;
                 if !tab.ready {
                     tab.pending = Some(PendingDoc::Empty(kind));
                 }
@@ -1367,6 +1559,7 @@ impl App {
                 tab.missing_notified = false;
                 tab.external_seen = files::file_signature(path);
                 tab.hex_cache = None;
+                tab.companion = None;
                 tab.hex_offset = 0;
                 tab.hex_length = crate::hexview::window_bytes();
             }
@@ -1451,6 +1644,7 @@ impl App {
         tab.has_doc = true;
         tab.pending = None;
         tab.hex_cache = None;
+        tab.companion = None;
         tab.external_seen = None;
         self.update_tab_label(id);
         if self.active == id {
@@ -1473,6 +1667,7 @@ impl App {
             tab.pending = None;
             tab.missing_notified = false;
             tab.external_seen = None;
+            tab.companion = None;
         }
         self.unwatch_tab(id);
         self.update_tab_label(id);
@@ -1553,6 +1748,16 @@ impl App {
     fn request_save(&mut self, save_as: bool, then: Then) {
         if self.active == 0 {
             self.finish_save(false, then);
+            return;
+        }
+        if !save_as
+            && self
+                .active_tab()
+                .map(|tab| tab.companion_focused && tab.companion.is_some())
+                .unwrap_or(false)
+        {
+            self.js_call_active("saveCompanionNow", None);
+            self.finish_save(true, then);
             return;
         }
         let id = self.active;
@@ -2573,6 +2778,18 @@ impl App {
             "autosave-request" => self.autosave_tab(logical),
             "open-request" => self.ask_open(),
             "open-folder-request" => self.ask_open_folder(),
+            "companion-open-request" => self.ask_open_companion(),
+            "companion-save" => self.save_companion(logical, &payload),
+            "companion-close" => self.close_companion(logical),
+            "companion-focus" => {
+                let focused = payload
+                    .get("focused")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if let Some(tab) = self.tab_mut(logical) {
+                    tab.companion_focused = focused;
+                }
+            }
             "code-options" => {
                 if let Some(encoding) = payload.get("encoding").and_then(Value::as_str) {
                     if is_known_encoding(encoding) {

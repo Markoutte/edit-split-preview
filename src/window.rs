@@ -47,6 +47,16 @@ enum PendingDoc {
     Empty(&'static str),
 }
 
+struct Companion {
+    path: PathBuf,
+    kind: &'static str,
+    language: &'static str,
+    encoding: String,
+    eol: String,
+    /// Last text read from or written to disk.
+    text: String,
+}
+
 struct Tab {
     id: u64,
     webview: WebView,
@@ -71,6 +81,11 @@ struct Tab {
     monitor_source: Option<glib::SourceId>,
     missing_notified: bool,
     external_seen: Option<String>,
+    /// A second file shown below an HTML page (usually CSS or JavaScript).
+    companion: Option<Companion>,
+    /// True while the second editor owns keyboard focus, so the native Save
+    /// command can save that file instead of the main document.
+    companion_focused: bool,
     /// Current slice of a binary tab, so reloads keep the user's position.
     hex_offset: u64,
     hex_length: u64,
@@ -768,6 +783,8 @@ impl Window {
                 monitor_source: None,
                 missing_notified: false,
                 external_seen: None,
+                companion: None,
+                companion_focused: false,
                 hex_offset: 0,
                 hex_length: hexview::window_bytes(),
                 hex_cache: None,
@@ -1687,6 +1704,242 @@ impl Window {
             Window::document_payload(tab, text, preserve, project.as_deref())
         };
         Window::js_call_tab(win, id, "loadDocument", Some(payload));
+        Window::send_companion(win, id);
+    }
+
+    fn companion_payload(comp: &Companion) -> Value {
+        let name = comp
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Second file".to_string());
+        json!({
+            "path": comp.path.to_string_lossy(),
+            "name": name,
+            "kind": comp.kind,
+            "language": comp.language,
+            "encoding": comp.encoding,
+            "content": comp.text,
+        })
+    }
+
+    fn send_companion(win: &SharedWindow, id: u64) {
+        let payload = {
+            let state = win.borrow();
+            state
+                .tabs
+                .iter()
+                .find(|tab| tab.id == id)
+                .and_then(|tab| tab.companion.as_ref())
+                .map(Window::companion_payload)
+        };
+        match payload {
+            Some(payload) => Window::js_call_tab(win, id, "companionLoaded", Some(payload)),
+            None => Window::js_call_tab(win, id, "companionClosed", None),
+        }
+    }
+
+    fn load_companion(win: &SharedWindow, id: u64, path: PathBuf) {
+        let path = files::normalize_path(&path.to_string_lossy());
+        {
+            let state = win.borrow();
+            let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
+                return;
+            };
+            if tab.kind != "html" {
+                return;
+            }
+        }
+        if !path.is_file() {
+            Window::toast_tab(
+                win,
+                id,
+                &format!("File not found: {}", path.display()),
+                "error",
+            );
+            return;
+        }
+        let (raw, encoding) = match files::read_text_with_encoding(&path) {
+            Ok(value) => value,
+            Err(error) => {
+                Window::toast_tab(
+                    win,
+                    id,
+                    &format!("Could not open the second file: {error}"),
+                    "error",
+                );
+                return;
+            }
+        };
+        let (text, eol) = files::normalize_newlines(&raw);
+        let kind = files::companion_kind(&path);
+        let language = files::language_for(&path);
+        {
+            let mut state = win.borrow_mut();
+            let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == id) else {
+                return;
+            };
+            tab.companion = Some(Companion {
+                path,
+                kind,
+                language,
+                encoding: encoding.to_string(),
+                eol,
+                text,
+            });
+        }
+        Window::send_companion(win, id);
+    }
+
+    fn ask_open_companion(win: &SharedWindow) {
+        let active = Window::active_id(win);
+        let Some(id) = active else {
+            return;
+        };
+        let (busy, window, start) = {
+            let state = win.borrow();
+            let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
+                return;
+            };
+            if tab.kind != "html" {
+                return;
+            }
+            let start = tab
+                .companion
+                .as_ref()
+                .and_then(|companion| companion.path.parent())
+                .or_else(|| tab.path.as_ref().and_then(|path| path.parent()))
+                .map(Path::to_path_buf);
+            (Window::busy_state(&state), state.window.clone(), start)
+        };
+        if busy {
+            return;
+        }
+        let chooser = gtk::FileChooserNative::new(
+            Some("Open Second File"),
+            Some(&window),
+            gtk::FileChooserAction::Open,
+            Some("Open"),
+            Some("Cancel"),
+        );
+        chooser.set_modal(true);
+        if let Some(start) = start {
+            chooser.set_current_folder(start);
+        }
+        win.borrow_mut().dialog = Some(chooser.clone().upcast());
+
+        let weak = Rc::downgrade(win);
+        chooser.connect_response(move |dialog, response| {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            win.borrow_mut().dialog = None;
+            let path = if response == gtk::ResponseType::Accept {
+                dialog.filename()
+            } else {
+                None
+            };
+            dialog.destroy();
+            Window::focus_active(&win);
+            if let Some(path) = path {
+                Window::load_companion(&win, id, path);
+            }
+        });
+        chooser.show();
+    }
+
+    fn save_companion(win: &SharedWindow, id: u64, payload: &Value) {
+        let request = payload.get("request").and_then(Value::as_u64).unwrap_or(0);
+        let text = payload
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let info = {
+            let state = win.borrow();
+            state.tabs.iter().find(|tab| tab.id == id).and_then(|tab| {
+                tab.companion.as_ref().map(|companion| {
+                    (
+                        companion.path.clone(),
+                        companion.encoding.clone(),
+                        companion.eol.clone(),
+                    )
+                })
+            })
+        };
+        let Some((path, encoding, eol)) = info else {
+            Window::js_call_tab(
+                win,
+                id,
+                "companionSaved",
+                Some(json!({
+                    "request": request,
+                    "ok": false,
+                    "error": "No second file is open",
+                })),
+            );
+            return;
+        };
+        let disk_text = if eol == "\n" {
+            text.clone()
+        } else {
+            text.replace('\n', &eol)
+        };
+        match files::write_text_with_encoding(&path, &disk_text, &encoding) {
+            Ok(()) => {
+                {
+                    let mut state = win.borrow_mut();
+                    if let Some(companion) = state
+                        .tabs
+                        .iter_mut()
+                        .find(|tab| tab.id == id)
+                        .and_then(|tab| tab.companion.as_mut())
+                    {
+                        companion.text = text;
+                    }
+                }
+                Window::js_call_tab(
+                    win,
+                    id,
+                    "companionSaved",
+                    Some(json!({
+                        "request": request,
+                        "ok": true,
+                        "error": Value::Null,
+                        "path": path.to_string_lossy(),
+                    })),
+                );
+            }
+            Err(error) => {
+                let message = error.to_string();
+                Window::js_call_tab(
+                    win,
+                    id,
+                    "companionSaved",
+                    Some(json!({
+                        "request": request,
+                        "ok": false,
+                        "error": message,
+                    })),
+                );
+                Window::toast_tab(
+                    win,
+                    id,
+                    &format!("Could not save the second file: {error}"),
+                    "error",
+                );
+            }
+        }
+    }
+
+    fn close_companion(win: &SharedWindow, id: u64) {
+        {
+            let mut state = win.borrow_mut();
+            if let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == id) {
+                tab.companion = None;
+            }
+        }
+        Window::js_call_tab(win, id, "companionClosed", None);
     }
 
     /// Read a slice of a binary tab and push it to the web UI. `initial` uses
@@ -1798,6 +2051,9 @@ impl Window {
             if initial { "loadDocument" } else { "hexData" },
             Some(payload),
         );
+        if initial {
+            Window::send_companion(win, id);
+        }
     }
 
     fn apply_binary_edit(win: &SharedWindow, id: u64, request: u64, offset: u64, data: &[u8]) {
@@ -2139,6 +2395,7 @@ impl Window {
             tab.has_doc = true;
             tab.dirty = false;
             tab.hex_cache = None;
+            tab.companion = None;
             tab.kind = match kind {
                 files::OpenKind::Auto => files::document_kind(Some(&path)),
                 files::OpenKind::Code => "code",
@@ -2180,6 +2437,7 @@ impl Window {
             tab.language = "text";
             tab.has_doc = true;
             tab.dirty = false;
+            tab.companion = None;
             if !tab.ready {
                 tab.pending = Some(PendingDoc::Empty(kind));
             }
@@ -2240,6 +2498,7 @@ impl Window {
                 tab.missing_notified = false;
                 tab.external_seen = files::file_signature(path);
                 tab.hex_cache = None;
+                tab.companion = None;
                 tab.hex_offset = 0;
                 tab.hex_length = crate::hexview::window_bytes();
             }
@@ -2333,6 +2592,7 @@ impl Window {
             tab.has_doc = true;
             tab.pending = None;
             tab.hex_cache = None;
+            tab.companion = None;
             tab.external_seen = None;
         }
         Window::update_tab_label(win, id);
@@ -2358,6 +2618,7 @@ impl Window {
             tab.pending = None;
             tab.missing_notified = false;
             tab.external_seen = None;
+            tab.companion = None;
         }
         Window::unwatch_tab(win, id);
         Window::update_tab_label(win, id);
@@ -2372,7 +2633,26 @@ impl Window {
     // Saving
     // ------------------------------------------------------------------
     fn request_save(win: &SharedWindow, save_as: bool, then: SaveThen) {
-        match Window::active_id(win) {
+        let active = Window::active_id(win);
+        if !save_as {
+            let focused = active.map_or(false, |id| {
+                let state = win.borrow();
+                state
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id == id)
+                    .map(|tab| tab.companion_focused && tab.companion.is_some())
+                    .unwrap_or(false)
+            });
+            if focused {
+                Window::js_call_active(win, "saveCompanionNow", None);
+                if let Some(then) = then {
+                    then(true);
+                }
+                return;
+            }
+        }
+        match active {
             Some(id) => Window::request_save_tab(win, id, save_as, then),
             None => {
                 if let Some(then) = then {
@@ -3496,6 +3776,18 @@ impl Window {
             "autosave-request" => Window::autosave_tab(win, id),
             "open-request" => Window::ask_open(win),
             "open-folder-request" => Window::ask_open_folder(win),
+            "companion-open-request" => Window::ask_open_companion(win),
+            "companion-save" => Window::save_companion(win, id, &payload),
+            "companion-close" => Window::close_companion(win, id),
+            "companion-focus" => {
+                let focused = payload
+                    .get("focused")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if let Some(tab) = win.borrow_mut().tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.companion_focused = focused;
+                }
+            }
             "code-options" => {
                 if let Some(encoding) = payload.get("encoding").and_then(Value::as_str) {
                     if is_known_encoding(encoding) {

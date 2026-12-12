@@ -180,6 +180,28 @@
           </div>
         </div>
         <div id="binary-editor" class="binary-editor" role="region" aria-label="Binary file hex view"></div>
+        <div id="companion-pane" class="companion-pane" hidden aria-label="Second file editor">
+          <div class="companion-head">
+            <span class="companion-chip" aria-hidden="true">
+              <svg viewBox="0 0 12 12" fill="none" stroke="currentColor"
+                   stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="1.2" y="1.2" width="9.6" height="4" rx="1"/>
+                <rect x="1.2" y="6.8" width="9.6" height="4" rx="1"/>
+              </svg>
+            </span>
+            <span id="companion-title" class="companion-title">Second file</span>
+            <span id="companion-dirty" class="companion-dirty" hidden>Unsaved</span>
+            <span id="companion-note" class="companion-note" hidden></span>
+            <span class="companion-spacer"></span>
+            <button id="companion-open" class="status-btn companion-action" type="button"
+                    title="Open a different second file">Open…</button>
+            <button id="companion-save" class="status-btn companion-action" type="button"
+                    title="Save the second file">Save</button>
+            <button id="companion-close" class="status-btn companion-close" type="button"
+                    title="Close the second file" aria-label="Close the second file">&times;</button>
+          </div>
+          <div id="companion-editor" class="companion-editor"></div>
+        </div>
       </section>
       <div id="divider" role="separator" tabindex="0"
            aria-orientation="vertical" aria-label="Resize panes"
@@ -249,6 +271,16 @@
       <span id="status-stats">0 words</span>
       <span id="status-read-sep" class="status-sep" aria-hidden="true">·</span>
       <span id="status-read">Markdown</span>
+      <button id="companion-btn" class="status-btn status-companion-btn" type="button" hidden
+              aria-pressed="false" aria-controls="companion-pane"
+              title="Open a second file (CSS or JS) below this page">
+        <svg class="status-companion-icon" viewBox="0 0 12 12" aria-hidden="true" fill="none"
+             stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="1.2" y="1.2" width="9.6" height="4" rx="1"/>
+          <rect x="1.2" y="6.8" width="9.6" height="4" rx="1"/>
+        </svg>
+        Second file
+      </button>
       <button id="dot-layout-btn" class="status-btn" type="button" hidden
               aria-haspopup="dialog" aria-expanded="false" aria-controls="dot-layout-panel"
               title="Graph layout">

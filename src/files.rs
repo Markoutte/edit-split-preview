@@ -52,6 +52,27 @@ pub fn is_htmlish(path: &Path) -> bool {
     HTML_EXTENSIONS.iter().any(|ext| name.ends_with(ext))
 }
 
+/// Classify a file opened in the second editor next to an HTML page. CSS and
+/// JavaScript are the intended companions; an HTML fragment is also useful.
+pub fn companion_kind(path: &Path) -> &'static str {
+    let name = path.to_string_lossy().to_lowercase();
+    if [".css", ".scss", ".sass", ".less"]
+        .iter()
+        .any(|ext| name.ends_with(ext))
+    {
+        "css"
+    } else if [".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts"]
+        .iter()
+        .any(|ext| name.ends_with(ext))
+    {
+        "js"
+    } else if is_htmlish(path) || name.ends_with(".svelte") || name.ends_with(".vue") {
+        "html"
+    } else {
+        "text"
+    }
+}
+
 pub fn is_supported(path: &Path) -> bool {
     is_markdownish(path)
         || is_csvish(path)
@@ -1062,6 +1083,16 @@ mod tests {
             );
         }
         assert!(!is_htmlish(Path::new("/tmp/page.txt")));
+    }
+
+    #[test]
+    fn companion_files_are_classified() {
+        assert_eq!(companion_kind(Path::new("/tmp/site.css")), "css");
+        assert_eq!(companion_kind(Path::new("/tmp/theme.scss")), "css");
+        assert_eq!(companion_kind(Path::new("/tmp/app.js")), "js");
+        assert_eq!(companion_kind(Path::new("/tmp/app.tsx")), "js");
+        assert_eq!(companion_kind(Path::new("/tmp/fragment.html")), "html");
+        assert_eq!(companion_kind(Path::new("/tmp/notes.txt")), "text");
     }
 
     #[test]

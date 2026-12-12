@@ -4125,3 +4125,83 @@ html[data-theme="dark"] .chrome-icon-moon { display: none; }
   stroke-linecap: round;
 }
 
+
+/* ---------- Second file editor (HTML pages) ---------- */
+.companion-pane {
+  flex: 0 0 38%;
+  min-width: 0;
+  min-height: 140px;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border-strong);
+  background: var(--bg);
+}
+.companion-pane[hidden] { display: none; }
+.companion-head {
+  flex: 0 0 28px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 9px 0 12px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-faint);
+  font-size: 11px;
+  user-select: none;
+}
+.companion-chip {
+  display: inline-flex;
+  color: var(--text-faint);
+}
+.companion-chip svg { width: 12px; height: 12px; }
+.companion-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+  font-weight: 600;
+}
+.companion-dirty { color: var(--warn-dot); font-weight: 500; }
+.companion-spacer { flex: 1; }
+.companion-action {
+  font-size: 11px;
+  padding: 1px 6px;
+}
+.companion-close {
+  font-size: 15px;
+  line-height: 1;
+  padding: 0 5px;
+}
+.companion-editor {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.companion-editor .CodeMirror {
+  height: 100%;
+  font-size: calc(var(--editor-size) - 1px);
+}
+.companion-editor .CodeMirror-lines {
+  max-width: none;
+  padding: 10px 0 60px;
+}
+.companion-editor .CodeMirror pre.CodeMirror-line,
+.companion-editor .CodeMirror pre.CodeMirror-line-like {
+  padding: 0 16px;
+}
+.companion-editor .CodeMirror-gutters {
+  background: var(--bg-subtle);
+  border-right: 1px solid var(--border);
+}
+.status-companion-icon {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+.companion-note {
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-style: italic;
+}

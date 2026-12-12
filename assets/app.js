@@ -520,9 +520,12 @@ const state = {
   mermaidTheme: null,
   resetScroll: true,
   pendingPreviewScroll: null,
+  /// Second file shown below the main editor on HTML pages.
+  companion: null,
 };
 
 let editor = null;
+let companionEditor = null;
 let bootRevealTimer = null;
 const dom = {};
 
@@ -6019,19 +6022,22 @@ function htmlPreviewDocument(source, base) {
     !hasBase && base
       ? '<base href="' + escapeHtml(base) + '">'
       : '';
+  let html;
   if (/<html[\s>]/i.test(text)) {
     if (/<head[\s>]/i.test(text)) {
-      return text.replace(/<head([^>]*)>/i, '<head$1>' + baseTag);
+      html = text.replace(/<head([^>]*)>/i, '<head$1>' + baseTag);
+    } else {
+      html = text.replace(/<html([^>]*)>/i, '<html$1><head>' + baseTag + '</head>');
     }
-    return text.replace(/<html([^>]*)>/i, '<html$1><head>' + baseTag + '</head>');
+  } else {
+    html =
+      '<!doctype html><html><head><meta charset="utf-8">' +
+      baseTag +
+      '</head><body>' +
+      text +
+      '</body></html>';
   }
-  return (
-    '<!doctype html><html><head><meta charset="utf-8">' +
-    baseTag +
-    '</head><body>' +
-    text +
-    '</body></html>'
-  );
+  return injectCompanionCss(html);
 }
 
 function renderHtmlPreview(source) {
@@ -7464,6 +7470,7 @@ function setDocumentKind(kind) {
     renderCodeHighlight();
     ensureCodeHighlighter();
   }
+  updateCompanionUI();
   updateStats();
 }
 
@@ -7663,6 +7670,247 @@ function createEditor() {
   editor.on('cursorActivity', updateCursor);
   editor.on('scroll', syncFromEditor);
   editor.setCursor({ line: 0, ch: 0 });
+}
+
+/* ------------------------------------------------------------------ *
+ * Second file editor under an HTML page
+ * ------------------------------------------------------------------ */
+let companionSaveTimer = null;
+
+function ensureCompanionEditor() {
+  if (companionEditor || !dom.companionEditor) return companionEditor;
+  companionEditor = CodeMirror(dom.companionEditor, {
+    value: '',
+    mode: null,
+    theme: 'mdtool',
+    lineWrapping: true,
+    lineNumbers: true,
+    indentUnit: 2,
+    tabSize: 2,
+    indentWithTabs: false,
+    smartIndent: true,
+    autoCloseBrackets: true,
+    matchBrackets: true,
+    styleActiveLine: { nonEmpty: true },
+    scrollbarStyle: 'native',
+  });
+  companionEditor.on('change', () => {
+    const companion = state.companion;
+    if (!companion) return;
+    companion.text = companionEditor.getValue();
+    updateCompanionDirty();
+    scheduleCompanionSave();
+    scheduleRender(false);
+  });
+  companionEditor.on('focus', () => native.send('companion-focus', { focused: true }));
+  companionEditor.on('blur', () => native.send('companion-focus', { focused: false }));
+  return companionEditor;
+}
+
+function companionText() {
+  if (companionEditor) return companionEditor.getValue();
+  return state.companion ? state.companion.text : '';
+}
+
+function updateCompanionDirty() {
+  const companion = state.companion;
+  if (!companion) return;
+  companion.dirty = companionText() !== companion.savedText;
+  if (dom.companionDirty) dom.companionDirty.hidden = !companion.dirty;
+}
+
+function updateCompanionUI() {
+  const companion = state.companion;
+  const available = state.hasDoc && state.kind === 'html';
+  if (dom.companionBtn) {
+    dom.companionBtn.hidden = !available;
+    const active = !!(available && companion && companion.visible);
+    dom.companionBtn.classList.toggle('is-active', active);
+    dom.companionBtn.setAttribute('aria-pressed', String(active));
+    dom.companionBtn.title = companion
+      ? active
+        ? 'Hide the second file'
+        : 'Show the second file'
+      : 'Open a second file (CSS or JS) below this page';
+  }
+  if (!dom.companionPane) return;
+  const show = !!(available && companion && companion.visible);
+  dom.companionPane.hidden = !show;
+  window.requestAnimationFrame(() => {
+    if (editor) editor.refresh();
+    if (show && companionEditor) companionEditor.refresh();
+  });
+  if (!show) return;
+  if (dom.companionTitle) {
+    dom.companionTitle.textContent = companion.name || 'Second file';
+    dom.companionTitle.title =
+      (companion.path || '') +
+      (companion.kind === 'js' ? ' — scripts stay disabled in the preview' : '');
+  }
+  if (dom.companionDirty) dom.companionDirty.hidden = !companion.dirty;
+  if (dom.companionNote) {
+    const scriptsOff = companion.kind === 'js';
+    dom.companionNote.hidden = !scriptsOff;
+    dom.companionNote.textContent = scriptsOff ? 'preview scripts off' : '';
+  }
+}
+
+function loadCompanion(payload) {
+  if (!payload) {
+    clearCompanionLocal();
+    return;
+  }
+  const content = String(payload.content == null ? '' : payload.content);
+  state.companion = {
+    path: String(payload.path || ''),
+    name: payload.name || 'Second file',
+    kind: ['css', 'js', 'html', 'text'].includes(payload.kind) ? payload.kind : 'text',
+    language: payload.language || 'text',
+    encoding: payload.encoding || 'utf-8',
+    text: content,
+    savedText: content,
+    dirty: false,
+    visible: true,
+    saveRequest: 0,
+    savePending: null,
+  };
+  ensureCompanionEditor();
+  if (companionEditor) {
+    companionEditor.setOption('mode', state.companion.kind === 'html' ? HTML_MODE : null);
+    companionEditor.setValue(content);
+    companionEditor.clearHistory();
+    companionEditor.setCursor({ line: 0, ch: 0 });
+  }
+  updateCompanionUI();
+  if (state.kind === 'html' && state.mode !== 'preview') scheduleRender(true);
+}
+
+function clearCompanionLocal() {
+  const hadCompanion = !!state.companion;
+  if (companionFocused()) native.send('companion-focus', { focused: false });
+  state.companion = null;
+  if (companionSaveTimer) {
+    clearTimeout(companionSaveTimer);
+    companionSaveTimer = null;
+  }
+  updateCompanionUI();
+  if (hadCompanion && state.kind === 'html' && state.mode !== 'preview') {
+    scheduleRender(true);
+  }
+}
+
+function saveCompanion(manual) {
+  const companion = state.companion;
+  if (!companion || !companion.path) return;
+  const request = ++companion.saveRequest;
+  const text = companionText();
+  companion.savePending = { request, text };
+  native.send('companion-save', { request, text, manual: manual === true });
+}
+
+function scheduleCompanionSave() {
+  if (companionSaveTimer) {
+    clearTimeout(companionSaveTimer);
+    companionSaveTimer = null;
+  }
+  if (!autosaveEnabled()) return;
+  companionSaveTimer = setTimeout(() => {
+    companionSaveTimer = null;
+    if (state.companion && state.companion.dirty) saveCompanion(false);
+  }, 900);
+}
+
+function applyCompanionSaved(payload) {
+  const data = payload || {};
+  const companion = state.companion;
+  if (!companion) return;
+  if (!data.ok) {
+    showToast(data.error || 'Could not save the second file', 'error');
+    return;
+  }
+  if (
+    companion.savePending &&
+    Number(data.request) === companion.savePending.request
+  ) {
+    companion.savedText = companion.savePending.text;
+    companion.savePending = null;
+  }
+  updateCompanionDirty();
+}
+
+function closeCompanion() {
+  const companion = state.companion;
+  if (!companion) return;
+  // Queue a save before the close so edits are not lost; native handles the
+  // bridge messages in order.
+  if (companion.dirty) saveCompanion(true);
+  native.send('companion-close');
+}
+
+function companionFocused() {
+  const active = document.activeElement;
+  return !!(active && dom.companionPane && dom.companionPane.contains(active));
+}
+
+function toggleCompanion() {
+  if (!state.hasDoc || state.kind !== 'html') return;
+  const companion = state.companion;
+  if (!companion) {
+    if (state.mode === 'preview') applyMode('split', { persist: false });
+    native.send('companion-open-request');
+    return;
+  }
+  if (state.mode === 'preview') applyMode('split', { persist: false });
+  companion.visible = !companion.visible;
+  updateCompanionUI();
+  scheduleRender(true);
+  if (companion.visible) {
+    window.requestAnimationFrame(() => {
+      if (companionEditor) {
+        companionEditor.refresh();
+        companionEditor.focus();
+      }
+    });
+  } else if (editor) {
+    editor.focus();
+  }
+}
+
+function setupCompanion() {
+  if (dom.companionBtn) {
+    dom.companionBtn.addEventListener('click', toggleCompanion);
+  }
+  if (dom.companionOpen) {
+    dom.companionOpen.addEventListener('click', () => {
+      if (state.mode === 'preview') applyMode('split', { persist: false });
+      native.send('companion-open-request');
+    });
+  }
+  if (dom.companionSave) {
+    dom.companionSave.addEventListener('click', () => saveCompanion(true));
+  }
+  if (dom.companionClose) {
+    dom.companionClose.addEventListener('click', closeCompanion);
+  }
+  ensureCompanionEditor();
+  updateCompanionUI();
+}
+
+function companionPreviewCss() {
+  const companion = state.companion;
+  if (!companion || !companion.visible || companion.kind !== 'css') return '';
+  const css = companionText();
+  if (!css.trim()) return '';
+  // A literal </style> inside the CSS would close the injected element.
+  return css.replace(/<\/style/gi, '<\\/style');
+}
+
+function injectCompanionCss(html) {
+  const css = companionPreviewCss();
+  if (!css) return html;
+  const tag = '<style data-esp-companion>\n' + css + '\n</style>';
+  if (/<\/head>/i.test(html)) return html.replace(/<\/head>/i, tag + '</head>');
+  return html + tag;
 }
 
 /* ------------------------------------------------------------------ *
@@ -10506,6 +10754,8 @@ window.mdtool = {
 
   loadDocument(doc) {
     const data = doc || {};
+    // The native shell resends the companion (if any) right after the document.
+    state.companion = null;
     if (bootRevealTimer !== null) {
       clearTimeout(bootRevealTimer);
       bootRevealTimer = null;
@@ -10692,6 +10942,22 @@ window.mdtool = {
       else editor.focus();
       window.requestAnimationFrame(() => hideDocumentLoading(load));
     });
+  },
+
+  companionLoaded(payload) {
+    loadCompanion(payload);
+  },
+
+  companionSaved(payload) {
+    applyCompanionSaved(payload);
+  },
+
+  companionClosed() {
+    clearCompanionLocal();
+  },
+
+  saveCompanionNow() {
+    saveCompanion(true);
   },
 
   markSaved(payload) {
@@ -11083,7 +11349,11 @@ function setupKeyboard() {
       }
       if (lower === 's') {
         event.preventDefault();
-        native.send(event.shiftKey ? 'save-as-request' : 'save-request');
+        if (!event.shiftKey && companionFocused()) {
+          saveCompanion(true);
+        } else {
+          native.send(event.shiftKey ? 'save-as-request' : 'save-request');
+        }
         return;
       }
       if (lower === 'o') {
@@ -11173,6 +11443,15 @@ function cacheDom() {
   dom.previewPane = document.getElementById('preview-pane');
   dom.preview = document.getElementById('preview');
   dom.binaryEditor = document.getElementById('binary-editor');
+  dom.companionPane = document.getElementById('companion-pane');
+  dom.companionEditor = document.getElementById('companion-editor');
+  dom.companionTitle = document.getElementById('companion-title');
+  dom.companionDirty = document.getElementById('companion-dirty');
+  dom.companionNote = document.getElementById('companion-note');
+  dom.companionBtn = document.getElementById('companion-btn');
+  dom.companionOpen = document.getElementById('companion-open');
+  dom.companionSave = document.getElementById('companion-save');
+  dom.companionClose = document.getElementById('companion-close');
   dom.previewSearch = document.getElementById('preview-search');
   dom.previewSearchInput = document.getElementById('preview-search-input');
   dom.previewSearchCount = document.getElementById('preview-search-count');
@@ -11323,6 +11602,7 @@ function boot() {
   setupChrome();
   setupCsvSettings();
   setupCodeControls();
+  setupCompanion();
   setupBinaryControls();
   setupImageControls();
   setupByteEditor();
@@ -11383,6 +11663,7 @@ function boot() {
     state,
     viewer,
     editor,
+    get companionEditor() { return companionEditor; },
     dom,
     renderPreview,
     applyTheme,
