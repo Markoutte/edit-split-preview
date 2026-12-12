@@ -2119,6 +2119,22 @@ impl Window {
     }
 
     pub fn open_path(win: &SharedWindow, path: PathBuf) {
+        Window::open_path_mode(win, path, false);
+    }
+
+    /// Open action / Ctrl+O: with a single open file, replace that file in
+    /// place instead of creating a second tab. Multiple tabs keep the normal
+    /// new-tab behaviour.
+    pub fn open_path_replacing_single(win: &SharedWindow, path: PathBuf) {
+        let project = win.borrow().project.is_some();
+        if project {
+            Window::open_project_path_replacing_single(win, path);
+        } else {
+            Window::open_path_mode(win, path, true);
+        }
+    }
+
+    fn open_path_mode(win: &SharedWindow, path: PathBuf, reuse_single: bool) {
         let path = files::normalize_path(&path.to_string_lossy());
         if !path.is_file() {
             Window::toast(win, &format!("File not found: {}", path.display()), "error");
@@ -2136,7 +2152,7 @@ impl Window {
         } else {
             files::OpenKind::Binary
         };
-        Window::open_document(win, path, kind);
+        Window::open_document(win, path, kind, reuse_single);
     }
 
     /// Open a file from the project tree. Markdown, CSV, todo.txt and DOT keep
@@ -2146,10 +2162,23 @@ impl Window {
         Window::open_project_file_mode(win, path, false);
     }
 
+    pub fn open_project_path_replacing_single(win: &SharedWindow, path: PathBuf) {
+        Window::open_project_file_mode_with(win, path, false, true);
+    }
+
     /// Open a project file as either the reused "preview" tab (`preview`) or a
     /// persistent tab. Single-clicks use the preview tab; double-clicks open a
     /// real tab that stays open.
     pub fn open_project_file_mode(win: &SharedWindow, path: PathBuf, preview: bool) {
+        Window::open_project_file_mode_with(win, path, preview, false);
+    }
+
+    fn open_project_file_mode_with(
+        win: &SharedWindow,
+        path: PathBuf,
+        preview: bool,
+        reuse_single: bool,
+    ) {
         let path = files::normalize_path(&path.to_string_lossy());
         if !path.is_file() {
             Window::toast(win, &format!("File not found: {}", path.display()), "error");
@@ -2167,10 +2196,16 @@ impl Window {
         } else {
             files::OpenKind::Binary
         };
-        Window::open_project_file(win, path, kind, preview);
+        Window::open_project_file(win, path, kind, preview, reuse_single);
     }
 
-    fn open_project_file(win: &SharedWindow, path: PathBuf, kind: files::OpenKind, preview: bool) {
+    fn open_project_file(
+        win: &SharedWindow,
+        path: PathBuf,
+        kind: files::OpenKind,
+        preview: bool,
+        reuse_single: bool,
+    ) {
         if Window::busy_state(&win.borrow()) {
             return;
         }
@@ -2191,6 +2226,26 @@ impl Window {
                 }
             }
             Window::on_tab_activated(win);
+            return;
+        }
+
+        let single = if reuse_single {
+            let state = win.borrow();
+            if state.tabs.len() == 1 {
+                state.tabs.first().map(|tab| tab.id)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(id) = single {
+            if !preview {
+                if let Some(tab) = win.borrow_mut().tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.preview = false;
+                }
+            }
+            Window::assign_document_or_prompt(win, id, path, kind);
             return;
         }
 
@@ -2281,7 +2336,7 @@ impl Window {
         );
     }
 
-    fn open_document(win: &SharedWindow, path: PathBuf, kind: files::OpenKind) {
+    fn open_document(win: &SharedWindow, path: PathBuf, kind: files::OpenKind, reuse_single: bool) {
         let path = files::normalize_path(&path.to_string_lossy());
         if !path.is_file() {
             Window::toast(win, &format!("File not found: {}", path.display()), "error");
@@ -2305,30 +2360,35 @@ impl Window {
             return;
         }
 
-        let welcome = {
+        let single = {
             let state = win.borrow();
             if state.tabs.len() == 1 {
-                let tab = &state.tabs[0];
-                if !tab.has_doc && tab.path.is_none() {
-                    Some(tab.id)
-                } else {
-                    None
-                }
+                state
+                    .tabs
+                    .first()
+                    .map(|tab| (tab.id, !tab.has_doc && tab.path.is_none()))
             } else {
                 None
             }
         };
 
-        if let Some(id) = welcome {
-            Window::assign_path_kind(win, id, path, kind);
-        } else {
-            let pending = match kind {
-                files::OpenKind::Auto => PendingDoc::Path(path),
-                files::OpenKind::Code => PendingDoc::CodePath(path),
-                files::OpenKind::Binary => PendingDoc::BinaryPath(path),
-            };
-            Window::add_tab(win, Some(pending), true, false);
+        if let Some((id, empty)) = single {
+            if empty {
+                Window::assign_path_kind(win, id, path, kind);
+                return;
+            }
+            if reuse_single {
+                Window::assign_document_or_prompt(win, id, path, kind);
+                return;
+            }
         }
+
+        let pending = match kind {
+            files::OpenKind::Auto => PendingDoc::Path(path),
+            files::OpenKind::Code => PendingDoc::CodePath(path),
+            files::OpenKind::Binary => PendingDoc::BinaryPath(path),
+        };
+        Window::add_tab(win, Some(pending), true, false);
     }
 
     fn new_document(win: &SharedWindow, kind: &'static str) {
@@ -3291,11 +3351,7 @@ impl Window {
             dialog.destroy();
             Window::focus_active(&win);
             if let Some(path) = path {
-                if win.borrow().project.is_some() {
-                    Window::open_project_path(&win, path);
-                } else {
-                    Window::open_path(&win, path);
-                }
+                Window::open_path_replacing_single(&win, path);
             }
         });
         chooser.show();

@@ -90,6 +90,8 @@ network access required.
   closing a tab or a window with unsaved changes. Closing the window with
   several modified tabs offers **Save All**. The open dialog lists every file:
   unknown formats are not filtered out, they open in the text or binary view.
+  With only one document open, **Open** (<kbd>Ctrl</kbd> <kbd>O</kbd>) replaces
+  that document in place; once several tabs are open it adds a new tab.
 - Atomic saves. File permissions and the original LF/CRLF line endings are
   preserved.
 - Autosave writes changes to existing files about a second after you stop

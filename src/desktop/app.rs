@@ -1154,9 +1154,24 @@ impl App {
     }
 
     pub fn open_path(&mut self, path: PathBuf) {
+        self.open_path_mode(path, false);
+    }
+
+    /// Open action / Ctrl+O: with a single open file, replace that file in
+    /// place instead of creating a second tab. Multiple tabs keep the normal
+    /// new-tab behaviour.
+    pub fn open_path_replacing_single(&mut self, path: PathBuf) {
+        self.open_path_mode(path, true);
+    }
+
+    fn open_path_mode(&mut self, path: PathBuf, reuse_single: bool) {
         if self.project.is_some() {
             self.capture_active_text(Box::new(move |app| {
-                app.open_project_file_mode(path, false);
+                if reuse_single {
+                    app.open_project_path_replacing_single(path);
+                } else {
+                    app.open_project_file_mode(path, false);
+                }
             }));
             return;
         }
@@ -1192,32 +1207,44 @@ impl App {
             return;
         }
 
-        let welcome = if self.tabs.len() == 1 {
-            let tab = &self.tabs[0];
-            if !tab.has_doc && tab.path.is_none() {
-                Some(tab.id)
-            } else {
-                None
-            }
+        let single = if self.tabs.len() == 1 {
+            self.tabs
+                .first()
+                .map(|tab| (tab.id, !tab.has_doc && tab.path.is_none()))
         } else {
             None
         };
 
-        if let Some(id) = welcome {
-            self.assign_path_kind(id, path, kind);
-        } else {
-            let pending = match kind {
-                files::OpenKind::Auto => PendingDoc::Path(path),
-                files::OpenKind::Code => PendingDoc::CodePath(path),
-                files::OpenKind::Binary => PendingDoc::BinaryPath(path),
-            };
-            self.add_tab(Some(pending), true, false);
+        if let Some((id, empty)) = single {
+            if empty {
+                self.assign_path_kind(id, path, kind);
+                return;
+            }
+            if reuse_single {
+                self.assign_document_or_prompt(id, path, kind);
+                return;
+            }
         }
+
+        let pending = match kind {
+            files::OpenKind::Auto => PendingDoc::Path(path),
+            files::OpenKind::Code => PendingDoc::CodePath(path),
+            files::OpenKind::Binary => PendingDoc::BinaryPath(path),
+        };
+        self.add_tab(Some(pending), true, false);
     }
 
     /// Open a file from the project sidebar. `preview` reuses the single
     /// preview tab; double-clicks pass `false` for a persistent tab.
     pub fn open_project_file_mode(&mut self, path: PathBuf, preview: bool) {
+        self.open_project_file_mode_with(path, preview, false);
+    }
+
+    pub fn open_project_path_replacing_single(&mut self, path: PathBuf) {
+        self.open_project_file_mode_with(path, false, true);
+    }
+
+    fn open_project_file_mode_with(&mut self, path: PathBuf, preview: bool, reuse_single: bool) {
         let path = files::normalize_path(&path.to_string_lossy());
         if !path.is_file() {
             self.toast(&format!("File not found: {}", path.display()), "error");
@@ -1235,10 +1262,16 @@ impl App {
         } else {
             files::OpenKind::Binary
         };
-        self.open_project_file(path, kind, preview);
+        self.open_project_file(path, kind, preview, reuse_single);
     }
 
-    fn open_project_file(&mut self, path: PathBuf, kind: files::OpenKind, preview: bool) {
+    fn open_project_file(
+        &mut self,
+        path: PathBuf,
+        kind: files::OpenKind,
+        preview: bool,
+        reuse_single: bool,
+    ) {
         if self.busy() {
             return;
         }
@@ -1260,6 +1293,22 @@ impl App {
                     self.sync_shell_ui();
                 }
             }
+            return;
+        }
+
+        if reuse_single && self.tabs.len() == 1 {
+            let id = self.tabs[0].id;
+            if !preview {
+                if let Some(tab) = self.tab_mut(id) {
+                    tab.preview = false;
+                }
+                if self.project.is_some() {
+                    self.sync_project_tabs();
+                } else {
+                    self.sync_shell_ui();
+                }
+            }
+            self.assign_document_or_prompt(id, path, kind);
             return;
         }
 
@@ -2252,13 +2301,7 @@ impl App {
             request,
             Box::new(|app, chosen| {
                 if let Some(path) = chosen {
-                    if app.project.is_some() {
-                        app.capture_active_text(Box::new(move |app| {
-                            app.open_project_file_mode(path, false);
-                        }));
-                    } else {
-                        app.open_path(path);
-                    }
+                    app.open_path_replacing_single(path);
                 }
             }),
         );
