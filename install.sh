@@ -58,6 +58,7 @@ Exec="$bindir/esp" %F
 TryExec=$bindir/esp
 Icon=io.mdtool.MarkdownViewer
 Terminal=false
+StartupWMClass=Esp
 Categories=Utility;TextEditor;
 Keywords=markdown;md;csv;tsv;table;todo;todo.txt;dot;graphviz;graph;notes;editor;preview;mermaid;latex;
 MimeType=text/markdown;text/x-markdown;text/csv;text/tab-separated-values;text/vnd.graphviz;

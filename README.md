@@ -460,7 +460,9 @@ next to the executable (or `%TEMP%\ESP-startup.log`); it records the chosen data
 folder and any WebView2 error. `MDVIEW_DEBUG=1` also writes verbose shell
 diagnostics to `<data folder>\mdview.log`.
 
-## Package installer (macOS)
+## Package installers
+
+### macOS (.dmg)
 
 `dist/build.sh` builds the macOS disk image. It compiles the release binary,
 stages `ESP.app` with the web assets and icon, ad-hoc signs the bundle, and
@@ -477,6 +479,28 @@ Use `--out DIR` to write the artifact elsewhere. Set `CODESIGN_IDENTITY` to a
 Developer ID to sign for distribution, and `NOTARY_PROFILE` to a `notarytool`
 keychain profile to notarize and staple the dmg. Without them the app is
 ad-hoc signed, which is enough for local use but not for distribution.
+
+### Ubuntu / Debian (.deb)
+
+`dist/build-deb.sh` builds an installable Debian package. It compiles the
+release binary, stages the web assets, desktop icon, launcher entry and
+AppStream metadata under `/usr/share`, and writes
+`esp_<version>_<arch>.deb` to `dist/` (ignored by git). After installation,
+ESP appears with its name and icon in the application grid and software
+centre. Runtime dependencies are computed from the build host with
+`dpkg-shlibdeps` when `dpkg-dev` is installed, so build the package on the
+Ubuntu/Debian release you want to support.
+
+```bash
+sudo apt install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev
+./dist/build-deb.sh                 # esp_<version>_<arch>.deb
+./dist/build-deb.sh --no-build      # reuse target/release/esp
+sudo apt install ./dist/esp_2.2.0_amd64.deb
+```
+
+Use `--out DIR` to write the artifact elsewhere. `DEB_MAINTAINER` and
+`DEB_HOMEPAGE` override the generated package fields. Remove it with
+`sudo apt remove esp`.
 
 ## Keyboard shortcuts
 
