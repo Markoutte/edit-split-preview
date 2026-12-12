@@ -1,56 +1,32 @@
 #!/usr/bin/env bash
-# Universal packaging entry point for ESP.
+# Build ESP.app and package it as a compressed .dmg.
 #
-# Detects the host OS and builds the matching installer:
-#   macOS   -> ESP-<version>-macos-<arch>.dmg   (ESP.app inside)
-#   Linux   -> esp_<version>_<arch>.deb
-#   Windows -> ESP-<version>-windows-x64-setup.exe  (Inno Setup)
+# Run on macOS with Xcode Command Line Tools and Rust installed. The bundle is
+# staged in dist/.work/macos/; the disk image is written to dist/ (or --out).
 #
-# On macOS a Linux .deb can also be produced in Docker. Windows installers
-# must be built on Windows because the app links against the MSVC toolchain
-# and the installer is assembled by Inno Setup.
+# Signing:
+#   CODESIGN_IDENTITY   "Developer ID Application: ..." for distribution.
+#                       Defaults to "-" (ad-hoc), which is enough to launch a
+#                       locally built app but not for distribution.
+#   NOTARY_PROFILE      Optional notarytool keychain profile. When set, the dmg
+#                       is submitted and stapled. Requires CODESIGN_IDENTITY.
 #
 # Usage:
-#   ./dist/build.sh                 # build for the current host
-#   ./dist/build.sh macos           # build the .dmg (macOS host only)
-#   ./dist/build.sh linux           # build the .deb (Linux host, or Docker on macOS)
-#   ./dist/build.sh windows         # build the .exe installer (Windows host only)
-#   ./dist/build.sh all             # everything this host can build
-#
-# Options:
-#   --out DIR         write artifacts to DIR (default: this dist/ folder)
-#   --no-build        reuse target/release binaries instead of running cargo
-#   --universal       macOS: build a universal arm64 + x86_64 app
-#   --docker          macOS: force the Linux build to run in Docker
-#   -h, --help        show this help
-#
-# Artefacts are written into dist/ and ignored by git; the scripts themselves
-# are tracked.
+#   ./dist/build.sh [--out DIR] [--no-build] [--universal]
 set -euo pipefail
 
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 root="$(cd -- "$here/.." && pwd -P)"
 
 say() { printf '==> %s\n' "$*"; }
-warn() { printf 'warning: %s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
-usage() {
-  awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"
-}
-
-target=""
 out="$here"
 no_build=0
-universal=0
-want_docker=0
+universal="${MACOS_UNIVERSAL:-0}"
 
 while (($#)); do
   case "$1" in
-    macos|mac|darwin|dmg) target="macos" ;;
-    linux|deb) target="linux" ;;
-    windows|win|exe) target="windows" ;;
-    all) target="all" ;;
     --out)
       [[ $# -ge 2 ]] || die "--out needs a directory"
       out="$2"
@@ -58,131 +34,258 @@ while (($#)); do
       ;;
     --no-build) no_build=1 ;;
     --universal) universal=1 ;;
-    --docker) want_docker=1 ;;
-    -h|--help) usage; exit 0 ;;
-    *) die "unknown argument: $1 (try --help)" ;;
+    -h|--help)
+      awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"
+      exit 0
+      ;;
+    *) die "unknown argument: $1" ;;
   esac
   shift
 done
 
-case "$(uname -s)" in
-  Darwin) host="macos" ;;
-  Linux) host="linux" ;;
-  MINGW*|MSYS*|CYGWIN*) host="windows" ;;
-  *) die "unsupported host: $(uname -s)" ;;
-esac
+[[ "$(uname -s)" == "Darwin" ]] || die "the macOS .dmg must be built on macOS"
+command -v cargo >/dev/null 2>&1 || die "cargo was not found. Install Rust from https://rustup.rs first."
+command -v hdiutil >/dev/null 2>&1 || die "hdiutil was not found (part of macOS)"
+xcode-select -p >/dev/null 2>&1 || die "Xcode Command Line Tools were not found. Run: xcode-select --install"
 
-# `--docker` on its own means "build the Linux package in a container".
-if ((want_docker)) && [[ -z "$target" ]]; then
-  target="linux"
-fi
-[[ -n "$target" ]] || target="$host"
+version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -n 1)"
+[[ -n "$version" ]] || die "could not read the version from Cargo.toml"
 
 mkdir -p "$out"
 out="$(cd -- "$out" && pwd -P)"
 
-has_docker() {
-  command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1
-}
+host_arch="$(uname -m)"
+if ((universal)); then
+  targets=(aarch64-apple-darwin x86_64-apple-darwin)
+  arch_label="universal"
+else
+  case "$host_arch" in
+    arm64) targets=(aarch64-apple-darwin); arch_label="arm64" ;;
+    x86_64) targets=(x86_64-apple-darwin); arch_label="x86_64" ;;
+    *) die "unsupported macOS architecture: $host_arch" ;;
+  esac
+fi
 
-build_macos() {
-  local args=(--out "$out")
-  ((no_build)) && args+=(--no-build)
-  ((universal)) && args+=(--universal)
-  "$here/build-macos.sh" "${args[@]}"
-}
+work="$out/.work/macos"
+bundle="$work/ESP.app"
+dmg="$out/ESP-$version-macos-$arch_label.dmg"
 
-build_linux_native() {
-  local args=(--out "$out")
-  ((no_build)) && args+=(--no-build)
-  "$here/build-linux.sh" "${args[@]}"
-}
+say "ESP $version ($arch_label)"
 
-build_linux_docker() {
-  ((no_build)) && warn "--no-build is ignored for Docker builds"
-  "$here/build-linux-docker.sh" --out "$out"
-}
+# Keep the bundle compatible with macOS 11 Big Sur, as documented in README.
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
 
-build_windows() {
-  command -v cygpath >/dev/null 2>&1 || die "cygpath is required (run from Git Bash or MSYS2)"
-  local script out_win shell
-  script="$(cygpath -w "$here/build-windows.ps1")"
-  out_win="$(cygpath -w "$out")"
-  if command -v powershell.exe >/dev/null 2>&1; then
-    shell="powershell.exe"
-  elif command -v powershell >/dev/null 2>&1; then
-    shell="powershell"
+binaries=()
+for triple in "${targets[@]}"; do
+  built="$root/target/$triple/release/esp"
+  if ((no_build)); then
+    [[ -x "$built" ]] || die "--no-build was given but $built does not exist"
   else
-    die "PowerShell was not found; run dist\\build-windows.ps1 directly"
-  fi
-  local args=(-NoProfile -ExecutionPolicy Bypass -File "$script" -OutDir "$out_win")
-  ((no_build)) && args+=(-NoBuild)
-  "$shell" "${args[@]}"
-}
-
-summary() {
-  local found=0 f
-  for f in "$out"/*.dmg "$out"/*.deb "$out"/*.exe; do
-    [[ -e "$f" ]] || continue
-    found=1
-    say "artifact: $f"
-  done
-  ((found)) || warn "no artifacts were produced in $out"
-}
-
-case "$target" in
-  macos)
-    [[ "$host" == "macos" ]] || die "the macOS .dmg must be built on macOS (current host: $host)"
-    build_macos
-    ;;
-  linux)
-    if [[ "$host" == "linux" ]]; then
-      build_linux_native
-    elif [[ "$host" == "macos" ]]; then
-      if ((want_docker)) || has_docker; then
-        build_linux_docker
-      else
-        die "Docker is needed to build the .deb on macOS; start Docker Desktop or run this on Ubuntu"
-      fi
-    else
-      die "the Linux .deb must be built on Linux or in Docker on macOS (current host: $host)"
+    if ! rustup target list --installed 2>/dev/null | grep -qx "$triple"; then
+      command -v rustup >/dev/null 2>&1 || die "the Rust target $triple is not installed"
+      say "installing Rust target $triple"
+      rustup target add "$triple"
     fi
-    ;;
-  windows)
-    [[ "$host" == "windows" ]] || die "the Windows installer must be built on Windows (current host: $host)"
-    build_windows
-    ;;
-  all)
-    built=0
-    case "$host" in
-      macos)
-        build_macos
-        built=1
-        if ((want_docker)) || has_docker; then
-          build_linux_docker
-          built=1
-        else
-          warn "skipping the Linux .deb: start Docker Desktop or run ./dist/build.sh linux"
-        fi
-        warn "skipping the Windows installer: build it on Windows with dist\\build-windows.ps1"
-        ;;
-      linux)
-        build_linux_native
-        built=1
-        warn "skipping the macOS .dmg: build it on macOS with ./dist/build.sh macos"
-        warn "skipping the Windows installer: build it on Windows with dist\\build-windows.ps1"
-        ;;
-      windows)
-        build_windows
-        built=1
-        warn "skipping the macOS .dmg and Linux .deb: build them on their own platforms"
-        ;;
-    esac
-    ((built)) || die "nothing could be built on $host"
-    ;;
-  *)
-    die "unknown target: $target"
-    ;;
-esac
+    say "cargo build --release --target $triple"
+    cargo build --release --manifest-path "$root/Cargo.toml" --target "$triple"
+  fi
+  [[ -x "$built" ]] || die "the build did not produce $built"
+  binaries+=("$built")
+done
 
-summary
+rm -rf "$work"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$work/bin"
+
+if ((${#binaries[@]} > 1)); then
+  command -v lipo >/dev/null 2>&1 || die "lipo was not found"
+  say "creating a universal binary with lipo"
+  lipo -create -output "$work/bin/esp" "${binaries[@]}"
+else
+  cp "${binaries[0]}" "$work/bin/esp"
+fi
+install -m 755 "$work/bin/esp" "$bundle/Contents/MacOS/esp"
+
+say "staging ESP.app"
+cp -a "$root/assets" "$bundle/Contents/Resources/assets"
+if [[ -f "$root/assets/icon.icns" ]]; then
+  cp "$root/assets/icon.icns" "$bundle/Contents/Resources/AppIcon.icns"
+fi
+printf 'APPL????' > "$bundle/Contents/PkgInfo"
+
+cat > "$bundle/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>ESP</string>
+    <key>CFBundleDisplayName</key>
+    <string>ESP</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.mdtool.MarkdownViewer</string>
+    <key>CFBundleVersion</key>
+    <string>$version</string>
+    <key>CFBundleShortVersionString</key>
+    <string>$version</string>
+    <key>CFBundleExecutable</key>
+    <string>esp</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>11.0</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.productivity</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>MIT licensed</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsArbitraryLoads</key>
+        <true/>
+        <key>NSAllowsArbitraryLoadsInWebContent</key>
+        <true/>
+    </dict>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Markdown Document</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>net.daringfireball.markdown</string>
+            </array>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>md</string>
+                <string>markdown</string>
+                <string>mdown</string>
+                <string>mkd</string>
+                <string>mdx</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>CSV Document</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.comma-separated-values-text</string>
+            </array>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>csv</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>TSV Document</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.tab-separated-values-text</string>
+            </array>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>tsv</string>
+                <string>tab</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Plain Text Document</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.plain-text</string>
+            </array>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>txt</string>
+                <string>todo</string>
+                <string>todotxt</string>
+                <string>dot</string>
+                <string>gv</string>
+            </array>
+        </dict>
+    </array>
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>net.daringfireball.markdown</string>
+            <key>UTTypeDescription</key>
+            <string>Markdown Document</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.plain-text</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>md</string>
+                    <string>markdown</string>
+                    <string>mdown</string>
+                    <string>mkd</string>
+                    <string>mdx</string>
+                </array>
+            </dict>
+        </dict>
+    </array>
+</dict>
+</plist>
+PLIST
+
+plutil -lint "$bundle/Contents/Info.plist" >/dev/null
+
+say "signing ESP.app"
+sign_identity="${CODESIGN_IDENTITY:--}"
+if [[ "$sign_identity" == "-" ]]; then
+  codesign --force --deep --sign - "$bundle" >/dev/null
+else
+  codesign --force --deep --options runtime --timestamp \
+    --sign "$sign_identity" "$bundle"
+fi
+codesign --verify --deep --strict "$bundle"
+
+say "creating the disk image"
+rm -f "$dmg"
+stage="$work/dmg"
+rm -rf "$stage"
+mkdir -p "$stage"
+ditto "$bundle" "$stage/ESP.app"
+ln -s /Applications "$stage/Applications"
+hdiutil create -quiet -volname "ESP $version" -srcfolder "$stage" \
+  -fs HFS+ -format UDZO -ov "$dmg"
+
+if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+  [[ "$sign_identity" != "-" ]] || die "NOTARY_PROFILE requires CODESIGN_IDENTITY"
+  command -v xcrun >/dev/null 2>&1 || die "xcrun was not found"
+  say "notarizing the disk image"
+  xcrun notarytool submit "$dmg" --keychain-profile "$NOTARY_PROFILE" --wait
+  xcrun stapler staple "$dmg"
+fi
+
+say "built $dmg ($(du -h "$dmg" | cut -f1))"

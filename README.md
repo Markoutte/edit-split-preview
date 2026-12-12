@@ -448,35 +448,23 @@ next to the executable (or `%TEMP%\ESP-startup.log`); it records the chosen data
 folder and any WebView2 error. `MDVIEW_DEBUG=1` also writes verbose shell
 diagnostics to `<data folder>\mdview.log`.
 
-## Package installers
+## Package installer (macOS)
 
-`dist/` contains the release packaging pipeline. `dist/build.sh` is a universal
-entry point: it detects the host OS and builds the matching installer. Each
-platform keeps its own script because ESP links against native shell libraries.
-Build artifacts land in `dist/` and are ignored by git; the scripts and their
-configuration are tracked.
+`dist/build.sh` builds the macOS disk image. It compiles the release binary,
+stages `ESP.app` with the web assets and icon, ad-hoc signs the bundle, and
+wraps it in a compressed dmg. The disk image lands in `dist/` and is ignored by
+git; the build script is tracked.
 
 ```bash
-./dist/build.sh                 # native installer for this host
-./dist/build.sh macos           # ESP-<version>-macos-<arch>.dmg
-./dist/build.sh linux           # esp_<version>_<arch>.deb (Linux, or Docker on macOS)
-./dist/build.sh windows         # ESP-<version>-windows-x64-setup.exe (on Windows)
-./dist/build.sh all             # everything this host can build
+./dist/build.sh                 # ESP-<version>-macos-<arch>.dmg
+./dist/build.sh --universal     # arm64 + x86_64
+./dist/build.sh --no-build      # reuse target/<triple>/release/esp
 ```
 
-| Host | macOS `.dmg` | Linux `.deb` | Windows `.exe` |
-| --- | --- | --- | --- |
-| macOS | `dist/build-macos.sh` | Docker (`build-linux-docker.sh`) | not supported |
-| Ubuntu | not supported | `dist/build-linux.sh` | not supported |
-| Windows | not supported | not supported | `dist/build-windows.ps1` |
-
-Common options: `--out DIR` writes artifacts elsewhere, `--no-build` reuses
-`target/release`, and `--universal` builds a two-architecture macOS app. The
-macOS script ad-hoc signs the bundle by default; set `CODESIGN_IDENTITY` to a
-Developer ID and `NOTARY_PROFILE` to a `notarytool` keychain profile to sign
-and notarize a distributable disk image. The Windows installer is assembled by
-Inno Setup 6.3+ (`winget install JRSoftware.InnoSetup`) and is per-user by
-default, matching `install.ps1`.
+Use `--out DIR` to write the artifact elsewhere. Set `CODESIGN_IDENTITY` to a
+Developer ID to sign for distribution, and `NOTARY_PROFILE` to a `notarytool`
+keychain profile to notarize and staple the dmg. Without them the app is
+ad-hoc signed, which is enough for local use but not for distribution.
 
 ## Keyboard shortcuts
 

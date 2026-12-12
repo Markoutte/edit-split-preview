@@ -1,6 +1,0 @@
-# Keep the Docker build context small: the image only needs this Dockerfile.
-.work
-*.dmg
-*.deb
-*.exe
-*.zip
