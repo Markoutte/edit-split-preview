@@ -203,6 +203,7 @@ const chromeState = {
   active: 0,
   mode: 'split',
   kind: 'markdown',
+  image: false,
   hasDoc: false,
   hasPath: false,
   maximized: false,
@@ -289,8 +290,8 @@ function renderChrome() {
   if (mode) {
     mode.hidden =
       !chromeState.hasDoc ||
-      chromeState.kind === 'code' ||
-      chromeState.kind === 'binary';
+      ((chromeState.kind === 'code' || chromeState.kind === 'binary') &&
+        !chromeState.image);
   }
   document.querySelectorAll('.chrome-mode-btn').forEach((button) => {
     button.setAttribute('aria-pressed', String(button.dataset.mode === chromeState.mode));
@@ -308,6 +309,7 @@ function applyChromeState(data) {
   chromeState.active = Number(data.active) || 0;
   chromeState.mode = ['edit', 'split', 'preview'].includes(data.mode) ? data.mode : 'split';
   chromeState.kind = data.kind || 'markdown';
+  chromeState.image = data.image === true;
   chromeState.hasDoc = data.hasDoc === true;
   chromeState.hasPath = data.hasPath === true;
   chromeState.maximized = data.maximized === true;
@@ -491,6 +493,9 @@ const state = {
   binarySelection: null,
   binaryEditRequest: 0,
   binaryEditPending: null,
+  image: null,
+  imageSize: null,
+  imageError: '',
   previewSearch: null,
   previewSearchTimer: null,
   docProjectRoot: '',
@@ -5927,7 +5932,7 @@ function renderBinaryPreview() {
     error.className = 'binary-error';
     error.textContent = bin.error;
     view.appendChild(error);
-    dom.preview.replaceChildren(view);
+    binaryViewHost().replaceChildren(view);
     state.binaryDom = null;
     return;
   }
@@ -5937,7 +5942,7 @@ function renderBinaryPreview() {
     empty.className = 'binary-empty';
     empty.textContent = 'This file is empty.';
     view.appendChild(empty);
-    dom.preview.replaceChildren(view);
+    binaryViewHost().replaceChildren(view);
     state.binaryDom = null;
     return;
   }
@@ -5951,7 +5956,7 @@ function renderBinaryPreview() {
   windowElement.className = 'binary-window';
   scroll.appendChild(windowElement);
   view.appendChild(scroll);
-  dom.preview.replaceChildren(view);
+  binaryViewHost().replaceChildren(view);
 
   state.binaryDom = {
     scroll,
@@ -6065,6 +6070,10 @@ function renderHtmlPreview(source) {
 async function renderPreview(force, options) {
 
   if (!state.hasDoc) return;
+  if (state.image) {
+    renderImagePreview();
+    return;
+  }
   if (state.mode === 'edit' && !force) return;
 
   const token = ++state.renderToken;
@@ -6524,10 +6533,133 @@ function setupPreviewSearch() {
 }
 
 /* ------------------------------------------------------------------ *
+ * Image documents
+ * ------------------------------------------------------------------ */
+function imageFromPayload(value) {
+  if (!value || typeof value !== 'object' || !value.src) return null;
+  return {
+    src: String(value.src),
+    format: value.format ? String(value.format) : 'Image',
+    mime: value.mime ? String(value.mime) : '',
+    binary: value.binary !== false,
+    fileSize: Number(value.fileSize) || 0,
+    version: value.version == null ? '' : String(value.version),
+  };
+}
+
+function imageDisplaySrc(image) {
+  if (!image) return '';
+  if (!image.version) return image.src;
+  const separator = image.src.includes('?') ? '&' : '?';
+  return image.src + separator + 'v=' + encodeURIComponent(image.version);
+}
+
+// The hex view normally lives in the preview pane. For image documents it
+// belongs on the source side of Edit / Split, while the image is the preview.
+function binaryViewHost() {
+  if (state.kind === 'binary' && state.image && dom.binaryEditor) {
+    return dom.binaryEditor;
+  }
+  return dom.preview;
+}
+
+let imageView = null;
+
+function imageViewElement() {
+  if (imageView) return imageView;
+  const view = document.createElement('div');
+  view.className = 'image-document-view';
+  const img = document.createElement('img');
+  img.className = 'image-document-img';
+  img.alt = '';
+  img.draggable = false;
+  img.decoding = 'async';
+  const error = document.createElement('p');
+  error.className = 'image-error';
+  error.hidden = true;
+  view.append(img, error);
+  imageView = { view, img, error };
+
+  img.addEventListener('load', () => {
+    if (!state.image || img.dataset.key !== imageDisplaySrc(state.image)) return;
+    state.imageSize = { width: img.naturalWidth, height: img.naturalHeight };
+    state.imageError = '';
+    img.hidden = false;
+    error.hidden = true;
+    error.textContent = '';
+    updateStats();
+  });
+  img.addEventListener('error', () => {
+    if (!state.image || img.dataset.key !== imageDisplaySrc(state.image)) return;
+    state.imageSize = null;
+    state.imageError = 'Could not display this image';
+    img.hidden = true;
+    error.hidden = false;
+    error.textContent =
+      'This ' +
+      state.image.format +
+      ' image could not be displayed. Switch to Edit to view the ' +
+      (state.kind === 'binary' ? 'hex bytes' : 'source') +
+      '.';
+    updateStats();
+  });
+  return imageView;
+}
+
+function renderImagePreview() {
+  if (!state.image) return;
+  const { view, img, error } = imageViewElement();
+  if (dom.preview.firstElementChild !== view) dom.preview.replaceChildren(view);
+  const src = imageDisplaySrc(state.image);
+  if (img.dataset.key !== src) {
+    img.dataset.key = src;
+    img.hidden = false;
+    error.hidden = true;
+    error.textContent = '';
+    state.imageError = '';
+    state.imageSize = null;
+    img.src = src;
+  }
+  img.alt = state.image.format + ' image' + (state.docName ? ': ' + state.docName : '');
+  if (img.complete && img.naturalWidth) {
+    state.imageSize = { width: img.naturalWidth, height: img.naturalHeight };
+  }
+  updateStats();
+}
+
+function updateImageStatus() {
+  if (!state.image) return;
+  dom.statusRead.textContent = state.image.format;
+  if (state.mode === 'edit') return;
+  const dimensions = state.imageSize
+    ? formatCount(state.imageSize.width) + ' × ' + formatCount(state.imageSize.height)
+    : '';
+  const size = state.image.fileSize ? formatByteSize(state.image.fileSize) : '';
+  const stats = [dimensions, size].filter(Boolean).join(' · ');
+  dom.statusStats.textContent = stats;
+}
+
+function setupImageControls() {
+  if (dom.previewPane) {
+    dom.previewPane.addEventListener('keydown', (event) => {
+      if (!state.image || state.mode === 'edit') return;
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      if (!state.imageError && imageView && imageView.img) openViewer(imageView.img);
+    });
+  }
+}
+
+/* ------------------------------------------------------------------ *
  * Stats / dirty state
  * ------------------------------------------------------------------ */
 let statsTimer = null;
 function updateStats() {
+  updateStatsBase();
+  updateImageStatus();
+}
+
+function updateStatsBase() {
   if (!editor) return;
   if (state.kind === 'binary') {
     const bin = state.binary;
@@ -7282,6 +7414,7 @@ function setDocumentKind(kind) {
   document.body.classList.toggle('document-dot', isDot);
   document.body.classList.toggle('document-code', isCode);
   document.body.classList.toggle('document-binary', isBinary);
+  document.body.classList.toggle('document-image', !!state.image);
   document.body.classList.toggle('document-html', isHtml);
   if (dom.binaryControls) dom.binaryControls.hidden = !isBinary;
   if (isBinary && dom.binaryOffsetInput) {
@@ -7628,8 +7761,10 @@ function applyMode(mode, opts) {
   closeTodoDatePicker(false);
   const options = opts || {};
   if (!['edit', 'split', 'preview'].includes(mode)) mode = 'split';
-  if (state.kind === 'code') mode = 'edit';
-  else if (state.kind === 'binary') mode = 'preview';
+  if (!state.image) {
+    if (state.kind === 'code') mode = 'edit';
+    else if (state.kind === 'binary') mode = 'preview';
+  }
   if (mode === 'edit' && state.previewSearch && state.previewSearch.open) {
     closePreviewSearch();
   }
@@ -7642,15 +7777,37 @@ function applyMode(mode, opts) {
 
   window.requestAnimationFrame(() => {
     if (editor && state.kind !== 'code') editor.refresh();
+    if (state.image && state.kind === 'binary') {
+      if (mode === 'preview') {
+        if (state.binaryObserver) {
+          state.binaryObserver.disconnect();
+          state.binaryObserver = null;
+        }
+        if (state.binaryTimer) {
+          clearTimeout(state.binaryTimer);
+          state.binaryTimer = null;
+        }
+        state.binaryDom = null;
+      } else if (state.binary && !state.binaryDom) {
+        renderBinaryPreview();
+      }
+    }
     if (options.focus) {
-      if (state.kind === 'code' && dom.codeInput) dom.codeInput.focus();
+      if (state.image) {
+        if (mode !== 'edit') dom.previewPane.focus();
+        else if (state.kind === 'binary' && state.binaryDom && state.binaryDom.scroll) {
+          state.binaryDom.scroll.focus({ preventScroll: true });
+        } else if (state.kind === 'code' && dom.codeInput) {
+          dom.codeInput.focus();
+        }
+      } else if (state.kind === 'code' && dom.codeInput) dom.codeInput.focus();
       else if (mode === 'preview') dom.previewPane.focus();
       else if (editor) editor.focus();
     }
   });
 
-  if (state.hasDoc && mode !== 'edit') {
-    scheduleRender(true);
+  if (state.hasDoc) {
+    if (mode !== 'edit') scheduleRender(true);
     updateStats();
   }
   if (options.notify !== false) sendUiState();
@@ -10119,6 +10276,10 @@ function renderRecents(recents) {
  * ------------------------------------------------------------------ */
 function showWelcomeScreen() {
   if (state.hasDoc) return;
+  state.image = null;
+  state.imageSize = null;
+  state.imageError = '';
+  document.body.classList.remove('document-image');
   hideBreadcrumbs();
   closeJqPanel();
   closePreviewSearch();
@@ -10275,6 +10436,23 @@ window.mdtool = {
         showToast('Bytes updated', '', 1200);
       }
     }
+    if (Object.prototype.hasOwnProperty.call(data, 'image')) {
+      state.image = imageFromPayload(data.image);
+      if (state.image) {
+        state.imageSize = null;
+        state.imageError = '';
+        if (imageView) imageView.img.dataset.key = '';
+        if (state.mode !== 'edit') renderImagePreview();
+        // A late hex response must not build the hidden hex view when the
+        // document is showing only its image.
+        if (state.mode === 'preview') {
+          updateStats();
+          return;
+        }
+      } else {
+        document.body.classList.remove('document-image');
+      }
+    }
     if (state.binaryDom) updateBinaryView();
     else renderBinaryPreview();
     updateStats();
@@ -10368,6 +10546,12 @@ window.mdtool = {
                   : 'markdown';
     state.codeLanguage = data.language || 'text';
     state.codeEncoding = data.encoding || 'utf-8';
+    const previousImage = state.image;
+    state.image = imageFromPayload(data.image);
+    const sameImage = !!(state.image && previousImage && state.image.src === previousImage.src);
+    state.imageSize = null;
+    state.imageError = '';
+    if (imageView) imageView.img.dataset.key = '';
     if (kind === 'binary') {
       closeByteEditor();
       state.binary = binaryFromPayload(data);
@@ -10392,7 +10576,7 @@ window.mdtool = {
       state.binaryLoading = false;
     }
     const previousKind = state.kind;
-    if (kind === 'code' && previousKind !== 'code') {
+    if (kind === 'code' && previousKind !== 'code' && !state.image) {
       state.modeBeforeCode = state.mode;
     }
     if (!preserve) state.todoDraft = '';
@@ -10401,7 +10585,16 @@ window.mdtool = {
       state.todoDom = null;
     }
     setDocumentKind(kind);
-    if (kind === 'code') {
+    if (state.image) {
+      state.modeBeforeCode = null;
+      const openedAsText = previousKind === 'binary' && kind === 'code';
+      const nextMode = openedAsText
+        ? 'edit'
+        : preserve || sameImage
+          ? state.mode
+          : 'preview';
+      applyMode(nextMode, { persist: false, notify: false });
+    } else if (kind === 'code') {
       applyMode('edit', { persist: false, notify: false });
     } else if (kind === 'binary') {
       state.modeBeforeCode = null;
@@ -10468,7 +10661,7 @@ window.mdtool = {
 
     updateCursor();
     renderBreadcrumbs();
-    if (kind !== 'code' && state.mode !== 'edit') scheduleRender(true);
+    if ((state.image || kind !== 'code') && state.mode !== 'edit') scheduleRender(true);
 
     sendUiState();
     native.send('changed', { dirty: state.dirty });
@@ -10480,10 +10673,16 @@ window.mdtool = {
           window.requestAnimationFrame(() => hideDocumentLoading(load));
         });
         if (state.mode === 'edit' && dom.codeInput) dom.codeInput.focus();
+        else if (state.mode !== 'edit') dom.previewPane.focus();
         return;
       }
       if (kind === 'binary') {
-        dom.previewPane.focus();
+        if (state.mode !== 'preview' && !state.binaryDom) renderBinaryPreview();
+        if (state.mode === 'edit' && state.binaryDom && state.binaryDom.scroll) {
+          state.binaryDom.scroll.focus({ preventScroll: true });
+        } else {
+          dom.previewPane.focus();
+        }
         window.requestAnimationFrame(() => hideDocumentLoading(load));
         return;
       }
@@ -10535,6 +10734,19 @@ window.mdtool = {
         state.baseHref = data.baseHref;
         dom.base.href = data.baseHref;
       }
+    }
+    if (Object.prototype.hasOwnProperty.call(data, 'image')) {
+      state.image = imageFromPayload(data.image);
+      state.imageSize = null;
+      state.imageError = '';
+      if (imageView) imageView.img.dataset.key = '';
+      if (state.image) {
+        document.body.classList.add('document-image');
+        if (state.mode !== 'edit') renderImagePreview();
+      } else {
+        document.body.classList.remove('document-image');
+      }
+      updateStats();
     }
     renderBreadcrumbs();
 
@@ -10960,6 +11172,7 @@ function cacheDom() {
   dom.divider = document.getElementById('divider');
   dom.previewPane = document.getElementById('preview-pane');
   dom.preview = document.getElementById('preview');
+  dom.binaryEditor = document.getElementById('binary-editor');
   dom.previewSearch = document.getElementById('preview-search');
   dom.previewSearchInput = document.getElementById('preview-search-input');
   dom.previewSearchCount = document.getElementById('preview-search-count');
@@ -11111,6 +11324,7 @@ function boot() {
   setupCsvSettings();
   setupCodeControls();
   setupBinaryControls();
+  setupImageControls();
   setupByteEditor();
   setupJqTools();
   setupFontSettings();

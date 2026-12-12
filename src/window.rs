@@ -1444,7 +1444,7 @@ impl Window {
     }
 
     fn update_chrome_state(win: &SharedWindow) {
-        let (has_doc, has_path, kind) = {
+        let (has_doc, has_path, kind, path) = {
             let state = win.borrow();
             let Some(index) = state.notebook.current_page().map(|index| index as usize) else {
                 return;
@@ -1452,7 +1452,7 @@ impl Window {
             let Some(tab) = state.tabs.get(index) else {
                 return;
             };
-            (tab.has_doc, tab.path.is_some(), tab.kind)
+            (tab.has_doc, tab.path.is_some(), tab.kind, tab.path.clone())
         };
         let state = win.borrow();
         let read_only_binary = kind == "binary";
@@ -1470,7 +1470,8 @@ impl Window {
         state
             .save_button
             .set_sensitive(has_doc && !read_only_binary);
-        let show_modes = kind != "code" && !read_only_binary;
+        let image = path.as_deref().and_then(files::image_info).is_some();
+        let show_modes = image || (kind != "code" && !read_only_binary);
         state.mode_box.set_visible(show_modes);
         for button in state.mode_buttons.values() {
             button.set_visible(show_modes);
@@ -1672,6 +1673,7 @@ impl Window {
             "language": tab.language,
             "encoding": tab.encoding,
             "projectRoot": project_root.map(|path| path.to_string_lossy().into_owned()),
+            "image": tab.path.as_deref().and_then(files::image_payload),
         })
     }
 
@@ -1786,6 +1788,10 @@ impl Window {
         object.insert("language".to_string(), json!("text"));
         object.insert("encoding".to_string(), json!("utf-8"));
         object.insert("projectRoot".to_string(), json!(project_root));
+        object.insert(
+            "image".to_string(),
+            files::image_payload(&path).unwrap_or(Value::Null),
+        );
         Window::js_call_tab(
             win,
             id,
@@ -2643,6 +2649,7 @@ impl Window {
                 "kind": saved_kind,
                 "language": language,
                 "encoding": encoding,
+                "image": files::image_payload(path),
             })),
         );
         if !autosave {

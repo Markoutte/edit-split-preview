@@ -137,6 +137,11 @@ network access required.
   `<base>` for the page directory is added so relative images and stylesheets
   load, while in-page `#anchor` links still scroll inside the preview. HTML
   pages are editable and save like Markdown documents.
+- PNG, JPEG, GIF, WebP, BMP, ICO, TIFF, AVIF, HEIC/HEIF and SVG files open
+  with an image preview. Image documents keep the usual **Edit**, **Split** and
+  **Preview** switch: Preview shows the image, Edit shows its source (the code
+  editor for SVG, the editable hex view for raster formats), and Split shows
+  both side by side. The format name is shown at the right of the status bar.
 - Binary and other unsupported files open in a read-only hex preview instead of
   being rejected. It follows the layout of `hexyl` with an offset column, two
   groups of eight hex bytes, an ASCII panel and distinct colours for printable

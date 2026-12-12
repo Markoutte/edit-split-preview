@@ -352,6 +352,64 @@ pub fn looks_like_text_name(path: &Path) -> bool {
     )
 }
 
+/// A recognized still-image format. Raster formats are also opened in the hex
+/// viewer, so the UI can switch between the rendered image and its bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageInfo {
+    /// Short format name shown in the status bar, e.g. `PNG` or `SVG`.
+    pub format: &'static str,
+    pub mime: &'static str,
+    /// True when the format is binary and therefore has a hex view.
+    pub binary: bool,
+}
+
+/// Recognize an image from its extension. Content sniffing is deliberately not
+/// used: a misnamed text file should keep its normal editor.
+pub fn image_info(path: &Path) -> Option<ImageInfo> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    let (format, mime, binary) = match extension.as_str() {
+        "png" | "apng" => ("PNG", "image/png", true),
+        "jpg" | "jpeg" | "jpe" | "jfif" => ("JPEG", "image/jpeg", true),
+        "gif" => ("GIF", "image/gif", true),
+        "webp" => ("WebP", "image/webp", true),
+        "bmp" => ("BMP", "image/bmp", true),
+        "ico" => ("ICO", "image/x-icon", true),
+        "tif" | "tiff" => ("TIFF", "image/tiff", true),
+        "avif" => ("AVIF", "image/avif", true),
+        "heic" => ("HEIC", "image/heic", true),
+        "heif" => ("HEIF", "image/heif", true),
+        "svg" => ("SVG", "image/svg+xml", false),
+        _ => return None,
+    };
+    Some(ImageInfo {
+        format,
+        mime,
+        binary,
+    })
+}
+
+/// Web bridge payload for the image preview. `version` busts the image cache
+/// after saves and external reloads; `fileSize` supplies the status bar until
+/// the image reports its natural dimensions.
+pub fn image_payload(path: &Path) -> Option<serde_json::Value> {
+    let info = image_info(path)?;
+    let metadata = fs::metadata(path).ok();
+    let file_size = metadata.as_ref().map(|meta| meta.len()).unwrap_or(0);
+    let version = metadata
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis().to_string())
+        .unwrap_or_default();
+    Some(serde_json::json!({
+        "src": file_uri(path),
+        "format": info.format,
+        "mime": info.mime,
+        "binary": info.binary,
+        "fileSize": file_size,
+        "version": version,
+    }))
+}
+
 /// Cheap binary sniffing for files opened from the project tree.
 /// Cheap metadata signature for noticing that a file changed on disk.
 pub fn file_signature(path: &Path) -> Option<String> {
@@ -1070,6 +1128,25 @@ mod tests {
             assert_eq!(decoded, text, "encoding {encoding} did not round-trip");
             assert_eq!(detected, encoding);
         }
+    }
+
+    #[test]
+    fn image_extensions_are_classified() {
+        let png = image_info(Path::new("/tmp/photo.PNG")).unwrap();
+        assert_eq!(png.format, "PNG");
+        assert_eq!(png.mime, "image/png");
+        assert!(png.binary);
+
+        let svg = image_info(Path::new("/tmp/drawing.svg")).unwrap();
+        assert_eq!(svg.format, "SVG");
+        assert!(!svg.binary);
+
+        assert_eq!(
+            image_info(Path::new("/tmp/clip.webp")).unwrap().format,
+            "WebP"
+        );
+        assert_eq!(image_info(Path::new("/tmp/movie.mp4")), None);
+        assert_eq!(image_info(Path::new("/tmp/notes.md")), None);
     }
 
     #[test]

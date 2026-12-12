@@ -595,11 +595,16 @@ impl App {
             .map(|tab| tab.kind != "csv")
             .unwrap_or(true);
         backend::window_set_header_transparent(self.win, transparent_header);
+        let image_doc = self
+            .active_tab()
+            .and_then(|tab| tab.path.as_deref())
+            .and_then(files::image_info)
+            .is_some();
         let code_doc = self
             .active_tab()
             .map(|tab| tab.kind == "code" || tab.kind == "binary")
             .unwrap_or(false);
-        backend::window_set_mode_visible(self.win, !code_doc);
+        backend::window_set_mode_visible(self.win, !code_doc || image_doc);
         self.update_title();
         self.sync_shell_ui();
     }
@@ -643,6 +648,11 @@ impl App {
                 Some(tab) => (tab.has_doc, tab.path.is_some(), tab.dirty, tab.kind),
                 None => (false, false, false, "markdown"),
             };
+            let image = self
+                .active_tab()
+                .and_then(|tab| tab.path.as_deref())
+                .and_then(files::image_info)
+                .is_some();
             let payload = json!({
                 "tabs": tabs,
                 "active": if self.project.is_some() { 0 } else { self.active },
@@ -652,6 +662,7 @@ impl App {
                 "hasPath": has_path,
                 "dirty": dirty,
                 "kind": kind,
+                "image": image,
                 "inset": self.top_inset(),
                 "maximized": backend::window_is_maximized(self.win),
             });
@@ -781,6 +792,7 @@ impl App {
             "language": tab.language,
             "encoding": tab.encoding,
             "projectRoot": project_root.map(|path| path.to_string_lossy().into_owned()),
+            "image": tab.path.as_deref().and_then(files::image_payload),
         })
     }
 
@@ -877,6 +889,10 @@ impl App {
         object.insert("language".to_string(), json!("text"));
         object.insert("encoding".to_string(), json!("utf-8"));
         object.insert("projectRoot".to_string(), json!(project_root));
+        object.insert(
+            "image".to_string(),
+            files::image_payload(&path).unwrap_or(Value::Null),
+        );
         self.js_call(
             id,
             if initial { "loadDocument" } else { "hexData" },
@@ -1767,6 +1783,7 @@ impl App {
                     "kind": saved_kind,
                     "language": language,
                     "encoding": encoding,
+                    "image": files::image_payload(path),
                 })),
             );
         }
