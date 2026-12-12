@@ -11143,6 +11143,53 @@ function chooseNewDocument(kind) {
   native.send('new-request', { kind, text: currentText() });
 }
 
+function activeUndoEditor() {
+  if (companionFocused() && companionEditor) return companionEditor;
+  return editor;
+}
+
+function undoDocument() {
+  if (state.kind === 'code' && dom.codeInput) {
+    dom.codeInput.focus();
+    document.execCommand('undo');
+    return;
+  }
+  const active = document.activeElement;
+  if (
+    active &&
+    (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') &&
+    !active.closest('.CodeMirror')
+  ) {
+    document.execCommand('undo');
+    return;
+  }
+  const target = activeUndoEditor();
+  if (!target) return;
+  target.focus();
+  target.undo();
+}
+
+function redoDocument() {
+  if (state.kind === 'code' && dom.codeInput) {
+    dom.codeInput.focus();
+    document.execCommand('redo');
+    return;
+  }
+  const active = document.activeElement;
+  if (
+    active &&
+    (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') &&
+    !active.closest('.CodeMirror')
+  ) {
+    document.execCommand('redo');
+    return;
+  }
+  const target = activeUndoEditor();
+  if (!target) return;
+  target.focus();
+  target.redo();
+}
+
 window.mdtool = {
   init(payload) {
     const data = payload || {};
@@ -11663,37 +11710,11 @@ window.mdtool = {
   },
 
   undo() {
-    if (state.kind === 'code' && dom.codeInput) {
-      dom.codeInput.focus();
-      document.execCommand('undo');
-      return;
-    }
-    const active = document.activeElement;
-    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') &&
-        !active.closest('.CodeMirror')) {
-      document.execCommand('undo');
-      return;
-    }
-    if (!editor) return;
-    editor.focus();
-    editor.undo();
+    undoDocument();
   },
 
   redo() {
-    if (state.kind === 'code' && dom.codeInput) {
-      dom.codeInput.focus();
-      document.execCommand('redo');
-      return;
-    }
-    const active = document.activeElement;
-    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') &&
-        !active.closest('.CodeMirror')) {
-      document.execCommand('redo');
-      return;
-    }
-    if (!editor) return;
-    editor.focus();
-    editor.redo();
+    redoDocument();
   },
 
   selectAll() {
@@ -11920,6 +11941,22 @@ function setupKeyboard() {
 
     if (mod && !event.altKey) {
       const lower = key.toLowerCase();
+      if (lower === 'z') {
+        if (state.mode !== 'preview') {
+          const target = event.target;
+          const inCodeMirror = !!(
+            target &&
+            target.closest &&
+            target.closest('.CodeMirror')
+          );
+          if (inCodeMirror || !isTypingTarget(target)) {
+            event.preventDefault();
+            if (event.shiftKey) redoDocument();
+            else undoDocument();
+          }
+        }
+        return;
+      }
       if (lower === 'f') {
         const target = findShortcutTarget();
         if (target === 'preview') {
