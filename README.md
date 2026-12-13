@@ -445,6 +445,10 @@ file types.
 Remove it with `.\uninstall.cmd`. Your documents and the WebView2 profile are
 left untouched.
 
+For a packaged installation that appears in **Settings → Apps**, run
+`dist\ESP-<version>-windows-x64-setup.exe` instead; it installs for the current
+user without administrator rights. See [Windows (.exe)](#windows-exe).
+
 The installed app keeps its session, recent files and WebView2 profile under
 `%LOCALAPPDATA%\ESP` (falling back to `%APPDATA%\ESP`, `%TEMP%\ESP` or an
 `ESP-data` folder next to the executable if that location is not writable). Set
@@ -503,6 +507,64 @@ sudo apt install ./dist/esp_2.2.0_amd64.deb
 Use `--out DIR` to write the artifact elsewhere. `DEB_MAINTAINER` and
 `DEB_HOMEPAGE` override the generated package fields. Remove it with
 `sudo apt remove esp`.
+
+### Windows (.exe)
+
+`dist/build-windows.ps1` builds a single self-contained setup executable. It
+compiles the release binary, the setup stub and the packer that live in
+`src/bin/`, then packs `esp.exe`, the web assets and the licence into
+`ESP-<version>-windows-x64-setup.exe` in `dist/` (ignored by git). No installer
+toolkit takes part: the stub and the packer are Rust, the payload is one LZ4
+block, and the packer reads its own output back before it returns.
+
+Running the setup installs ESP for the current user, with no administrator
+rights:
+
+- `%LOCALAPPDATA%\Programs\ESP` receives `esp.exe`, `assets\`, the licence and
+  `uninstall.exe`.
+- An **ESP** entry appears in the Start Menu, and on the Desktop if asked.
+- ESP is listed under **Open with** for Markdown, CSV/TSV, todo.txt and
+  Graphviz files.
+- **Settings → Apps** shows ESP with its icon and version; its **Uninstall**
+  button runs the bundled uninstaller, which removes the files, the shortcuts
+  and the registry entries and leaves your documents and
+  `%LOCALAPPDATA%\ESP` alone.
+
+The wizard offers to change the install folder, warns when the WebView2 runtime
+is missing (that never blocks the install) and can start ESP when it is done.
+`%TEMP%\ESP-setup.log` records every step; set `ESP_SETUP_LOG` to write that log
+somewhere else.
+
+```powershell
+.\dist\build-windows.ps1                 # ESP-<version>-windows-x64-setup.exe
+.\dist\build-windows.ps1 -NoBuild        # reuse the existing binaries
+.\dist\build-windows.ps1 -OutDir D:\drop
+.\dist\ESP-2.2.0-windows-x64-setup.exe --silent          # unattended install
+.\dist\ESP-2.2.0-windows-x64-setup.exe --silent --dir D:\Apps\ESP
+& "$env:LOCALAPPDATA\Programs\ESP\uninstall.exe" --uninstall --silent
+```
+
+`--files-only` copies the payload without shortcuts, file associations or an
+uninstall entry; `--no-shortcuts` and `--no-associations` skip just those. A
+silent uninstall finishes before the command returns and removes every file it
+can; Windows deletes the uninstaller image and the empty folder at the next
+reboot, because a running program cannot delete its own executable. The
+uninstaller started from **Settings → Apps** works from a temporary copy and
+leaves nothing behind.
+
+If Windows denies access to the install folder, the setup says which folder was
+refused and offers to install to another one instead of stopping on an error
+dialog. A sandboxed shell can block writes outside its own workspace, so start
+the setup from Explorer or a normal terminal when the install fails with an
+access error.
+
+The setup is unsigned, so SmartScreen warns about a download. Sign it with your
+code-signing certificate before publishing:
+
+```powershell
+signtool sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 `
+    .\dist\ESP-2.2.0-windows-x64-setup.exe
+```
 
 ## Keyboard shortcuts
 
@@ -629,6 +691,16 @@ src/
     watch.rs       ReadDirectoryChangesW file watchers
     recents.rs     recent documents (%APPDATA%\ESP)
     mod.rs         Rust callbacks from the shell and thread-local app state
+  bin/
+    mkinstaller.rs       packs the Windows setup executable (build tool)
+    esp-setup/
+      main.rs            setup and uninstaller entry point, command line
+      archive.rs         manifest, payload and trailer of the setup file
+      lz4.rs             the block codec the payload is compressed with
+      install.rs         writing, rolling back and removing the installed files
+      winshell.rs        shortcuts, "Open with" and Settings > Apps registry
+      ui.rs              task dialogs, folder picker, WebView2 check
+      log.rs             %TEMP%\ESP-setup.log
 assets/
   index.html       UI shell (including the Windows header, tabs and window controls)
   styles.css       themes, typography and the Windows chrome
@@ -666,6 +738,10 @@ tools/
   click.ps1           clicks/drags inside the app window for UI checks
 install.ps1 / install.cmd         Windows installer (per user, no admin)
 uninstall.ps1 / uninstall.cmd     Windows uninstaller
+dist/
+  build.sh          macOS .dmg builder (run on macOS)
+  build-deb.sh      Debian .deb builder (run on Ubuntu/Debian)
+  build-windows.ps1 Windows setup builder (run on Windows)
 ```
 
 The three shells are independent but share the same web UI and the same
