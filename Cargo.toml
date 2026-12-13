@@ -10,20 +10,10 @@ build = "build.rs"
 name = "esp"
 path = "src/main.rs"
 
-# The Windows setup executable and its packer. Both are opt-in so a normal
-# build never compiles them: cargo build --release --features installer.
+# The MSI builder is opt-in so a normal build never compiles it:
+# cargo build --release --features installer.
 [features]
 installer = []
-
-[[bin]]
-name = "esp-setup"
-path = "src/bin/esp-setup/main.rs"
-required-features = ["installer"]
-
-[[bin]]
-name = "mkinstaller"
-path = "src/bin/mkinstaller.rs"
-required-features = ["installer"]
 
 [[bin]]
 name = "mkmsi"

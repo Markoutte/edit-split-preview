@@ -8,6 +8,7 @@
 mod cab;
 mod msi;
 mod package;
+mod ui;
 
 use std::fs;
 use std::path::{Path, PathBuf};

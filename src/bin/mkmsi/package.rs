@@ -407,8 +407,20 @@ impl Package {
         }
         database.insert("Property", &["Property", "Value"], |record| {
             set_string(record, 1, "SecureCustomProperties")?;
-            set_string(record, 2, &format!("{UPGRADE_PROPERTY};{DOWNGRADE_PROPERTY}"))
+
+            set_string(record, 2, &format!("{UPGRADE_PROPERTY};{DOWNGRADE_PROPERTY};REMOVE;REINSTALL;REINSTALLMODE;ESP_INSTALLDIR"))
         })?;
+        for (property, value) in [
+            ("ESP_INSTALLDIR", "INSTALLFOLDER"),
+            ("DefaultUIFont", "ESP_Font"),
+            ("ErrorDialog", "ErrorDlg"),
+        ] {
+            database.insert("Property", &["Property", "Value"], |record| {
+                set_string(record, 1, property)?;
+                set_string(record, 2, value)
+            })?;
+        }
+        crate::ui::add(&database)?;
 
         // Upgrades: detect any older package, and refuse a newer one.
         database.insert(
