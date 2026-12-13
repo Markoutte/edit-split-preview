@@ -25,6 +25,11 @@ name = "mkinstaller"
 path = "src/bin/mkinstaller.rs"
 required-features = ["installer"]
 
+[[bin]]
+name = "mkmsi"
+path = "src/bin/mkmsi/main.rs"
+required-features = ["installer"]
+
 # Platform-independent helpers (file I/O, HTML export, JSON bridge).
 [dependencies]
 base64 = "0.22"
@@ -57,6 +62,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Console",
     "Win32_System_DataExchange",
+    "Win32_System_ApplicationInstallationAndServicing",
     "Win32_System_IO",
     "Win32_System_LibraryLoader",
     "Win32_System_Ole",

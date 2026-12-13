@@ -1,30 +1,31 @@
 <#
 .SYNOPSIS
-    Build ESP and package it as a Windows installer (.exe).
+    Build ESP and package it as a Windows setup executable and an MSI.
 
 .DESCRIPTION
-    Compiles the release binary and the setup stub, then packs everything into
-    one self-contained executable with the repository's own packer
-    (src/bin/mkinstaller.rs): stub + LZ4 payload + manifest, with no WiX, no
-    NSIS and no other external tool.
+    Compiles the release binary and the packaging tools, then writes two
+    installers into dist/: a self-contained setup executable (stub + LZ4
+    payload) and a Windows Installer package (.msi) built through the Windows
+    Installer API. Both install ESP for the current user, without
+    administrator rights, and both are written by the programs in src/bin/.
 
-    The setup installs ESP for the current user under
-    %LOCALAPPDATA%\Programs\ESP, adds a Start Menu shortcut and lists ESP under
-    "Open with" for Markdown, CSV/TSV, todo.txt and Graphviz files, and puts an
-    ESP entry with an uninstaller in Settings > Apps. It does not need
-    administrator rights.
+    The setup installs ESP under %LOCALAPPDATA%\Programs\ESP, adds a Start Menu
+    shortcut and lists ESP under "Open with" for Markdown, CSV/TSV, todo.txt
+    and Graphviz files, and puts an ESP entry with an uninstaller in
+    Settings > Apps. The MSI does the same through Windows Installer, which
+    also handles its own uninstall.
 
-    The finished file is written to dist/ (or -OutDir) as
-    ESP-<version>-windows-x64-setup.exe. The packer reads its output back
-    before returning: the payload has to expand to exactly the files that went
-    in.
+    The finished files are written to dist/ (or -OutDir) as
+    ESP-<version>-windows-x64-setup.exe and ESP-<version>-windows-x64.msi. Both
+    packers read their output back before returning: every payload file has to
+    be in there.
 
 .PARAMETER OutDir
-    Directory for the finished setup. Defaults to dist/.
+    Directory for the finished installers. Defaults to dist/.
 
 .PARAMETER NoBuild
-    Reuse target\release\esp.exe, esp-setup.exe and mkinstaller.exe instead of
-    running cargo.
+    Reuse target\release\esp.exe, esp-setup.exe, mkinstaller.exe and mkmsi.exe
+    instead of running cargo.
 
 .EXAMPLE
     .\dist\build-windows.ps1
@@ -72,6 +73,7 @@ $target = Join-Path $root 'target\release'
 $built = Join-Path $target 'esp.exe'
 $stub = Join-Path $target 'esp-setup.exe'
 $packer = Join-Path $target 'mkinstaller.exe'
+$msiPacker = Join-Path $target 'mkmsi.exe'
 $assets = Join-Path $root 'assets'
 
 foreach ($required in @((Join-Path $assets 'index.html'), (Join-Path $root 'LICENSE'), (Join-Path $root 'THIRD_PARTY.md'))) {
@@ -104,8 +106,8 @@ if ($NoBuild) {
             Fail "cargo build failed with exit code $LASTEXITCODE"
         }
 
-        Say 'cargo build --release --features installer (setup stub and packer)'
-        & $cargoExe build --release --features installer --bin esp-setup --bin mkinstaller
+        Say 'cargo build --release --features installer (setup stub and packers)'
+        & $cargoExe build --release --features installer --bin esp-setup --bin mkinstaller --bin mkmsi
         if ($LASTEXITCODE -ne 0) {
             Fail "building the setup stub failed with exit code $LASTEXITCODE"
         }
@@ -114,7 +116,7 @@ if ($NoBuild) {
     }
 }
 
-foreach ($binary in @($built, $stub, $packer)) {
+foreach ($binary in @($built, $stub, $packer, $msiPacker)) {
     if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) {
         Fail "the build did not produce $binary"
     }
@@ -144,7 +146,28 @@ if ($LASTEXITCODE -ne 0) {
 $artifact = Get-Item -LiteralPath $setup
 $sizeMb = [math]::Round($artifact.Length / 1MB, 1)
 Say "built $setup ($sizeMb MB)"
+
+# --- Package the MSI --------------------------------------------------------
+$msi = Join-Path $OutDir "ESP-$version-windows-x64.msi"
+Say "packing the MSI for a per-user install"
+& $msiPacker `
+    --out $msi `
+    --exe $built `
+    --assets $assets `
+    --version $version `
+    --name 'ESP' `
+    --manufacturer 'ESP contributors' `
+    --extra (Join-Path $root 'LICENSE') `
+    --extra (Join-Path $root 'THIRD_PARTY.md')
+if ($LASTEXITCODE -ne 0) {
+    Fail "mkmsi failed with exit code $LASTEXITCODE"
+}
+
+$msiSize = [math]::Round((Get-Item -LiteralPath $msi).Length / 1MB, 1)
+Say "built $msi ($msiSize MB)"
 Write-Host ''
-Write-Host 'Run it to install ESP for the current user, or install silently with:'
+Write-Host 'Run the setup executable to install ESP for the current user, or install silently with:'
 Write-Host "  & '$setup' --silent"
-Write-Host 'Uninstall from Settings > Apps, or run the uninstaller in the install folder.'
+Write-Host 'The MSI installs the same files per user, without administrator rights:'
+Write-Host "  msiexec /i `"$msi`""
+Write-Host 'Uninstall from Settings > Apps, the MSI with msiexec /x, or the uninstaller in the install folder.'

@@ -5,6 +5,7 @@
 /dist/*.dmg
 /dist/*.deb
 /dist/*-setup.exe
+/dist/*.msi
 /dist/*.app/
 /dist/.work/
 

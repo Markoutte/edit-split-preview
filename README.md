@@ -446,8 +446,9 @@ Remove it with `.\uninstall.cmd`. Your documents and the WebView2 profile are
 left untouched.
 
 For a packaged installation that appears in **Settings → Apps**, run
-`dist\ESP-<version>-windows-x64-setup.exe` instead; it installs for the current
-user without administrator rights. See [Windows (.exe)](#windows-exe).
+`dist\ESP-<version>-windows-x64-setup.exe` or install
+`dist\ESP-<version>-windows-x64.msi`; both install for the current user without
+administrator rights. See [Windows (.exe)](#windows-exe).
 
 The installed app keeps its session, recent files and WebView2 profile under
 `%LOCALAPPDATA%\ESP` (falling back to `%APPDATA%\ESP`, `%TEMP%\ESP` or an
@@ -557,6 +558,23 @@ refused and offers to install to another one instead of stopping on an error
 dialog. A sandboxed shell can block writes outside its own workspace, so start
 the setup from Explorer or a normal terminal when the install fails with an
 access error.
+
+The script also writes `ESP-<version>-windows-x64.msi`: a Windows Installer
+package for the same per-user layout, authored through the Windows Installer
+API, so no MSI toolkit takes part either. Windows Installer creates and removes
+the files, the Start Menu shortcut and the "Open with" entries itself, which
+means the MSI needs no uninstaller of its own and shows up in **Settings → Apps**
+as a normal MSI product:
+
+```powershell
+msiexec /i .\dist\ESP-2.2.0-windows-x64.msi   # installs, no elevation
+msiexec /x .\dist\ESP-2.2.0-windows-x64.msi   # removes it again
+```
+
+The package is per user because its summary marks it as requiring no elevation;
+Windows Installer then installs into `%LOCALAPPDATA%` and writes `HKCU`
+entries. Its cabinet is stored uncompressed, so the MSI is larger than the setup
+executable.
 
 The setup is unsigned, so SmartScreen warns about a download. Sign it with your
 code-signing certificate before publishing:
@@ -693,6 +711,11 @@ src/
     mod.rs         Rust callbacks from the shell and thread-local app state
   bin/
     mkinstaller.rs       packs the Windows setup executable (build tool)
+    mkmsi/
+      main.rs            builds the .msi package (build tool)
+      msi.rs             MSI database authoring through the installer API
+      package.rs         the package tables: files, registry, sequences
+      cab.rs             the cabinet that carries the MSI payload
     esp-setup/
       main.rs            setup and uninstaller entry point, command line
       archive.rs         manifest, payload and trailer of the setup file
