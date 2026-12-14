@@ -57,11 +57,20 @@ if ($env:OS -ne 'Windows_NT') {
     Fail 'the Windows installer must be built on Windows'
 }
 
-$cargoToml = Get-Content -LiteralPath (Join-Path $root 'Cargo.toml') -Raw
-if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
-    Fail 'could not read the version from Cargo.toml'
+# Version precedence: ESP_VERSION, then the VERSION file, then Cargo.toml.
+$version = $env:ESP_VERSION
+$versionFile = Join-Path $root 'VERSION'
+if (-not $version -and (Test-Path -LiteralPath $versionFile)) {
+    $version = (Get-Content -LiteralPath $versionFile -Raw).Trim()
 }
-$version = $Matches[1]
+if (-not $version) {
+    $cargoToml = Get-Content -LiteralPath (Join-Path $root 'Cargo.toml') -Raw
+    if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') { $version = $Matches[1] }
+}
+if ($version) { $version = $version.TrimStart('v') }
+if (-not $version) {
+    Fail 'could not determine the version (ESP_VERSION, VERSION or Cargo.toml)'
+}
 
 $target = Join-Path $root 'target\release'
 $built = Join-Path $target 'esp.exe'
