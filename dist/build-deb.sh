@@ -56,8 +56,16 @@ if ((!no_build)); then
     || die "GTK 3 and WebKit2GTK 4.1 development headers are missing. On Ubuntu: sudo apt install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev"
 fi
 
-version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -n 1)"
-[[ -n "$version" ]] || die "could not read the version from Cargo.toml"
+# Version precedence: ESP_VERSION, then the VERSION file, then Cargo.toml.
+version="${ESP_VERSION:-}"
+if [[ -z "$version" && -f "$root/VERSION" ]]; then
+  version="$(tr -d '[:space:]' < "$root/VERSION")"
+fi
+if [[ -z "$version" ]]; then
+  version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -n 1)"
+fi
+version="${version#v}"
+[[ -n "$version" ]] || die "could not determine the version (ESP_VERSION, VERSION or Cargo.toml)"
 
 arch="$(dpkg --print-architecture)"
 [[ -n "$arch" ]] || die "could not determine the Debian architecture"

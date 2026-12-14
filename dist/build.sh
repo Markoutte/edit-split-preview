@@ -48,8 +48,16 @@ command -v cargo >/dev/null 2>&1 || die "cargo was not found. Install Rust from 
 command -v hdiutil >/dev/null 2>&1 || die "hdiutil was not found (part of macOS)"
 xcode-select -p >/dev/null 2>&1 || die "Xcode Command Line Tools were not found. Run: xcode-select --install"
 
-version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -n 1)"
-[[ -n "$version" ]] || die "could not read the version from Cargo.toml"
+# Version precedence: ESP_VERSION, then the VERSION file, then Cargo.toml.
+version="${ESP_VERSION:-}"
+if [[ -z "$version" && -f "$root/VERSION" ]]; then
+  version="$(tr -d '[:space:]' < "$root/VERSION")"
+fi
+if [[ -z "$version" ]]; then
+  version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -n 1)"
+fi
+version="${version#v}"
+[[ -n "$version" ]] || die "could not determine the version (ESP_VERSION, VERSION or Cargo.toml)"
 
 mkdir -p "$out"
 out="$(cd -- "$out" && pwd -P)"
