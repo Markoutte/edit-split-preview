@@ -107,6 +107,104 @@ pub struct Shell {
     icon: Option<HICON>,
     brush: Option<HBRUSH>,
     debug: bool,
+    dpi: u32,
+    geometry_generation: u64,
+    in_size_move: bool,
+}
+
+#[derive(Clone, Copy)]
+struct WindowGeometrySnapshot {
+    rect: RECT,
+    maximized: bool,
+    fullscreen: bool,
+    generation: u64,
+}
+
+impl WindowGeometrySnapshot {
+    fn capture(hwnd: HWND) -> Option<Self> {
+        unsafe {
+            let mut rect = RECT::default();
+            if GetWindowRect(hwnd, &mut rect).is_err() {
+                return None;
+            }
+            let (fullscreen, generation) =
+                with_shell(|shell| (shell.fullscreen.is_some(), shell.geometry_generation))?;
+            Some(Self {
+                rect,
+                maximized: IsZoomed(hwnd).as_bool(),
+                fullscreen,
+                generation,
+            })
+        }
+    }
+
+    fn restore(self, hwnd: HWND) {
+        if self.fullscreen {
+            return;
+        }
+        let shell_state = with_shell(|shell| {
+            (
+                shell.fullscreen.is_some(),
+                shell.geometry_generation,
+                shell.in_size_move,
+            )
+        });
+        let Some((fullscreen, generation, in_size_move)) = shell_state else {
+            return;
+        };
+        if fullscreen || in_size_move || generation != self.generation {
+            return;
+        }
+        unsafe {
+            let maximized = IsZoomed(hwnd).as_bool();
+            if maximized != self.maximized {
+                let _ = ShowWindow(
+                    hwnd,
+                    if self.maximized {
+                        SW_MAXIMIZE
+                    } else {
+                        SW_RESTORE
+                    },
+                );
+                if !self.maximized {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        self.rect.left,
+                        self.rect.top,
+                        self.rect.right - self.rect.left,
+                        self.rect.bottom - self.rect.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                return;
+            }
+            if self.maximized {
+                return;
+            }
+            let mut current = RECT::default();
+            if GetWindowRect(hwnd, &mut current).is_err() {
+                return;
+            }
+            if current.left == self.rect.left
+                && current.top == self.rect.top
+                && current.right == self.rect.right
+                && current.bottom == self.rect.bottom
+            {
+                return;
+            }
+            debug_log("restoring window geometry after new WebView2 controller");
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                self.rect.left,
+                self.rect.top,
+                self.rect.right - self.rect.left,
+                self.rect.bottom - self.rect.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
 }
 
 /* ------------------------------------------------------------------------- *
@@ -310,6 +408,9 @@ pub fn create_window(win: u64) {
             icon: None,
             brush: Some(brush),
             debug,
+            dpi: GetDpiForWindow(hwnd).max(96),
+            geometry_generation: 0,
+            in_size_move: false,
         };
         SHELL.with(|slot| *slot.borrow_mut() = Some(shell));
         if debug_enabled() {
@@ -452,6 +553,7 @@ fn start_tab(id: u64, config: TabConfig) {
         with_shell(|shell| shell.pending.insert(id, config));
         return;
     };
+    let geometry = WindowGeometrySnapshot::capture(hwnd);
     let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
         move |result, controller| {
             match (result, controller) {
@@ -459,7 +561,7 @@ fn start_tab(id: u64, config: TabConfig) {
                     if debug {
                         eprintln!("mdview: web view for tab {id} created");
                     }
-                    install_tab(hwnd, id, controller, config, debug)
+                    install_tab(hwnd, id, controller, config, debug, geometry)
                 }
                 (result, _) => {
                     eprintln!("mdview: web view for tab {id} failed: {result:?}");
@@ -618,6 +720,7 @@ fn install_tab(
     controller: ICoreWebView2Controller,
     config: TabConfig,
     debug: bool,
+    geometry: Option<WindowGeometrySnapshot>,
 ) {
     unsafe {
         let mut client = RECT::default();
@@ -741,6 +844,9 @@ fn install_tab(
             if let Err(error) = navigate_with.Navigate(PCWSTR(uri.as_ptr())) {
                 crate::windows::on_tab_failed(1, id, &format!("Navigation failed: {error}"));
             }
+        }
+        if let Some(geometry) = geometry {
+            geometry.restore(hwnd);
         }
     }
 }
@@ -1634,19 +1740,56 @@ unsafe extern "system" fn window_proc(
             }
             LRESULT(0)
         }
+        WM_ENTERSIZEMOVE => {
+            with_shell(|shell| shell.in_size_move = true);
+            DefWindowProcW(hwnd, message, wparam, lparam)
+        }
         WM_EXITSIZEMOVE => {
+            with_shell(|shell| {
+                shell.in_size_move = false;
+                shell.geometry_generation = shell.geometry_generation.wrapping_add(1);
+            });
             save_current_window_size(hwnd);
             LRESULT(0)
         }
         WM_DPICHANGED => {
+            let new_dpi = ((wparam.0 >> 16) & 0xffff) as u32;
+            let old_dpi = with_shell(|shell| shell.dpi).unwrap_or(0);
+            if new_dpi == 0 || new_dpi == old_dpi {
+                // Creating an additional WebView2 controller can cause Windows to
+                // re-send the current DPI. Treat that as a no-op instead of moving
+                // or resizing the window.
+                debug_log(&format!(
+                    "ignored duplicate WM_DPICHANGED dpi={new_dpi} (stored={old_dpi})"
+                ));
+                with_shell(|shell| shell.resize_webviews());
+                return LRESULT(0);
+            }
             let suggested = *(lparam.0 as *const RECT);
+            let mut current = RECT::default();
+            let (width, height) = if GetWindowRect(hwnd, &mut current).is_ok() && old_dpi >= 96 {
+                let scale = new_dpi as f64 / old_dpi as f64;
+                (
+                    ((current.right - current.left) as f64 * scale).round() as i32,
+                    ((current.bottom - current.top) as f64 * scale).round() as i32,
+                )
+            } else {
+                (
+                    suggested.right - suggested.left,
+                    suggested.bottom - suggested.top,
+                )
+            };
+            with_shell(|shell| {
+                shell.dpi = new_dpi;
+                shell.geometry_generation = shell.geometry_generation.wrapping_add(1);
+            });
             let _ = SetWindowPos(
                 hwnd,
                 None,
                 suggested.left,
                 suggested.top,
-                suggested.right - suggested.left,
-                suggested.bottom - suggested.top,
+                width,
+                height,
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
             with_shell(|shell| shell.resize_webviews());
