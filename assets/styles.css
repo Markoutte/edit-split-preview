@@ -1247,6 +1247,56 @@ body.mode-edit .CodeMirror-lines {
 .CodeMirror-gutters { border: 0; background: transparent; }
 .CodeMirror-matchingbracket { color: var(--accent) !important; text-decoration: underline; }
 .CodeMirror-matchingtag { background: var(--selection); }
+.cm-s-mdtool .mdv-syntax-error {
+  text-decoration: underline wavy var(--danger);
+  text-decoration-skip-ink: none;
+  text-underline-offset: 2px;
+}
+
+.editor-suggest {
+  position: fixed;
+  z-index: 260;
+  min-width: 170px;
+  max-width: 330px;
+  max-height: 230px;
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+  font-family: var(--font-ui);
+  font-size: 12px;
+}
+.editor-suggest[hidden] { display: none; }
+.editor-suggest-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+  padding: 5px 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.editor-suggest-item:hover,
+.editor-suggest-item.is-active { background: var(--bg-hover); }
+.editor-suggest-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.editor-suggest-kind {
+  flex-shrink: 0;
+  color: var(--text-faint);
+  font-size: 10.5px;
+}
 
 /* Markdown token colours */
 .cm-s-mdtool .cm-header { color: var(--text); font-weight: 700; }
@@ -1352,6 +1402,17 @@ body.mode-preview #preview { max-width: 860px; padding-top: 56px; }
 .markdown-body strong { font-weight: 650; }
 .markdown-body em { font-style: italic; }
 .markdown-body del { color: var(--text-dim); }
+.markdown-body u { text-decoration: underline; text-underline-offset: 0.14em; }
+.markdown-body sub,
+.markdown-body sup { font-size: 0.75em; line-height: 0; }
+.markdown-body [align="center"] { text-align: center; }
+.markdown-body [align="right"] { text-align: right; }
+.markdown-body [align="left"] { text-align: left; }
+.markdown-body img[align="center"] {
+  display: block;
+  margin-left: auto;
+  margin-right: auto;
+}
 
 .markdown-body ul,
 .markdown-body ol { padding-left: 1.55em; }
@@ -1483,6 +1544,47 @@ body.mode-preview #preview { max-width: 860px; padding-top: 56px; }
   color: inherit;
   border-radius: 3px;
   padding: 0 0.15em;
+}
+
+.syntax-issues {
+  margin: 0 0 1.1em;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--danger) 48%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--danger) 6%, transparent);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.syntax-issues-title {
+  margin-bottom: 5px;
+  color: var(--danger);
+  font-weight: 650;
+}
+.syntax-issues-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 3px;
+}
+.syntax-issues-list button {
+  display: block;
+  width: 100%;
+  padding: 2px 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.syntax-issues-list button:hover { color: var(--text); text-decoration: underline; }
+.syntax-issues-more {
+  margin-top: 4px;
+  color: var(--text-faint);
+  font-size: 11px;
 }
 html[data-theme="dark"] .markdown-body mark {
   background: color-mix(in srgb, #b28a1b 45%, transparent);

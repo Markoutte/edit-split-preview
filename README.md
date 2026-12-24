@@ -63,6 +63,15 @@ network access required.
   (inline/display math) — inserts the closing character automatically, and
   typing a formatting character with text selected wraps the selection instead
   of replacing it.
+- HTML and inline-style autocomplete in the Markdown editor: typing after `<`
+  suggests known tags, typing an attribute suggests supported attributes, and
+  inside `style="…"` it suggests allowed CSS properties and their values.
+  <kbd>Ctrl</kbd> <kbd>Space</kbd> opens suggestions on demand; <kbd>↑</kbd> /
+  <kbd>↓</kbd> and <kbd>Enter</kbd>/<kbd>Tab</kbd> accept.
+- Simple HTML/style syntax checking underlines unknown tags, typos in
+  attributes (for example `sylle` → `style`), unclosed tags, unknown or invalid
+  style declarations, and shows a clickable issue list at the top of the
+  preview.
 - Add tasks directly in the todo.txt preview. Click a task's text, priority,
   dates or any `+project` / `@context` / `key:value` chip to change it, or use
   the **+ tag** button and the delete button on each row. Date labels and
@@ -611,8 +620,13 @@ launches.
   as `\$`.
 - **Local links:** relative `.md`, `.markdown`, `.mdx`, `.txt`, `.csv`, `.tsv`
   and `.tab` links open in the app. Other links open with the system handler.
-- **HTML:** inline HTML is supported but sanitised with DOMPurify. Scripts,
-  event handlers and `style` attributes are removed.
+- **HTML:** inline HTML passes through and is sanitised with DOMPurify.
+  Markdown.org's formatting tags work: `<u>`, `<mark>`, `<kbd>`, `<sub>`,
+  `<sup>`, `<details>`/`<summary>`, `<img width>` and `align="center"`.
+  A safe subset of inline `style` (colour, background colour, font weight/style/
+  size/family, text decoration/alignment, vertical alignment, line height and
+  letter spacing) is kept. Scripts, event handlers, `<style>` blocks and unsafe
+  CSS values such as `url(...)` are removed.
 - Front matter (`---` at the top of a file with `key: value` entries) is not
   rendered.
 

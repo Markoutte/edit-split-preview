@@ -716,6 +716,7 @@ async function ensureMarkdownLibs() {
 
 async function ensurePurify() {
   if (!window.DOMPurify) await loadScript(ASSET_BASE + 'vendor/purify.min.js');
+  installPurifyHooks();
 }
 
 let vizInstancePromise = null;
@@ -4045,11 +4046,1000 @@ function handleTodoPreviewChange(event) {
  * ------------------------------------------------------------------ */
 const SANITIZE_CONFIG = {
   ADD_TAGS: ['input'],
-  ADD_ATTR: ['target', 'rel', 'align', 'checked', 'disabled', 'type', 'data-math-index'],
+  ADD_ATTR: ['target', 'rel', 'align', 'checked', 'disabled', 'type', 'data-math-index', 'style'],
   FORBID_TAGS: ['style', 'form', 'iframe', 'object', 'embed', 'base', 'meta', 'link', 'script'],
-  FORBID_ATTR: ['style'],
   ALLOW_DATA_ATTR: true,
 };
+
+// Inline styles in Markdown are limited to presentation properties that make
+// sense in prose. Values are still checked by the browser's CSS parser.
+const PREVIEW_STYLE_KEYS = [
+  'color',
+  'background',
+  'background-color',
+  'font-weight',
+  'font-style',
+  'font-size',
+  'font-family',
+  'text-align',
+  'text-decoration',
+  'text-decoration-color',
+  'text-decoration-line',
+  'text-decoration-style',
+  'text-decoration-thickness',
+  'vertical-align',
+  'line-height',
+  'letter-spacing',
+];
+const PREVIEW_STYLE_PROPERTIES = new Set(PREVIEW_STYLE_KEYS);
+const PREVIEW_STYLE_UNSAFE =
+  /(?:url|expression|javascript|@import|var|env|attr|image-set|cross-fade|element)\s*[\(:]|\\\\/i;
+let previewStyleScratch = null;
+let allowPreviewStyles = false;
+let purifyHooksInstalled = false;
+
+function sanitizeMarkdownStyle(value) {
+  const raw = String(value || '');
+  if (!raw.trim() || PREVIEW_STYLE_UNSAFE.test(raw)) return '';
+  const scratch =
+    previewStyleScratch || (previewStyleScratch = document.createElement('span'));
+  scratch.style.cssText = raw;
+  const kept = [];
+  for (let i = 0; i < scratch.style.length; i++) {
+    const prop = scratch.style.item(i).toLowerCase();
+    if (!PREVIEW_STYLE_PROPERTIES.has(prop)) continue;
+    const val = scratch.style.getPropertyValue(prop).trim();
+    if (!val || PREVIEW_STYLE_UNSAFE.test(val)) continue;
+    if (typeof CSS !== 'undefined' && CSS.supports && !CSS.supports(prop, val)) continue;
+    kept.push(`${prop}: ${val}`);
+  }
+  scratch.style.cssText = '';
+  return kept.join('; ');
+}
+
+function installPurifyHooks() {
+  if (purifyHooksInstalled || !window.DOMPurify) return;
+  purifyHooksInstalled = true;
+  window.DOMPurify.addHook('uponSanitizeAttribute', (node, data) => {
+    if (!allowPreviewStyles || data.attrName !== 'style') return;
+    const clean = sanitizeMarkdownStyle(data.attrValue);
+    if (clean) data.attrValue = clean;
+    else data.keepAttr = false;
+  });
+}
+
+/* ------------------------------------------------------------------ *
+ * Markdown HTML / style syntax hints and validation
+ * ------------------------------------------------------------------ */
+const HTML_TAG_SUGGESTIONS = [
+  'span', 'u', 'mark', 'kbd', 'sub', 'sup', 'details', 'summary', 'img',
+  'div', 'p', 'br', 'a', 'strong', 'em', 'code', 'pre', 'blockquote',
+  'del', 'ins', 'small', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol',
+  'li', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'center',
+  'figure', 'figcaption', 'hr', 'section', 'article', 'header', 'footer',
+  'aside', 'main', 'nav', 'dl', 'dt', 'dd', 'label', 'button', 'input',
+  'textarea', 'select', 'option', 'time', 'abbr', 'cite', 'q', 's', 'samp',
+  'var', 'b', 'i', 'bdi', 'bdo', 'canvas', 'caption', 'col', 'colgroup',
+  'data', 'datalist', 'dialog', 'fieldset', 'form', 'iframe', 'legend',
+  'map', 'menu', 'meter', 'object', 'optgroup', 'output', 'picture',
+  'progress', 'ruby', 'rt', 'rp', 'source', 'style', 'template', 'track',
+  'video', 'audio', 'wbr', 'script', 'embed', 'base', 'link', 'meta',
+  'svg', 'path', 'circle', 'rect', 'line', 'polyline', 'polygon', 'text',
+  'g', 'defs', 'use', 'symbol', 'marker', 'clipPath', 'linearGradient',
+  'radialGradient', 'stop',
+];
+const HTML_TAG_SET = new Set(HTML_TAG_SUGGESTIONS.map((tag) => tag.toLowerCase()));
+const HTML_FORBIDDEN_TAGS = new Set([
+  'style', 'form', 'iframe', 'object', 'embed', 'base', 'meta', 'link',
+  'script',
+]);
+const HTML_VOID_TAGS = new Set([
+  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link',
+  'meta', 'param', 'source', 'track', 'wbr',
+]);
+const HTML_OPTIONAL_CLOSE_TAGS = new Set([
+  'p', 'li', 'dt', 'dd', 'tr', 'td', 'th', 'thead', 'tbody', 'tfoot',
+  'option', 'colgroup',
+]);
+const HTML_SKIP_ATTR_TAGS = new Set([
+  'svg', 'path', 'circle', 'rect', 'line', 'polyline', 'polygon', 'text',
+  'g', 'defs', 'use', 'symbol', 'marker', 'clippath', 'lineargradient',
+  'radialgradient', 'stop', 'math',
+]);
+
+const HTML_GLOBAL_ATTRIBUTES = [
+  'style', 'class', 'title', 'id', 'align', 'dir', 'lang', 'hidden',
+  'role', 'tabindex',
+];
+const HTML_TAG_ATTRIBUTES = {
+  a: ['href', 'target', 'rel', 'download', 'hreflang', 'type', 'name'],
+  area: ['alt', 'coords', 'href', 'shape', 'target', 'rel'],
+  audio: ['src', 'controls', 'loop', 'muted', 'autoplay', 'preload'],
+  blockquote: ['cite'],
+  button: ['type', 'name', 'value', 'disabled', 'form'],
+  col: ['span', 'width'],
+  colgroup: ['span'],
+  data: ['value'],
+  del: ['cite', 'datetime'],
+  details: ['open'],
+  dialog: ['open'],
+  fieldset: ['disabled', 'form', 'name'],
+  form: ['action', 'method', 'target', 'name'],
+  img: ['src', 'alt', 'width', 'height', 'loading', 'decoding', 'srcset', 'sizes', 'usemap', 'border'],
+  input: ['type', 'name', 'value', 'placeholder', 'checked', 'disabled', 'readonly', 'required', 'min', 'max', 'step', 'pattern', 'size', 'maxlength', 'minlength', 'accept', 'multiple', 'autocomplete', 'autofocus', 'form'],
+  ins: ['cite', 'datetime'],
+  label: ['for'],
+  li: ['value'],
+  map: ['name'],
+  meter: ['value', 'min', 'max', 'low', 'high', 'optimum'],
+  ol: ['start', 'reversed', 'type'],
+  optgroup: ['label', 'disabled'],
+  option: ['value', 'selected', 'disabled', 'label'],
+  output: ['for', 'form', 'name'],
+  progress: ['value', 'max'],
+  q: ['cite'],
+  select: ['name', 'disabled', 'multiple', 'size', 'required', 'autocomplete', 'autofocus', 'form'],
+  source: ['src', 'type', 'media', 'srcset', 'sizes'],
+  table: ['border', 'cellpadding', 'cellspacing', 'width', 'summary'],
+  td: ['colspan', 'rowspan', 'headers', 'scope', 'abbr', 'valign', 'width', 'height', 'nowrap'],
+  textarea: ['name', 'rows', 'cols', 'placeholder', 'disabled', 'readonly', 'required', 'maxlength', 'minlength', 'wrap', 'autocomplete', 'autofocus', 'form'],
+  th: ['colspan', 'rowspan', 'headers', 'scope', 'abbr', 'valign', 'width', 'height', 'nowrap'],
+  time: ['datetime'],
+  track: ['src', 'kind', 'srclang', 'label', 'default'],
+  video: ['src', 'controls', 'poster', 'width', 'height', 'loop', 'muted', 'autoplay', 'preload'],
+};
+const HTML_BOOLEAN_ATTRS = new Set(['hidden', 'open', 'checked', 'disabled', 'readonly', 'required', 'multiple', 'selected', 'reversed', 'controls', 'loop', 'muted', 'autoplay', 'default', 'nowrap']);
+const HTML_ATTR_VALUES = {
+  align: ['left', 'center', 'right', 'justify', 'top', 'middle', 'bottom'],
+  dir: ['ltr', 'rtl', 'auto'],
+  target: ['_blank', '_self', '_parent', '_top'],
+  loading: ['lazy', 'eager'],
+  decoding: ['sync', 'async', 'auto'],
+  type: ['text', 'checkbox', 'radio', 'submit', 'button', 'hidden', 'number', 'email', 'search', 'password', 'range'],
+  scope: ['row', 'col', 'rowgroup', 'colgroup'],
+  autocomplete: ['on', 'off'],
+  method: ['get', 'post'],
+};
+
+const CSS_COLOR_VALUES = [
+  'red', 'blue', 'green', 'teal', 'navy', 'orange', 'purple', 'gray',
+  'black', 'white', 'transparent', 'currentColor', 'rgb(0, 0, 0)',
+  'rgba(0, 0, 0, 0.5)', 'hsl(0, 0%, 0%)', '#c0392b', '#000000', '#ffffff',
+  'silver', 'maroon', 'fuchsia', 'lime', 'olive', 'yellow', 'aqua',
+  'aliceblue', 'antiquewhite', 'aquamarine', 'azure', 'beige', 'bisque',
+  'blanchedalmond', 'blueviolet', 'brown', 'burlywood', 'cadetblue',
+  'chartreuse', 'chocolate', 'coral', 'cornflowerblue', 'cornsilk',
+  'crimson', 'cyan', 'darkblue', 'darkcyan', 'darkgoldenrod', 'darkgray',
+  'darkgreen', 'darkkhaki', 'darkmagenta', 'darkolivegreen', 'darkorange',
+  'darkorchid', 'darkred', 'darksalmon', 'darkseagreen', 'darkslateblue',
+  'darkslategray', 'darkturquoise', 'darkviolet', 'deeppink', 'deepskyblue',
+  'dimgray', 'dodgerblue', 'firebrick', 'floralwhite', 'forestgreen',
+  'gainsboro', 'ghostwhite', 'gold', 'goldenrod', 'greenyellow', 'honeydew',
+  'hotpink', 'indianred', 'indigo', 'ivory', 'khaki', 'lavender',
+  'lavenderblush', 'lawngreen', 'lemonchiffon', 'lightblue', 'lightcoral',
+  'lightcyan', 'lightgoldenrodyellow', 'lightgray', 'lightgreen', 'lightpink',
+  'lightsalmon', 'lightseagreen', 'lightskyblue', 'lightslategray',
+  'lightsteelblue', 'lightyellow', 'limegreen', 'linen', 'magenta',
+  'mediumaquamarine', 'mediumblue', 'mediumorchid', 'mediumpurple',
+  'mediumseagreen', 'mediumslateblue', 'mediumspringgreen',
+  'mediumturquoise', 'mediumvioletred', 'midnightblue', 'mintcream',
+  'mistyrose', 'moccasin', 'navajowhite', 'oldlace', 'olivedrab',
+  'orangered', 'orchid', 'palegoldenrod', 'palegreen', 'paleturquoise',
+  'palevioletred', 'papayawhip', 'peachpuff', 'peru', 'pink', 'plum',
+  'powderblue', 'rebeccapurple', 'rosybrown', 'royalblue', 'saddlebrown',
+  'salmon', 'sandybrown', 'seagreen', 'seashell', 'sienna', 'skyblue',
+  'slateblue', 'slategray', 'snow', 'springgreen', 'steelblue', 'tan',
+  'thistle', 'tomato', 'turquoise', 'violet', 'wheat', 'whitesmoke',
+  'yellowgreen',
+];
+const CSS_VALUE_SUGGESTIONS = {
+  color: CSS_COLOR_VALUES,
+  'background-color': CSS_COLOR_VALUES,
+  background: ['none', ...CSS_COLOR_VALUES],
+  'font-weight': ['normal', 'bold', 'bolder', 'lighter', '100', '200', '300', '400', '500', '600', '700', '800', '900'],
+  'font-style': ['normal', 'italic', 'oblique'],
+  'font-size': ['medium', 'small', 'large', 'x-small', 'smaller', 'larger', '12px', '14px', '16px', '18px', '20px', '24px', '0.8em', '0.9em', '1em', '1.2em', '1.5em', '2em'],
+  'font-family': ['sans-serif', 'serif', 'monospace', 'system-ui', 'cursive', 'fantasy', '"Ubuntu Sans"', '"Noto Sans"', '"DejaVu Sans"'],
+  'text-align': ['left', 'center', 'right', 'justify', 'start', 'end'],
+  'text-decoration': ['none', 'underline', 'overline', 'line-through', 'underline line-through'],
+  'text-decoration-line': ['none', 'underline', 'overline', 'line-through'],
+  'text-decoration-style': ['solid', 'double', 'dotted', 'dashed', 'wavy'],
+  'text-decoration-color': CSS_COLOR_VALUES,
+  'text-decoration-thickness': ['auto', 'from-font', '1px', '2px', '3px'],
+  'vertical-align': ['baseline', 'sub', 'super', 'top', 'middle', 'bottom', 'text-top', 'text-bottom'],
+  'line-height': ['normal', '1', '1.2', '1.4', '1.5', '1.6', '1.8', '2', '120%', '150%'],
+  'letter-spacing': ['normal', '0', '0.02em', '0.05em', '0.1em', '1px', '2px'],
+};
+
+function levenshteinDistance(a, b) {
+  const left = String(a).toLowerCase();
+  const right = String(b).toLowerCase();
+  if (!left.length) return right.length;
+  if (!right.length) return left.length;
+  let prev = Array.from({ length: right.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= left.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= right.length; j++) {
+      const cost = left[i - 1] === right[j - 1] ? 0 : 1;
+      row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + cost);
+    }
+    prev = row;
+  }
+  return prev[right.length];
+}
+
+function bestSuggestion(value, candidates) {
+  const input = String(value || '').toLowerCase();
+  if (!input) return '';
+  let best = '';
+  let bestDistance = Infinity;
+  for (const candidate of candidates) {
+    const distance = levenshteinDistance(input, candidate);
+    if (distance < bestDistance) {
+      best = candidate;
+      bestDistance = distance;
+    }
+  }
+  const limit = input.length <= 3 ? 1 : Math.max(2, Math.floor(input.length / 3));
+  return best && bestDistance <= limit ? best : '';
+}
+
+function maskMarkdownCodeAndComments(source) {
+  const lines = source.split('\n');
+  let fence = null;
+  const out = [];
+  for (const line of lines) {
+    if (fence) {
+      out.push(' '.repeat(line.length));
+      const close = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/);
+      if (close && close[1][0] === fence.ch && close[1].length >= fence.len) fence = null;
+      continue;
+    }
+    const open = line.match(/^ {0,3}(`{3,}|~{3,})/);
+    if (open) {
+      fence = { ch: open[1][0], len: open[1].length };
+      out.push(' '.repeat(line.length));
+      continue;
+    }
+    const chars = line.split('');
+    let i = 0;
+    while (i < line.length) {
+      if (line[i] === '`') {
+        let len = 1;
+        while (line[i + len] === '`') len++;
+        const end = line.indexOf('`'.repeat(len), i + len);
+        if (end !== -1) {
+          for (let k = i; k < end + len; k++) chars[k] = ' ';
+          i = end + len;
+          continue;
+        }
+      }
+      i++;
+    }
+    out.push(chars.join(''));
+  }
+  return out
+    .join('\n')
+    .replace(/<!--[\s\S]*?-->/g, (match) => match.replace(/[^\n]/g, ' '));
+}
+
+function sourceLineStarts(source) {
+  const starts = [0];
+  for (let i = 0; i < source.length; i++) {
+    if (source[i] === '\n') starts.push(i + 1);
+  }
+  return starts;
+}
+
+function offsetToLinePos(starts, offset) {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (starts[mid] <= offset) lo = mid;
+    else hi = mid - 1;
+  }
+  return { line: lo, ch: Math.max(0, offset - starts[lo]) };
+}
+
+function htmlAttributeCandidates(tag) {
+  const list = [...HTML_GLOBAL_ATTRIBUTES, ...(HTML_TAG_ATTRIBUTES[tag] || [])];
+  return Array.from(new Set(list));
+}
+
+function splitStyleDeclarations(value) {
+  const out = [];
+  let start = 0;
+  let quote = null;
+  let depth = 0;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (quote) {
+      if (ch === quote && value[i - 1] !== '\\') quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '(') {
+      depth++;
+    } else if (ch === ')') {
+      depth = Math.max(0, depth - 1);
+    } else if (ch === ';' && depth === 0) {
+      out.push({ text: value.slice(start, i), start });
+      start = i + 1;
+    }
+  }
+  out.push({ text: value.slice(start), start });
+  return out;
+}
+
+function validateMarkdownStyle(value, valueStartAbs, starts, push) {
+  for (const declaration of splitStyleDeclarations(value)) {
+    const raw = declaration.text;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const lead = raw.length - raw.trimStart().length;
+    const declStart = valueStartAbs + declaration.start + lead;
+    const colon = trimmed.indexOf(':');
+    if (colon === -1) {
+      push(declStart, declStart + trimmed.length, 'Style declaration is missing ":".');
+      continue;
+    }
+    const propPart = trimmed.slice(0, colon);
+    const prop = propPart.trim().toLowerCase();
+    const propLead = propPart.length - propPart.trimStart().length;
+    const propStart = declStart + propLead;
+    if (!prop) {
+      push(declStart, declStart + colon + 1, 'Missing style property name before ":".');
+      continue;
+    }
+    if (!PREVIEW_STYLE_PROPERTIES.has(prop)) {
+      const suggestion = bestSuggestion(prop, PREVIEW_STYLE_KEYS);
+      push(
+        propStart,
+        declStart + propPart.length,
+        `Unknown style property "${prop}".` +
+          (suggestion ? ` Did you mean "${suggestion}"?` : '')
+      );
+      continue;
+    }
+    const afterColon = trimmed.slice(colon + 1);
+    const val = afterColon.trim();
+    const valLead = afterColon.length - afterColon.trimStart().length;
+    const valStart = declStart + colon + 1 + valLead;
+    if (!val) {
+      push(valStart, declStart + trimmed.length, `Missing value for style property "${prop}".`);
+      continue;
+    }
+    const valid =
+      !PREVIEW_STYLE_UNSAFE.test(val) &&
+      (!(typeof CSS !== 'undefined' && CSS.supports) || CSS.supports(prop, val));
+    if (!valid) {
+      push(valStart, valStart + val.length, `Invalid value "${val}" for style property "${prop}".`);
+    }
+  }
+}
+
+function validateTagAttributes(tag, attrs, attrsStartAbs, starts, push) {
+  if (HTML_SKIP_ATTR_TAGS.has(tag)) return;
+  const candidates = htmlAttributeCandidates(tag);
+  let i = 0;
+  while (i < attrs.length) {
+    while (i < attrs.length && /\s/.test(attrs[i])) i++;
+    if (i >= attrs.length) break;
+    if (attrs[i] === '/' && i === attrs.length - 1) break;
+    const nameStart = i;
+    while (i < attrs.length && !/[\s=/>]/.test(attrs[i])) i++;
+    const name = attrs.slice(nameStart, i);
+    if (!name) {
+      i++;
+      continue;
+    }
+    const nameEnd = i;
+    let j = i;
+    while (j < attrs.length && /\s/.test(attrs[j])) j++;
+    let value = null;
+    let valueStart = attrsStartAbs + j;
+    let valueEnd = valueStart;
+    let unterminated = false;
+    if (attrs[j] === '=') {
+      j++;
+      while (j < attrs.length && /\s/.test(attrs[j])) j++;
+      if (attrs[j] === '"' || attrs[j] === "'") {
+        const quote = attrs[j];
+        j++;
+        const safeStart = j;
+        while (j < attrs.length && attrs[j] !== quote) j++;
+        value = attrs.slice(safeStart, j);
+        valueStart = attrsStartAbs + safeStart;
+        valueEnd = attrsStartAbs + j;
+        if (j < attrs.length && attrs[j] === quote) j++;
+        else unterminated = true;
+      } else {
+        const safeStart = j;
+        while (j < attrs.length && !/[\s>]/.test(attrs[j])) j++;
+        value = attrs.slice(safeStart, j);
+        valueStart = attrsStartAbs + safeStart;
+        valueEnd = attrsStartAbs + j;
+      }
+      i = j;
+    } else {
+      i = j;
+    }
+    const lower = name.toLowerCase();
+    const nameStartAbs = attrsStartAbs + nameStart;
+    const nameEndAbs = attrsStartAbs + nameEnd;
+    if (lower.startsWith('on')) {
+      push(nameStartAbs, nameEndAbs, `Event handler attribute "${name}" is removed from the preview.`);
+      continue;
+    }
+    const known = lower.startsWith('data-') || lower.startsWith('aria-') || candidates.includes(lower);
+    if (!known) {
+      const suggestion = bestSuggestion(lower, candidates);
+      push(
+        nameStartAbs,
+        nameEndAbs,
+        `Unknown attribute "${name}" on <${tag}>.` +
+          (suggestion ? ` Did you mean "${suggestion}"?` : '')
+      );
+      continue;
+    }
+    if (unterminated) {
+      push(nameStartAbs, nameEndAbs, `Unterminated value for attribute "${name}".`);
+      continue;
+    }
+    if (value == null && lower === 'style') {
+      push(nameStartAbs, nameEndAbs, 'Missing value for attribute "style".');
+      continue;
+    }
+    if (value == null) continue;
+    if (lower === 'style') {
+      validateMarkdownStyle(value, valueStart, starts, push);
+    } else if (HTML_ATTR_VALUES[lower]) {
+      const val = value.trim().toLowerCase();
+      const allowed = HTML_ATTR_VALUES[lower];
+      if (val && !allowed.includes(val) && lower !== 'align') {
+        const suggestion = bestSuggestion(val, allowed);
+        push(
+          valueStart,
+          valueEnd,
+          `Invalid value "${value}" for "${name}".` +
+            (suggestion ? ` Did you mean "${suggestion}"?` : '')
+        );
+      }
+    }
+  }
+}
+
+function validateMarkdownSyntax(source) {
+  if (!source || source.indexOf('<') === -1) return [];
+  const masked = maskMarkdownCodeAndComments(source);
+  const starts = sourceLineStarts(source);
+  const diagnostics = [];
+  const push = (start, end, message) => {
+    const from = offsetToLinePos(starts, start);
+    const to = offsetToLinePos(starts, Math.max(start + 1, end));
+    diagnostics.push({ start, end, from, to, message });
+  };
+  const stack = [];
+  const tagRe = /<(\/?)([A-Za-z][A-Za-z0-9-]*)((?:"[^"]*"|'[^']*'|[^'">])*)>/g;
+  let match;
+  while ((match = tagRe.exec(masked))) {
+    const raw = match[0];
+    let slashes = 0;
+    for (let k = match.index - 1; k >= 0 && source[k] === '\\'; k--) slashes++;
+    if (slashes % 2 === 1) continue;
+    if (/^<(?:https?|ftp|mailto|tel):/i.test(raw) || /^<[^\s<>@]+@[^\s<>]+>$/.test(raw)) continue;
+    const closing = match[1] === '/';
+    const tag = match[2].toLowerCase();
+    const nameStart = match.index + 1 + match[1].length;
+    const nameEnd = nameStart + match[2].length;
+    const attrsStart = nameEnd;
+    const attrs = match[3] || '';
+    if (HTML_FORBIDDEN_TAGS.has(tag)) {
+      if (!closing) {
+        push(match.index, match.index + raw.length, `HTML tag <${tag}> is not allowed in the preview.`);
+      }
+      continue;
+    }
+    if (!HTML_TAG_SET.has(tag)) {
+      if (!closing) {
+        const suggestion = bestSuggestion(tag, HTML_TAG_SUGGESTIONS);
+        if (suggestion) {
+          push(nameStart, nameEnd, `Unknown HTML tag <${tag}>. Did you mean <${suggestion}>?`);
+        }
+      }
+      continue;
+    }
+    if (closing) {
+      if (!stack.length) {
+        push(match.index, match.index + raw.length, `Unexpected closing tag </${tag}>.`);
+        continue;
+      }
+      const top = stack[stack.length - 1];
+      if (top.tag === tag) {
+        stack.pop();
+        continue;
+      }
+      let idx = -1;
+      for (let k = stack.length - 1; k >= 0; k--) {
+        if (stack[k].tag === tag) {
+          idx = k;
+          break;
+        }
+      }
+      if (idx === -1) {
+        push(match.index, match.index + raw.length, `Unexpected closing tag </${tag}>.`);
+        continue;
+      }
+      for (let k = stack.length - 1; k > idx; k--) {
+        const item = stack[k];
+        if (!HTML_OPTIONAL_CLOSE_TAGS.has(item.tag)) {
+          push(item.nameStart, item.nameEnd, `Unclosed <${item.tag}> tag.`);
+        }
+      }
+      stack.length = idx;
+      continue;
+    }
+    const selfClosing = /(?:^|\s)\/\s*$/.test(attrs);
+    const attrBody = selfClosing ? attrs.replace(/\/\s*$/, '') : attrs;
+    validateTagAttributes(tag, attrBody, attrsStart, starts, push);
+    if (!selfClosing && !HTML_VOID_TAGS.has(tag)) {
+      stack.push({ tag, nameStart, nameEnd });
+    }
+  }
+  for (const item of stack) {
+    if (!HTML_OPTIONAL_CLOSE_TAGS.has(item.tag)) {
+      push(item.nameStart, item.nameEnd, `Unclosed <${item.tag}> tag.`);
+    }
+  }
+  diagnostics.sort((a, b) => a.start - b.start);
+  const seen = new Set();
+  return diagnostics
+    .filter((item) => {
+      const key = `${item.start}:${item.end}:${item.message}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, 40);
+}
+
+function buildSyntaxIssuesPanel(diagnostics) {
+  const panel = document.createElement('aside');
+  panel.className = 'syntax-issues';
+  panel.setAttribute('aria-label', 'HTML and CSS syntax check');
+  const title = document.createElement('div');
+  title.className = 'syntax-issues-title';
+  title.textContent = `${diagnostics.length} HTML / style syntax issue${diagnostics.length === 1 ? '' : 's'}`;
+  const list = document.createElement('ul');
+  list.className = 'syntax-issues-list';
+  diagnostics.slice(0, 14).forEach((diag) => {
+    const li = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = `Line ${diag.from.line + 1}, col ${diag.from.ch + 1}: ${diag.message}`;
+    button.title = 'Jump to this place in the editor';
+    button.addEventListener('click', () => {
+      if (!editor || state.kind !== 'markdown') return;
+      if (state.mode === 'preview') applyMode('split', { focus: true });
+      editor.focus();
+      editor.setCursor(diag.from);
+    });
+    li.appendChild(button);
+    list.appendChild(li);
+  });
+  panel.append(title, list);
+  if (diagnostics.length > 14) {
+    const more = document.createElement('div');
+    more.className = 'syntax-issues-more';
+    more.textContent = `and ${diagnostics.length - 14} more issue${diagnostics.length - 14 === 1 ? '' : 's'}`;
+    panel.appendChild(more);
+  }
+  return panel;
+}
+
+let markdownDiagnostics = [];
+let diagnosticMarks = [];
+let diagnosticTimer = null;
+
+function clearDiagnosticMarks() {
+  for (const mark of diagnosticMarks) {
+    try {
+      mark.clear();
+    } catch (e) {}
+  }
+  diagnosticMarks = [];
+}
+
+function applyDiagnosticMarks(diagnostics) {
+  clearDiagnosticMarks();
+  if (!editor || state.kind !== 'markdown') return;
+  for (const diag of diagnostics.slice(0, 40)) {
+    try {
+      const mark = editor.markText(diag.from, diag.to, {
+        className: 'mdv-syntax-error',
+        title: diag.message,
+      });
+      diagnosticMarks.push(mark);
+    } catch (e) {}
+  }
+}
+
+function updateMarkdownDiagnostics(source) {
+  const text = source == null ? (editor ? editor.getValue() : '') : source;
+  markdownDiagnostics = state.kind === 'markdown' ? validateMarkdownSyntax(text) : [];
+  applyDiagnosticMarks(markdownDiagnostics);
+  return markdownDiagnostics;
+}
+
+function scheduleMarkdownDiagnostics(delay) {
+  clearTimeout(diagnosticTimer);
+  diagnosticTimer = setTimeout(() => {
+    diagnosticTimer = null;
+    if (!editor) return;
+    if (state.kind !== 'markdown') {
+      markdownDiagnostics = [];
+      clearDiagnosticMarks();
+      return;
+    }
+    updateMarkdownDiagnostics();
+  }, delay == null ? 180 : delay);
+}
+
+/* ------------------------------------------------------------------ *
+ * Editor autocomplete for HTML tags and inline style
+ * ------------------------------------------------------------------ */
+let completionTimer = null;
+const editorCompletion = {
+  box: null,
+  items: [],
+  active: 0,
+  context: null,
+  applying: false,
+};
+
+function ensureEditorCompletionBox() {
+  if (editorCompletion.box && editorCompletion.box.isConnected) return editorCompletion.box;
+  const box = document.createElement('div');
+  box.className = 'editor-suggest';
+  box.setAttribute('role', 'listbox');
+  box.setAttribute('aria-label', 'Editor suggestions');
+  box.hidden = true;
+  box.addEventListener('mousedown', (event) => event.preventDefault());
+  box.addEventListener('click', (event) => {
+    const item = event.target.closest('.editor-suggest-item');
+    if (!item) return;
+    event.preventDefault();
+    acceptEditorCompletion(Number(item.dataset.index));
+  });
+  document.body.appendChild(box);
+  editorCompletion.box = box;
+  return box;
+}
+
+function hideEditorCompletion() {
+  if (editorCompletion.box) editorCompletion.box.hidden = true;
+  editorCompletion.items = [];
+  editorCompletion.context = null;
+  editorCompletion.active = 0;
+}
+
+function styleCompletionContext(line, cur, valuePart, valueStartCh) {
+  let start = 0;
+  for (let i = 0; i < valuePart.length; i++) {
+    if (valuePart[i] === ';') start = i + 1;
+  }
+  const segment = valuePart.slice(start);
+  const leading = segment.length - segment.trimStart().length;
+  const trimmed = segment.trimStart();
+  const colon = trimmed.indexOf(':');
+  if (colon === -1) {
+    if (/\s/.test(trimmed)) return null;
+    return {
+      kind: 'style-key',
+      prefix: trimmed,
+      from: { line: cur.line, ch: valueStartCh + start + leading },
+      to: cur,
+    };
+  }
+  const prop = trimmed.slice(0, colon).trim().toLowerCase();
+  if (!prop) return null;
+  const afterColon = trimmed.slice(colon + 1);
+  const leadingVal = afterColon.length - afterColon.trimStart().length;
+  const prefix = afterColon.trimStart();
+  return {
+    kind: 'style-value',
+    prop,
+    prefix,
+    from: {
+      line: cur.line,
+      ch: valueStartCh + start + leading + colon + 1 + leadingVal,
+    },
+    to: cur,
+  };
+}
+
+function htmlCompletionContext(cm) {
+  const cur = cm.getCursor('head');
+  const line = cm.getLine(cur.line);
+  const before = line.slice(0, cur.ch);
+  const lt = before.lastIndexOf('<');
+  if (lt === -1) return null;
+  if (before.lastIndexOf('>') > lt) return null;
+  const raw = before.slice(lt + 1);
+  if (!raw || raw.startsWith('!') || /^\s/.test(raw)) return null;
+  if (/^(?:https?|ftp|mailto|tel):/i.test(raw)) return null;
+  let closing = false;
+  let body = raw;
+  if (body.startsWith('/')) {
+    closing = true;
+    body = body.slice(1);
+    if (!body || /^\s/.test(body)) return null;
+  }
+  const tagMatch = body.match(/^([A-Za-z][A-Za-z0-9-]*)?/);
+  const tagPrefix = tagMatch ? tagMatch[1] || '' : '';
+  const afterTag = body.slice(tagPrefix.length);
+  if (closing) {
+    if (afterTag.length > 0 || !/^([A-Za-z][A-Za-z0-9-]*)?$/.test(body)) return null;
+    return {
+      kind: 'tag',
+      prefix: tagPrefix,
+      from: { line: cur.line, ch: lt + 2 },
+      to: cur,
+    };
+  }
+  if (!tagPrefix && body.length > 0) return null;
+  if (afterTag.length === 0) {
+    return {
+      kind: 'tag',
+      prefix: tagPrefix,
+      from: { line: cur.line, ch: lt + 1 },
+      to: cur,
+    };
+  }
+  if (!/^\s/.test(afterTag)) return null;
+  if (!tagPrefix) return null;
+  const tagName = tagPrefix.toLowerCase();
+  const attrsStartCh = lt + 1 + tagPrefix.length;
+  const attrText = afterTag;
+  let quote = null;
+  let quoteStart = -1;
+  for (let i = 0; i < attrText.length; i++) {
+    const ch = attrText[i];
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+        quoteStart = -1;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      quoteStart = i;
+    }
+  }
+  if (quote) {
+    const beforeQuote = attrText.slice(0, quoteStart);
+    const match = beforeQuote.match(/([A-Za-z_:][\w:.-]*)\s*=\s*$/);
+    if (!match) return null;
+    const attrName = match[1].toLowerCase();
+    const valueStartRel = quoteStart + 1;
+    const valuePart = attrText.slice(valueStartRel);
+    const valueStartCh = attrsStartCh + valueStartRel;
+    if (attrName === 'style') {
+      return styleCompletionContext(line, cur, valuePart, valueStartCh);
+    }
+    if (HTML_ATTR_VALUES[attrName]) {
+      return {
+        kind: 'attr-value',
+        attr: attrName,
+        prefix: valuePart,
+        from: { line: cur.line, ch: valueStartCh },
+        to: cur,
+      };
+    }
+    return null;
+  }
+  const unquoted = attrText.match(/([A-Za-z_:][\w:.-]*)\s*=\s*([^\s"'=<>`]*)$/);
+  if (unquoted) {
+    const attrName = unquoted[1].toLowerCase();
+    const prefix = unquoted[2];
+    const valueStartCh = attrsStartCh + attrText.length - prefix.length;
+    if (attrName === 'style') {
+      return styleCompletionContext(line, cur, prefix, valueStartCh);
+    }
+    if (HTML_ATTR_VALUES[attrName]) {
+      return {
+        kind: 'attr-value',
+        attr: attrName,
+        prefix,
+        from: { line: cur.line, ch: valueStartCh },
+        to: cur,
+      };
+    }
+    return null;
+  }
+  const tokenMatch = attrText.match(/([A-Za-z_:][\w:.-]*)$/);
+  const prefix = tokenMatch ? tokenMatch[1] : '';
+  if (!prefix && !/\s$/.test(attrText)) return null;
+  const startRel = attrText.length - prefix.length;
+  return {
+    kind: 'attr',
+    tag: tagName,
+    prefix,
+    from: { line: cur.line, ch: attrsStartCh + startRel },
+    to: cur,
+  };
+}
+
+function completionItemsForContext(context) {
+  if (!context) return [];
+  let candidates = [];
+  if (context.kind === 'tag') {
+    candidates = HTML_TAG_SUGGESTIONS.filter((name) => !HTML_FORBIDDEN_TAGS.has(name)).map((name) => ({
+      label: name,
+      insert: name,
+      kind: 'tag',
+    }));
+  } else if (context.kind === 'attr') {
+    candidates = htmlAttributeCandidates(context.tag).map((name) => {
+      const bool = HTML_BOOLEAN_ATTRS.has(name);
+      return {
+        label: name,
+        insert: bool ? name : `${name}=""`,
+        cursorOffset: bool ? undefined : name.length + 2,
+        kind: 'attr',
+        reopen: !bool && (name === 'style' || !!HTML_ATTR_VALUES[name]),
+      };
+    });
+  } else if (context.kind === 'attr-value') {
+    candidates = (HTML_ATTR_VALUES[context.attr] || []).map((value) => ({
+      label: value,
+      insert: value,
+      kind: 'value',
+    }));
+  } else if (context.kind === 'style-key') {
+    candidates = PREVIEW_STYLE_KEYS.map((name) => ({
+      label: name,
+      insert: `${name}: `,
+      kind: 'style',
+      reopen: true,
+    }));
+  } else if (context.kind === 'style-value') {
+    candidates = (CSS_VALUE_SUGGESTIONS[context.prop] || []).map((value) => ({
+      label: value,
+      insert: value,
+      kind: 'value',
+    }));
+  }
+  const prefix = String(context.prefix || '').toLowerCase();
+  return candidates.filter((item) => item.label.toLowerCase().startsWith(prefix)).slice(0, 24);
+}
+
+function positionEditorCompletion() {
+  const box = editorCompletion.box;
+  if (!box || box.hidden || !editor) return;
+  const coords = editor.cursorCoords(editorCompletion.context.to, 'window');
+  let left = coords.left;
+  let top = coords.bottom + 4;
+  const width = box.offsetWidth;
+  const height = box.offsetHeight;
+  const maxLeft = window.innerWidth - width - 8;
+  if (left > maxLeft) left = Math.max(8, maxLeft);
+  if (left < 8) left = 8;
+  if (top + height > window.innerHeight - 8) {
+    top = Math.max(8, coords.top - height - 4);
+  }
+  box.style.left = `${Math.round(left)}px`;
+  box.style.top = `${Math.round(top)}px`;
+}
+
+function showEditorCompletion(context, items) {
+  const box = ensureEditorCompletionBox();
+  box.replaceChildren();
+  items.forEach((item, index) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'editor-suggest-item' + (index === 0 ? ' is-active' : '');
+    button.dataset.index = String(index);
+    button.setAttribute('role', 'option');
+    const label = document.createElement('span');
+    label.className = 'editor-suggest-label';
+    label.textContent = item.label;
+    const kind = document.createElement('span');
+    kind.className = 'editor-suggest-kind';
+    kind.textContent = item.kind || '';
+    button.append(label, kind);
+    box.appendChild(button);
+  });
+  editorCompletion.context = context;
+  editorCompletion.items = items;
+  editorCompletion.active = 0;
+  box.hidden = false;
+  positionEditorCompletion();
+}
+
+function moveEditorCompletion(delta) {
+  if (!editorCompletion.box || editorCompletion.box.hidden || !editorCompletion.items.length) return;
+  const count = editorCompletion.items.length;
+  editorCompletion.active = (editorCompletion.active + delta + count) % count;
+  editorCompletion.box.querySelectorAll('.editor-suggest-item').forEach((item, index) => {
+    const active = index === editorCompletion.active;
+    item.classList.toggle('is-active', active);
+    if (active) item.scrollIntoView({ block: 'nearest' });
+  });
+}
+
+function acceptEditorCompletion(index) {
+  if (!editorCompletion.box || editorCompletion.box.hidden || !editorCompletion.items.length) return false;
+  const item = editorCompletion.items[index == null ? editorCompletion.active : index];
+  const context = editorCompletion.context;
+  if (!item || !context) return false;
+  const insert = item.insert == null ? item.label : item.insert;
+  const cursorOffset = item.cursorOffset == null ? insert.length : item.cursorOffset;
+  const reopen = item.reopen === true;
+  editorCompletion.applying = true;
+  editor.replaceRange(insert, context.from, context.to, 'complete');
+  editor.setCursor({ line: context.from.line, ch: context.from.ch + cursorOffset });
+  editor.focus();
+  hideEditorCompletion();
+  window.setTimeout(() => {
+    editorCompletion.applying = false;
+    if (reopen && state.kind === 'markdown') updateEditorCompletion(true);
+  }, 0);
+  return true;
+}
+
+function handleEditorCompletionKey(key) {
+  if (!editorCompletion.box || editorCompletion.box.hidden || !editorCompletion.items.length) {
+    return false;
+  }
+  if (key === 'Up') {
+    moveEditorCompletion(-1);
+    return true;
+  }
+  if (key === 'Down') {
+    moveEditorCompletion(1);
+    return true;
+  }
+  if (key === 'Enter' || key === 'Tab') {
+    return acceptEditorCompletion();
+  }
+  if (key === 'Esc') {
+    hideEditorCompletion();
+    return true;
+  }
+  return false;
+}
+
+function updateEditorCompletion(force) {
+  if (!editor || state.kind !== 'markdown') {
+    hideEditorCompletion();
+    return;
+  }
+  if (!force && !editor.hasFocus()) {
+    hideEditorCompletion();
+    return;
+  }
+  const context = htmlCompletionContext(editor);
+  if (!context) {
+    hideEditorCompletion();
+    return;
+  }
+  const items = completionItemsForContext(context);
+  if (!items.length) {
+    hideEditorCompletion();
+    return;
+  }
+  showEditorCompletion(context, items);
+}
+
+function scheduleEditorCompletionUpdate(force, delay) {
+  clearTimeout(completionTimer);
+  completionTimer = setTimeout(() => {
+    completionTimer = null;
+    updateEditorCompletion(!!force);
+  }, delay == null ? 25 : delay);
+}
 
 const mermaidCache = new Map();
 let mermaidSeq = 0;
@@ -6400,12 +7390,21 @@ async function renderPreview(force, options) {
   } catch (e) {
     html = '<p class="math-error">Could not parse this document: ' + escapeHtml(e.message) + '</p>';
   }
-  html = window.DOMPurify.sanitize(html, SANITIZE_CONFIG);
+  allowPreviewStyles = true;
+  try {
+    html = window.DOMPurify.sanitize(html, SANITIZE_CONFIG);
+  } finally {
+    allowPreviewStyles = false;
+  }
 
   if (token !== state.renderToken) return;
 
+  const diagnostics = updateMarkdownDiagnostics(source);
   const previousTop = dom.previewPane.scrollTop;
   dom.preview.innerHTML = html;
+  if (diagnostics.length) {
+    dom.preview.insertBefore(buildSyntaxIssuesPanel(diagnostics), dom.preview.firstChild);
+  }
   enhancePreview();
 
   if (state.resetScroll) {
@@ -6438,7 +7437,7 @@ async function renderPreview(force, options) {
 const PREVIEW_SEARCH_BLOCK_SELECTOR =
   'p, div, li, h1, h2, h3, h4, h5, h6, blockquote, pre, table, thead, tbody, tr, td, th, dl, dt, dd, figure, figcaption, section, article, aside, header, footer, main, details, summary, ul, ol';
 const PREVIEW_SEARCH_SKIP_SELECTOR =
-  'script, style, svg, mark.mdv-find, .katex, .mermaid, .copy-btn, .heading-anchor, .mdv-search-ignore, [hidden], [aria-hidden="true"]';
+  'script, style, svg, mark.mdv-find, .katex, .mermaid, .copy-btn, .heading-anchor, .syntax-issues, .mdv-search-ignore, [hidden], [aria-hidden="true"]';
 
 function escapeSearchRegex(text) {
   return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -8086,6 +9085,11 @@ function setDocumentKind(kind) {
                 ? 'html'
                 : 'markdown';
   state.kind = next;
+  if (next !== 'markdown') {
+    hideEditorCompletion();
+    markdownDiagnostics = [];
+    clearDiagnosticMarks();
+  }
   const isCsv = next === 'csv';
   const isTodo = next === 'todo';
   const isDot = next === 'dot';
@@ -8334,9 +9338,28 @@ const MARKDOWN_AUTO_CLOSE = {
 };
 
 const MARKDOWN_EXTRA_KEYS = {
-  Enter: handleEnter,
-  Tab: (cm) => cm.execCommand('indentMore'),
+  Enter: (cm) => {
+    if (handleEditorCompletionKey('Enter')) return;
+    return handleEnter(cm);
+  },
+  Tab: (cm) => {
+    if (handleEditorCompletionKey('Tab')) return;
+    cm.execCommand('indentMore');
+  },
   'Shift-Tab': (cm) => cm.execCommand('indentLess'),
+  Up: (cm) => {
+    if (handleEditorCompletionKey('Up')) return;
+    return CodeMirror.Pass;
+  },
+  Down: (cm) => {
+    if (handleEditorCompletionKey('Down')) return;
+    return CodeMirror.Pass;
+  },
+  Esc: (cm) => {
+    if (handleEditorCompletionKey('Esc')) return;
+    return CodeMirror.Pass;
+  },
+  'Ctrl-Space': () => updateEditorCompletion(true),
   'Ctrl-B': (cm) => wrapSelection(cm, '**'),
   'Ctrl-I': (cm) => wrapSelection(cm, '*'),
   'Ctrl-K': (cm) => insertLink(cm),
@@ -8383,16 +9406,38 @@ function createEditor() {
     extraKeys: MARKDOWN_EXTRA_KEYS,
   });
 
-  editor.on('change', () => {
+  editor.on('change', (cm, change) => {
     state.rev++;
     scheduleDirtyCheck();
     clearTimeout(statsTimer);
     statsTimer = setTimeout(updateStats, 120);
     scheduleRender(false);
     if (state.editorSearch && state.editorSearch.open) scheduleEditorSearchRefresh();
+    if (state.kind === 'markdown') {
+      scheduleMarkdownDiagnostics();
+      if (!editorCompletion.applying) {
+        if (change && change.origin === 'setValue') hideEditorCompletion();
+        else scheduleEditorCompletionUpdate();
+      }
+    }
   });
-  editor.on('cursorActivity', updateCursor);
-  editor.on('scroll', syncFromEditor);
+  editor.on('cursorActivity', () => {
+    updateCursor();
+    if (
+      state.kind === 'markdown' &&
+      !editorCompletion.applying &&
+      editorCompletion.box &&
+      !editorCompletion.box.hidden
+    ) {
+      scheduleEditorCompletionUpdate(false, 0);
+    }
+  });
+  editor.on('scroll', () => {
+    syncFromEditor();
+    hideEditorCompletion();
+  });
+  editor.on('blur', () => window.setTimeout(hideEditorCompletion, 0));
+  window.addEventListener('resize', hideEditorCompletion);
   editor.setCursor({ line: 0, ch: 0 });
 }
 
@@ -11777,6 +12822,8 @@ window.mdtool = {
     if (kind === 'code') {
       setCodeValue(content, preserve, oldCodeSelection, oldCodeScroll);
     } else {
+      clearDiagnosticMarks();
+      hideEditorCompletion();
       editor.setValue(kind === 'binary' ? '' : content);
       editor.clearHistory();
     }
@@ -11792,6 +12839,7 @@ window.mdtool = {
     cancelAutosave();
     updateDirtyUI();
     updateStats();
+    if (kind === 'markdown') scheduleMarkdownDiagnostics(0);
 
     if (preserve) {
       if (kind !== 'code') {
@@ -12103,7 +13151,7 @@ window.mdtool = {
       clone.querySelectorAll('mark.mdv-find').forEach((mark) => {
         mark.replaceWith(...Array.from(mark.childNodes));
       });
-      clone.querySelectorAll('.copy-btn').forEach((button) => button.remove());
+      clone.querySelectorAll('.copy-btn, .syntax-issues').forEach((element) => element.remove());
       if (state.kind === 'todo') {
         clone
           .querySelectorAll('.todo-add, .todo-hint, .todo-tools, .todo-actions, .todo-chip-remove, .todo-chip-add')
