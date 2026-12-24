@@ -8139,6 +8139,10 @@ function setDocumentKind(kind) {
       );
       editor.setOption('lineWrapping', !isCsv);
       editor.setOption(
+        'autoCloseBrackets',
+        next === 'markdown' ? MARKDOWN_AUTO_CLOSE : true
+      );
+      editor.setOption(
         'extraKeys',
         isCsv
           ? CSV_EXTRA_KEYS
@@ -8315,6 +8319,20 @@ function handleEnter(cm) {
 const MARKDOWN_MODE = { name: 'markdown', highlightFormatting: true };
 const HTML_MODE = { name: 'xml', htmlMode: true };
 
+// Markdown formatting characters behave like opening/closing pairs in the
+// editor. The closebrackets addon also wraps a non-empty selection in the
+// pair, so typing *, _, ~, ` or $ with text selected formats that text instead
+// of replacing it. The other pairs are CodeMirror's defaults.
+const MARKDOWN_AUTO_CLOSE = {
+  // The Markdown mode ships its own closeBrackets string; override it so the
+  // extra formatting pairs below are used.
+  override: true,
+  pairs: "()[]{}''\"\"**~~__``$$",
+  closeBefore: ")]}'\";:>",
+  triples: '',
+  explode: '[]{}',
+};
+
 const MARKDOWN_EXTRA_KEYS = {
   Enter: handleEnter,
   Tab: (cm) => cm.execCommand('indentMore'),
@@ -8358,7 +8376,7 @@ function createEditor() {
     tabSize: 4,
     indentWithTabs: false,
     smartIndent: true,
-    autoCloseBrackets: true,
+    autoCloseBrackets: MARKDOWN_AUTO_CLOSE,
     matchBrackets: true,
     styleActiveLine: { nonEmpty: true },
     scrollbarStyle: 'native',

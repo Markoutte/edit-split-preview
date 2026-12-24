@@ -58,7 +58,11 @@ network access required.
 - CodeMirror editor with Markdown highlighting, line wrapping, bracket
   matching, active-line highlight and undo/redo.
 - Continue bullet, ordered and task lists automatically with <kbd>Enter</kbd>.
-- Markdown shortcuts for bold, italic and links.
+- Markdown shortcuts for bold, italic and links. Typing Markdown formatting
+  pairs — `()`, `[]`, `{}`, quotes, `**`, `~~`, `__`, backticks and `$$`
+  (inline/display math) — inserts the closing character automatically, and
+  typing a formatting character with text selected wraps the selection instead
+  of replacing it.
 - Add tasks directly in the todo.txt preview. Click a task's text, priority,
   dates or any `+project` / `@context` / `key:value` chip to change it, or use
   the **+ tag** button and the delete button on each row. Date labels and
