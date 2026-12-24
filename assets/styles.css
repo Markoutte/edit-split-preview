@@ -2197,22 +2197,45 @@ body.document-csv #preview > *:first-child { margin-top: 0 !important; }
 .csv-reset:hover { color: var(--text); text-decoration: underline; }
 
 /* ---------- Todo.txt preview ---------- */
-body.document-todo #preview-pane { overflow-x: hidden; }
+body.document-todo #preview-pane { overflow: hidden; }
 body.document-todo #preview {
   max-width: 900px;
-  padding: 32px 44px 128px;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 44px 0;
+  overflow: hidden;
   font-size: 14px;
 }
 body.mode-preview.document-todo #preview {
   max-width: 940px;
-  padding-top: 40px;
 }
 
 .todo-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   font-family: var(--font-ui);
   font-size: 14px;
   line-height: 1.45;
   color: var(--text);
+}
+.todo-fixed {
+  flex: 0 0 auto;
+  position: relative;
+  z-index: 2;
+  padding: 32px 0 0;
+  background: var(--bg);
+}
+body.mode-preview.document-todo .todo-fixed { padding-top: 40px; }
+.todo-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-bottom: 128px;
 }
 
 .todo-head {
@@ -2736,6 +2759,11 @@ body.mode-preview.document-todo #preview {
   text-underline-offset: 2px;
 }
 
+.todo-tag-editor-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
 .todo-tag-editor {
   min-width: 150px;
   padding: 2px 6px;
@@ -2747,6 +2775,13 @@ body.mode-preview.document-todo #preview {
   font-size: 11.5px;
   outline: none;
   box-shadow: 0 0 0 3px var(--selection);
+}
+.todo-tag-suggest {
+  top: calc(100% + 4px);
+  left: 0;
+  right: auto;
+  min-width: 180px;
+  max-width: 300px;
 }
 
 /* Floating date chooser */

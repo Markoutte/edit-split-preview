@@ -74,7 +74,10 @@ network access required.
   preview.
 - Add tasks directly in the todo.txt preview. Click a task's text, priority,
   dates or any `+project` / `@context` / `key:value` chip to change it, or use
-  the **+ tag** button and the delete button on each row. Date labels and
+  the **+ tag** button and the delete button on each row. Editing a tag or
+  adding a new one suggests existing tags; the header and add field stay fixed
+  while the task list scrolls, and list edits are flushed to disk immediately
+  instead of waiting for autosave. Date labels and
   date-valued tags such as `due:2026-12-12` open a small floating calendar with
   month navigation, **Today** and **Clear/Remove**; typing a date key such as
   `due:` in a task or tag field opens the same calendar. Shift-click a date tag

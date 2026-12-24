@@ -2557,13 +2557,14 @@ function setTodoSuggestActive(items, index) {
   if (items[index]) items[index].scrollIntoView({ block: 'nearest' });
 }
 
-function renderTodoSuggestBox(box, values, onPick) {
+function renderTodoSuggestBox(box, values, onPick, activeFirst) {
   box.replaceChildren();
   if (!values.length) return false;
+  const markFirst = activeFirst !== false;
   values.slice(0, 12).forEach((value, index) => {
     const item = document.createElement('button');
     item.type = 'button';
-    item.className = 'todo-suggest-item' + (index === 0 ? ' is-active' : '');
+    item.className = 'todo-suggest-item' + (markFirst && index === 0 ? ' is-active' : '');
     item.setAttribute('role', 'option');
     item.setAttribute('data-value', value);
     item.textContent = value;
@@ -2572,6 +2573,111 @@ function renderTodoSuggestBox(box, values, onPick) {
     box.appendChild(item);
   });
   return true;
+}
+
+function todoTagTypeFor(token) {
+  const raw = String(token == null ? '' : token).trim();
+  if (raw.startsWith('@')) return '@';
+  if (raw.startsWith('+')) return '+';
+  if (raw.includes(':') || /^[A-Za-z][\w-]*:?$/.test(raw)) return 'key';
+  return '';
+}
+
+function todoTagSuggestions(token, options) {
+  const opts = options || {};
+  const raw = String(token == null ? '' : token).trim();
+  if (/\s/.test(raw)) return [];
+  const showAll = opts.all === true;
+  const lower = showAll ? '' : raw.toLowerCase();
+  const type = todoTagTypeFor(raw) || opts.fallbackType || '';
+  const values = new Set();
+  state.todoEntries.forEach(({ task }) => {
+    task.meta.forEach((meta) => {
+      const metaType = todoTagTypeFor(meta);
+      if (type && metaType !== type) return;
+      const metaLower = meta.toLowerCase();
+      if (!lower || metaLower.startsWith(lower)) values.add(meta);
+      const colon = meta.indexOf(':');
+      if (!showAll && type === 'key' && !lower.includes(':') && colon > 0) {
+        const key = meta.slice(0, colon + 1);
+        if (key.toLowerCase().startsWith(lower)) values.add(key);
+      }
+    });
+  });
+  return Array.from(values)
+    .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
+    .slice(0, 12);
+}
+
+function setupTodoTagSuggestions(input, box, onPick, fallbackType) {
+  const hide = () => {
+    box.hidden = true;
+    input.setAttribute('aria-expanded', 'false');
+  };
+  const update = (showAll) => {
+    const raw = input.value;
+    const category = todoTagTypeFor(raw) || fallbackType || '';
+    const token = showAll ? category : raw;
+    const values = todoTagSuggestions(token, {
+      all: showAll === true,
+      fallbackType,
+    });
+    if (
+      !renderTodoSuggestBox(
+        box,
+        values,
+        (value) => {
+          hide();
+          onPick(value);
+        },
+        showAll !== true
+      )
+    ) {
+      hide();
+      return;
+    }
+    box.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+  };
+  const handleKeyDown = (event) => {
+    const items = box.hidden ? [] : Array.from(box.querySelectorAll('.todo-suggest-item'));
+    if (!items.length) return false;
+    let index = items.findIndex((item) => item.classList.contains('is-active'));
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      const next = index === -1 ? 0 : (index + 1) % items.length;
+      setTodoSuggestActive(items, next);
+      return true;
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      const next = index === -1 ? items.length - 1 : (index - 1 + items.length) % items.length;
+      setTodoSuggestActive(items, next);
+      return true;
+    }
+    if (event.key === 'Enter' || event.key === 'Tab') {
+      if (index === -1) return false;
+      event.preventDefault();
+      const value = items[index].getAttribute('data-value') || '';
+      hide();
+      onPick(value);
+      return true;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      hide();
+      return true;
+    }
+    return false;
+  };
+  input.setAttribute('aria-autocomplete', 'list');
+  input.setAttribute('aria-expanded', 'false');
+  input.addEventListener('input', () => update(false));
+  input.addEventListener('click', () => update(true));
+  input.addEventListener('focus', () => update(true));
+  input.addEventListener('blur', () => window.setTimeout(hide, 0));
+  return { update, hide, handleKeyDown };
 }
 
 function updateTodoSuggestions() {
@@ -2887,41 +2993,48 @@ function renderTodoPreview(source) {
   closeTodoDatePicker(false);
   state.taskMap = [];
   state.todoEntries = parseTodoSource(source);
+  const previousScroll = state.todoDom && state.todoDom.scroll
+    ? state.todoDom.scroll.scrollTop
+    : 0;
   state.todoDom = null;
 
-  const previousTop = dom.previewPane.scrollTop;
-  const previousLeft = dom.previewPane.scrollLeft;
   const view = document.createElement('div');
   view.className = 'todo-view';
-  view.append(buildTodoHeader(), buildTodoAddForm());
+
+  const fixed = document.createElement('div');
+  fixed.className = 'todo-fixed';
+  fixed.append(buildTodoHeader(), buildTodoAddForm());
+
+  const scroll = document.createElement('div');
+  scroll.className = 'todo-scroll';
 
   const hint = document.createElement('p');
   hint.className = 'todo-hint';
   hint.textContent =
     'Type (A) for priority, +project, @context or key:value like due:2026-12-31. ' +
-    'Typing @ or + suggests existing tags. Click a chip to change it.';
-  view.appendChild(hint);
+    'Editing a chip or typing @, + or a key suggests existing tags. Click a chip to change it.';
+  scroll.appendChild(hint);
 
   const list = document.createElement('ul');
   list.className = 'todo-list';
-  view.appendChild(list);
+  scroll.appendChild(list);
   state.todoDom.list = list;
+  state.todoDom.scroll = scroll;
 
+  view.append(fixed, scroll);
   dom.preview.replaceChildren(view);
 
   if (state.resetScroll) {
-    dom.previewPane.scrollTop = 0;
-    dom.previewPane.scrollLeft = 0;
+    scroll.scrollTop = 0;
     state.resetScroll = false;
     state.pendingPreviewScroll = null;
   } else if (state.pendingPreviewScroll != null) {
-    dom.previewPane.scrollTop = state.pendingPreviewScroll;
-    dom.previewPane.scrollLeft = 0;
+    scroll.scrollTop = state.pendingPreviewScroll;
     state.pendingPreviewScroll = null;
   } else {
-    dom.previewPane.scrollTop = previousTop;
-    dom.previewPane.scrollLeft = previousLeft;
+    scroll.scrollTop = previousScroll;
   }
+  dom.previewPane.scrollTop = 0;
 
   renderTodoList();
   updateStats();
@@ -3151,6 +3264,7 @@ function writeTodoLine(line, next) {
   state.todoSuppressRender = true;
   editor.replaceRange(next, { line, ch: 0 }, { line, ch: raw.length });
   state.todoSuppressRender = false;
+  requestImmediateTodoSave();
   return true;
 }
 
@@ -3187,6 +3301,7 @@ function moveTodoTask(fromLine, targetLine, after) {
   state.todoSuppressRender = true;
   editor.replaceRange(next, { line: 0, ch: 0 }, { line: last, ch: lastLength });
   state.todoSuppressRender = false;
+  requestImmediateTodoSave();
 
   const newLine = items.indexOf(moved);
   state.todoFocusLine = newLine >= 0 ? newLine : null;
@@ -3381,6 +3496,7 @@ function deleteTodoLine(line) {
     editor.replaceRange('', { line, ch: 0 }, { line: line + 1, ch: 0 });
   }
   state.todoSuppressRender = false;
+  requestImmediateTodoSave();
   state.todoFocusLine = Math.max(0, line - (line >= lineCount - 1 && lineCount > 1 ? 1 : 0));
   refreshTodoList();
   showToast('Task deleted', '', 1500);
@@ -3394,6 +3510,7 @@ function appendTodoLine(lineText) {
   state.todoSuppressRender = true;
   editor.replaceRange(prefix + lineText, { line: last, ch: lastText.length });
   state.todoSuppressRender = false;
+  requestImmediateTodoSave();
   return lastText.length ? last + 1 : last;
 }
 
@@ -3460,7 +3577,15 @@ function beginTodoTagEdit(label, line, token) {
   input.value = token;
   input.setAttribute('aria-label', 'Edit tag');
   input.autocomplete = 'off';
-  chip.replaceChildren(input);
+  const suggestionsBox = document.createElement('div');
+  suggestionsBox.className = 'todo-suggest todo-tag-suggest';
+  suggestionsBox.setAttribute('role', 'listbox');
+  suggestionsBox.setAttribute('aria-label', 'Existing tags');
+  suggestionsBox.hidden = true;
+  const wrap = document.createElement('span');
+  wrap.className = 'todo-tag-editor-wrap';
+  wrap.append(input, suggestionsBox);
+  chip.replaceChildren(wrap);
   input.focus();
   input.select();
 
@@ -3478,7 +3603,17 @@ function beginTodoTagEdit(label, line, token) {
     refreshTodoList();
   };
 
+  const suggestions = setupTodoTagSuggestions(
+    input,
+    suggestionsBox,
+    (value) => {
+      input.value = value;
+      finish(true);
+    },
+    todoTagTypeFor(token)
+  );
   input.addEventListener('keydown', (event) => {
+    if (suggestions.handleKeyDown(event)) return;
     if (event.key === 'Enter') {
       event.preventDefault();
       finish(true);
@@ -3487,6 +3622,7 @@ function beginTodoTagEdit(label, line, token) {
       finish(false);
     }
   });
+  suggestions.update(true);
   setupTodoTagDatePicker(input, finish);
 }
 
@@ -3498,7 +3634,15 @@ function beginTodoAddTag(button, line) {
   input.placeholder = '+project  @context  key:value';
   input.setAttribute('aria-label', 'New tag');
   input.autocomplete = 'off';
-  button.replaceWith(input);
+  const suggestionsBox = document.createElement('div');
+  suggestionsBox.className = 'todo-suggest todo-tag-suggest';
+  suggestionsBox.setAttribute('role', 'listbox');
+  suggestionsBox.setAttribute('aria-label', 'Existing tags');
+  suggestionsBox.hidden = true;
+  const wrap = document.createElement('span');
+  wrap.className = 'todo-tag-editor-wrap';
+  wrap.append(input, suggestionsBox);
+  button.replaceWith(wrap);
   input.focus();
 
   let finished = false;
@@ -3517,7 +3661,12 @@ function beginTodoAddTag(button, line) {
     refreshTodoList();
   };
 
+  const suggestions = setupTodoTagSuggestions(input, suggestionsBox, (value) => {
+    input.value = value;
+    finish(true);
+  });
   input.addEventListener('keydown', (event) => {
+    if (suggestions.handleKeyDown(event)) return;
     if (event.key === 'Enter') {
       event.preventDefault();
       finish(true);
@@ -3526,6 +3675,7 @@ function beginTodoAddTag(button, line) {
       finish(false);
     }
   });
+  suggestions.update(true);
   setupTodoTagDatePicker(input, finish);
 }
 
@@ -9418,6 +9568,33 @@ function scheduleAutosave() {
   }, AUTOSAVE_DELAY);
 }
 
+// Todo list edits are flushed right away instead of waiting for the autosave
+// timer. Keep the status bar quiet while the immediate save is in flight.
+function requestImmediateTodoSave() {
+  if (state.kind !== 'todo' || !editor || !state.hasDoc) return;
+  clearTimeout(dirtyTimer);
+  const dirty = currentText() !== state.savedText;
+  state.dirty = dirty;
+  const words = dom.statusStats ? dom.statusStats.textContent : '';
+  native.send('changed', { dirty, words });
+  if (!dirty) {
+    cancelAutosave();
+    updateDirtyUI();
+    return;
+  }
+  if (state.docPath && autosaveEnabled()) {
+    cancelAutosave();
+    if (dom.statusDirty) dom.statusDirty.hidden = true;
+    native.send('autosave-request');
+    window.setTimeout(() => {
+      if (state.kind === 'todo' && state.dirty) updateDirtyUI();
+    }, 1200);
+  } else {
+    updateDirtyUI();
+    scheduleAutosave();
+  }
+}
+
 /* ------------------------------------------------------------------ *
  * Editor
  * ------------------------------------------------------------------ */
@@ -13435,11 +13612,20 @@ window.mdtool = {
       clearCsvSelection();
     }
     state.dirty = currentText() !== state.savedText;
-    updateDirtyUI();
     dom.banner.hidden = true;
     native.send('changed', { dirty: state.dirty });
-    if (state.dirty) scheduleAutosave();
-    else cancelAutosave();
+    if (state.dirty) {
+      if (state.kind === 'todo' && state.docPath && autosaveEnabled()) {
+        if (dom.statusDirty) dom.statusDirty.hidden = true;
+        requestImmediateTodoSave();
+      } else {
+        updateDirtyUI();
+        scheduleAutosave();
+      }
+    } else {
+      updateDirtyUI();
+      cancelAutosave();
+    }
 
     if (kindChanged || (data.path && data.path !== oldPath)) {
       updateStats();
