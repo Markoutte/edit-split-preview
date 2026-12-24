@@ -5306,6 +5306,9 @@ async function renderMermaidBlocks(token) {
     host.className = 'mermaid loading';
     host.textContent = 'Rendering diagram…';
     host.setAttribute('data-src', code.textContent);
+    for (const name of ['data-source-line', 'data-source-end-line']) {
+      if (pre.hasAttribute(name)) host.setAttribute(name, pre.getAttribute(name));
+    }
     pre.replaceWith(host);
   });
 
@@ -7332,6 +7335,171 @@ function renderHtmlPreview(source) {
   }
 }
 
+/* ------------------------------------------------------------------ *
+ * Markdown source -> preview position mapping
+ * ------------------------------------------------------------------ */
+let markdownRenderConfig = null;
+
+function countRawNewlines(text, end) {
+  let count = 0;
+  for (let i = 0; i < end; i++) {
+    if (text.charCodeAt(i) === 10) count++;
+  }
+  return count;
+}
+
+function annotateTokenSourceLines(tokens, parentRaw, baseLine) {
+  let cursor = 0;
+  for (const token of tokens || []) {
+    const raw = token.raw || '';
+    let index = raw ? parentRaw.indexOf(raw, cursor) : cursor;
+    if (index < 0 && raw) index = parentRaw.indexOf(raw);
+    if (index < 0) index = cursor;
+    const startLine = baseLine + countRawNewlines(parentRaw, Math.max(0, index));
+    const content = raw.replace(/\r?\n+$/, '');
+    token.sourceLine = startLine;
+    token.sourceEndLine = startLine + countRawNewlines(content, content.length);
+    if (token.tokens) annotateTokenSourceLines(token.tokens, raw, startLine);
+    if (token.items) annotateTokenSourceLines(token.items, raw, startLine);
+    cursor = Math.max(0, index) + raw.length;
+  }
+}
+
+function sourceLineAttrs(token) {
+  if (!token || token.sourceLine == null) return '';
+  const start = token.sourceLine;
+  const end = token.sourceEndLine == null ? start : token.sourceEndLine;
+  return ` data-source-line="${start}" data-source-end-line="${end}"`;
+}
+
+function injectSourceLineAttrs(html, token) {
+  if (!token || token.sourceLine == null) return html;
+  return String(html).replace(
+    /^(\s*<[A-Za-z][A-Za-z0-9-]*)(?=[\s>\/])/,
+    (match, tag) => tag + sourceLineAttrs(token)
+  );
+}
+
+function getMarkdownRenderConfig() {
+  if (markdownRenderConfig) return markdownRenderConfig;
+  const renderer = new window.marked.Renderer();
+  const renderers = {
+    heading(token) {
+      const parser = this.parser;
+      const inline = parser.parseInline(token.tokens);
+      const html = parser.renderer.heading(inline, token.depth, '');
+      return injectSourceLineAttrs(html, token);
+    },
+    paragraph(token) {
+      const parser = this.parser;
+      const html = parser.renderer.paragraph(parser.parseInline(token.tokens));
+      return injectSourceLineAttrs(html, token);
+    },
+    blockquote(token) {
+      const parser = this.parser;
+      const html = parser.renderer.blockquote(parser.parse(token.tokens));
+      return injectSourceLineAttrs(html, token);
+    },
+    code(token) {
+      const parser = this.parser;
+      const html = parser.renderer.code(token.text, token.lang, !!token.escaped);
+      return injectSourceLineAttrs(html, token);
+    },
+    html(token) {
+      const parser = this.parser;
+      const html = parser.renderer.html(token.text, token.block);
+      return injectSourceLineAttrs(html, token);
+    },
+    hr(token) {
+      const parser = this.parser;
+      return injectSourceLineAttrs(parser.renderer.hr(), token);
+    },
+    table(token) {
+      const parser = this.parser;
+      const defaultRenderer = parser.renderer;
+      let headerCells = '';
+      for (let index = 0; index < token.header.length; index++) {
+        headerCells += defaultRenderer.tablecell(
+          parser.parseInline(token.header[index].tokens),
+          { header: true, align: token.align[index] }
+        );
+      }
+      const header = injectSourceLineAttrs(defaultRenderer.tablerow(headerCells), token);
+      let body = '';
+      for (let rowIndex = 0; rowIndex < token.rows.length; rowIndex++) {
+        const row = token.rows[rowIndex];
+        let cells = '';
+        for (let index = 0; index < row.length; index++) {
+          cells += defaultRenderer.tablecell(
+            parser.parseInline(row[index].tokens),
+            { header: false, align: token.align[index] }
+          );
+        }
+        const rowToken = {
+          sourceLine: token.sourceLine == null ? null : token.sourceLine + 2 + rowIndex,
+          sourceEndLine: token.sourceLine == null ? null : token.sourceLine + 2 + rowIndex,
+        };
+        body += injectSourceLineAttrs(defaultRenderer.tablerow(cells), rowToken);
+      }
+      const html = defaultRenderer.table(header, body);
+      return injectSourceLineAttrs(html, token);
+    },
+    list(token) {
+      const parser = this.parser;
+      const ordered = token.ordered;
+      const start = token.start;
+      const loose = token.loose;
+      let body = '';
+      for (const item of token.items) {
+        let itemBody = '';
+        if (item.task) {
+          const checkbox = parser.renderer.checkbox(!!item.checked);
+          if (loose) {
+            if (
+              item.tokens.length > 0 &&
+              item.tokens[0].type === 'paragraph'
+            ) {
+              item.tokens[0].text = checkbox + ' ' + item.tokens[0].text;
+              if (
+                item.tokens[0].tokens &&
+                item.tokens[0].tokens.length > 0 &&
+                item.tokens[0].tokens[0].type === 'text'
+              ) {
+                item.tokens[0].tokens[0].text = checkbox + ' ' + item.tokens[0].tokens[0].text;
+              }
+            } else {
+              item.tokens.unshift({ type: 'text', text: checkbox + ' ' });
+            }
+          } else {
+            itemBody += checkbox + ' ';
+          }
+        }
+        itemBody += parser.parse(item.tokens, loose);
+        body += `<li${sourceLineAttrs(item)}>${itemBody}</li>\n`;
+      }
+      const tag = ordered ? 'ol' : 'ul';
+      const startAttr = ordered && start !== 1 ? ` start="${start}"` : '';
+      return `<${tag}${startAttr}${sourceLineAttrs(token)}>\n${body}</${tag}>\n`;
+    },
+  };
+  markdownRenderConfig = { renderer, extensions: { renderers } };
+  return markdownRenderConfig;
+}
+
+function renderMarkdownWithSources(text, lineOffset) {
+  const marked = window.marked;
+  const tokens = marked.lexer(text);
+  annotateTokenSourceLines(tokens, text, lineOffset || 0);
+  const config = getMarkdownRenderConfig();
+  return marked.parser(
+    tokens,
+    Object.assign({}, marked.defaults, {
+      renderer: config.renderer,
+      extensions: config.extensions,
+    })
+  );
+}
+
 async function renderPreview(force, options) {
 
   if (!state.hasDoc) return;
@@ -7386,7 +7554,7 @@ async function renderPreview(force, options) {
 
   let html;
   try {
-    html = window.marked.parse(extracted.text);
+    html = renderMarkdownWithSources(extracted.text, taskSource.offset);
   } catch (e) {
     html = '<p class="math-error">Could not parse this document: ' + escapeHtml(e.message) + '</p>';
   }
@@ -7405,6 +7573,7 @@ async function renderPreview(force, options) {
   if (diagnostics.length) {
     dom.preview.insertBefore(buildSyntaxIssuesPanel(diagnostics), dom.preview.firstChild);
   }
+  invalidatePreviewSourceAnchors();
   enhancePreview();
 
   if (state.resetScroll) {
@@ -7417,6 +7586,7 @@ async function renderPreview(force, options) {
   } else {
     dom.previewPane.scrollTop = previousTop;
   }
+  if (state.mode === 'split' && editor && editor.hasFocus()) syncFromEditor(true);
 
   await Promise.all([
     renderMath(math, token),
@@ -7426,6 +7596,8 @@ async function renderPreview(force, options) {
 
   decorateCodeBlocks();
   highlightCode(token);
+  invalidatePreviewSourceAnchors();
+  if (state.mode === 'split' && editor && editor.hasFocus()) syncFromEditor(true);
   if (state.previewSearch && state.previewSearch.open) {
     refreshPreviewSearch(true);
   }
@@ -9085,6 +9257,7 @@ function setDocumentKind(kind) {
                 ? 'html'
                 : 'markdown';
   state.kind = next;
+  invalidatePreviewSourceAnchors();
   if (next !== 'markdown') {
     hideEditorCompletion();
     markdownDiagnostics = [];
@@ -9430,6 +9603,13 @@ function createEditor() {
       !editorCompletion.box.hidden
     ) {
       scheduleEditorCompletionUpdate(false, 0);
+    }
+    if (
+      state.mode === 'split' &&
+      state.kind === 'markdown' &&
+      editor.hasFocus()
+    ) {
+      scheduleSyncFromCursor();
     }
   });
   editor.on('scroll', () => {
@@ -9804,33 +9984,302 @@ function injectPreviewExtras(html) {
 /* ------------------------------------------------------------------ *
  * Split view / scrolling
  * ------------------------------------------------------------------ */
-let syncingUntil = 0;
+let ignorePreviewScrollUntil = 0;
+let ignoreEditorScrollUntil = 0;
+let previewAnchorsCache = null;
+let cursorSyncFrame = null;
 
+function invalidatePreviewSourceAnchors() {
+  previewAnchorsCache = null;
+}
 
-function syncFromEditor() {
-  if (!editor || state.mode !== 'split') return;
-  if (Date.now() < syncingUntil) return;
+function clampNumber(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function markdownPreviewAnchors() {
+  if (previewAnchorsCache) return previewAnchorsCache;
+  const anchors = [];
+  if (!dom.preview) {
+    previewAnchorsCache = anchors;
+    return anchors;
+  }
+  const nodes = dom.preview.querySelectorAll('[data-source-line]');
+  let order = 0;
+  for (const el of nodes) {
+    if (el.closest('.syntax-issues')) continue;
+    const start = Number(el.getAttribute('data-source-line'));
+    if (!Number.isFinite(start)) continue;
+    const endRaw = Number(el.getAttribute('data-source-end-line'));
+    const end = Number.isFinite(endRaw) && endRaw >= start ? endRaw : start;
+    let depth = 0;
+    for (let parent = el.parentElement; parent && parent !== dom.preview; parent = parent.parentElement) {
+      depth++;
+    }
+    anchors.push({ el, start, end, depth, order: order++ });
+  }
+  anchors.sort((a, b) => a.start - b.start || a.end - b.end || a.order - b.order);
+  previewAnchorsCache = anchors;
+  return anchors;
+}
+
+function markdownAnchorMetrics(anchor) {
+  if (!anchor || !anchor.el || !anchor.el.isConnected) return null;
+  const pane = dom.previewPane;
+  const paneRect = pane.getBoundingClientRect();
+  const rect = anchor.el.getBoundingClientRect();
+  if (!rect || (rect.width <= 0 && rect.height <= 0)) return null;
+  const height = Math.max(1, rect.height);
+  const top = rect.top - paneRect.top + pane.scrollTop;
+  return { top, height, bottom: top + height };
+}
+
+function preferInnerAnchor(candidate, current) {
+  if (!current) return true;
+  const candidateSpan = candidate.anchor.end - candidate.anchor.start;
+  const currentSpan = current.anchor.end - current.anchor.start;
+  if (candidateSpan !== currentSpan) return candidateSpan < currentSpan;
+  if (candidate.anchor.depth !== current.anchor.depth) {
+    return candidate.anchor.depth > current.anchor.depth;
+  }
+  return candidate.anchor.order > current.anchor.order;
+}
+
+function previewAnchorForLine(anchors, line) {
+  let best = null;
+  for (const anchor of anchors) {
+    const metrics = markdownAnchorMetrics(anchor);
+    if (!metrics) continue;
+    const span = anchor.end - anchor.start;
+    const contains = line >= anchor.start && line <= anchor.end;
+    const distance = contains ? 0 : line < anchor.start ? anchor.start - line : line - anchor.end;
+    const candidate = { anchor, metrics, span, contains, distance };
+    if (!best) {
+      best = candidate;
+      continue;
+    }
+    if (candidate.distance !== best.distance) {
+      if (candidate.distance < best.distance) best = candidate;
+      continue;
+    }
+    if (candidate.contains && best.contains) {
+      if (preferInnerAnchor(candidate, best)) best = candidate;
+      continue;
+    }
+    if (!candidate.contains && !best.contains) {
+      const candidateIsNext = anchor.start > line;
+      const bestIsNext = best.anchor.start > line;
+      if (candidateIsNext !== bestIsNext) {
+        if (candidateIsNext) best = candidate;
+        continue;
+      }
+      if (preferInnerAnchor(candidate, best)) best = candidate;
+      continue;
+    }
+    if (candidate.contains) best = candidate;
+  }
+  return best;
+}
+
+function previewPointForSourceLine(line) {
+  const anchors = markdownPreviewAnchors();
+  if (!anchors.length) return null;
+  const best = previewAnchorForLine(anchors, line);
+  if (!best) return null;
+  const spanLines = best.anchor.end - best.anchor.start + 1;
+  const fraction =
+    line < best.anchor.start
+      ? 0
+      : line > best.anchor.end
+        ? 1
+        : clampNumber((line - best.anchor.start) / spanLines, 0, 1);
+  return {
+    y: best.metrics.top + fraction * best.metrics.height,
+    anchor: best.anchor,
+    metrics: best.metrics,
+  };
+}
+
+function previewContentTopOffset() {
+  const paneStyle = getComputedStyle(dom.previewPane);
+  const previewStyle = getComputedStyle(dom.preview);
+  return (parseFloat(paneStyle.paddingTop) || 0) + (parseFloat(previewStyle.paddingTop) || 0);
+}
+
+function editorContentTopOffset() {
+  if (!editor) return 0;
+  return editor.charCoords({ line: 0, ch: 0 }, 'local').top;
+}
+
+function editorTopVisibleLine() {
+  if (!editor) return 0;
+  const rect = editor.getScrollerElement().getBoundingClientRect();
+  const line = editor.lineAtHeight(rect.top + 2, 'window');
+  return clampNumber(line, 0, Math.max(0, editor.lineCount() - 1));
+}
+
+function editorCursorVisible() {
+  if (!editor) return false;
+  const coords = editor.cursorCoords(null, 'window');
+  const rect = editor.getScrollerElement().getBoundingClientRect();
+  return coords.bottom > rect.top && coords.top < rect.bottom;
+}
+
+function editorCursorViewportFraction() {
+  if (!editor) return 0;
+  const coords = editor.cursorCoords(null, 'window');
+  const rect = editor.getScrollerElement().getBoundingClientRect();
+  const center = (coords.top + coords.bottom) / 2;
+  return clampNumber((center - rect.top) / Math.max(1, rect.height), 0, 1);
+}
+
+function previewTopVisibleSourceLine(anchors) {
+  const pane = dom.previewPane;
+  const paneRect = pane.getBoundingClientRect();
+  const scrollTop = pane.scrollTop;
+  let crossing = null;
+  let below = null;
+  let above = null;
+  for (const anchor of anchors) {
+    const metrics = markdownAnchorMetrics(anchor);
+    if (!metrics) continue;
+    const top = metrics.top - scrollTop + paneRect.top;
+    const bottom = top + metrics.height;
+    if (bottom <= paneRect.top + 0.5) {
+      const candidate = { anchor, metrics, top, bottom, fraction: 1 };
+      if (!above || bottom > above.bottom) above = candidate;
+      continue;
+    }
+    if (top >= paneRect.bottom - 0.5) continue;
+    if (top <= paneRect.top + 1) {
+      const candidate = {
+        anchor,
+        metrics,
+        top,
+        bottom,
+        fraction: clampNumber((paneRect.top - top) / metrics.height, 0, 1),
+      };
+      if (!crossing || preferInnerAnchor(candidate, crossing)) crossing = candidate;
+    } else {
+      const candidate = { anchor, metrics, top, bottom, fraction: 0 };
+      if (
+        !below ||
+        top < below.top - 1 ||
+        (Math.abs(top - below.top) <= 1 && preferInnerAnchor(candidate, below))
+      ) {
+        below = candidate;
+      }
+    }
+  }
+  const chosen = crossing || below || above;
+  if (!chosen) return null;
+  const spanLines = chosen.anchor.end - chosen.anchor.start + 1;
+  return clampNumber(
+    chosen.anchor.start + Math.floor(chosen.fraction * spanLines),
+    chosen.anchor.start,
+    chosen.anchor.end
+  );
+}
+
+function scrollPreviewToSourceLine(line, fraction, aroundCursor) {
+  const point = previewPointForSourceLine(line);
+  if (!point) return false;
+  const pane = dom.previewPane;
+  const topOffset = previewContentTopOffset();
+  const desiredOffset = aroundCursor
+    ? topOffset + fraction * Math.max(0, pane.clientHeight - topOffset)
+    : topOffset;
+  const max = Math.max(0, pane.scrollHeight - pane.clientHeight);
+  const next = clampNumber(point.y - desiredOffset, 0, max);
+  ignorePreviewScrollUntil = Date.now() + 120;
+  pane.scrollTop = next;
+  return true;
+}
+
+function scrollEditorToSourceLineAtTop(line) {
+  if (!editor) return;
+  const target = clampNumber(line, 0, Math.max(0, editor.lineCount() - 1));
+  const info = editor.getScrollInfo();
+  const topOffset = editorContentTopOffset();
+  const lineY = editor.charCoords({ line: target, ch: 0 }, 'local').top;
+  const max = Math.max(0, info.height - info.clientHeight);
+  const next = clampNumber(lineY - topOffset, 0, max);
+  ignoreEditorScrollUntil = Date.now() + 120;
+  editor.scrollTo(null, next);
+}
+
+function syncPreviewByRatio(force) {
+  if (!editor) return;
   const info = editor.getScrollInfo();
   const max = info.height - info.clientHeight;
   if (max <= 0) return;
   const ratio = info.top / max;
   const pMax = dom.previewPane.scrollHeight - dom.previewPane.clientHeight;
   if (pMax <= 0) return;
-  syncingUntil = Date.now() + 100;
+  ignorePreviewScrollUntil = Date.now() + 120;
   dom.previewPane.scrollTop = ratio * pMax;
 }
 
-function syncFromPreview() {
-  if (!editor || state.mode !== 'split') return;
-  if (Date.now() < syncingUntil) return;
+function syncEditorByRatio() {
+  if (!editor) return;
+  if (Date.now() < ignorePreviewScrollUntil) return;
   const pMax = dom.previewPane.scrollHeight - dom.previewPane.clientHeight;
   if (pMax <= 0) return;
   const ratio = dom.previewPane.scrollTop / pMax;
   const info = editor.getScrollInfo();
   const max = info.height - info.clientHeight;
   if (max <= 0) return;
-  syncingUntil = Date.now() + 100;
+  ignoreEditorScrollUntil = Date.now() + 120;
   editor.scrollTo(null, ratio * max);
+}
+
+function syncFromEditor(force) {
+  if (!editor || state.mode !== 'split') return;
+  if (!force && Date.now() < ignoreEditorScrollUntil) return;
+  if (state.kind === 'markdown') {
+    const anchors = markdownPreviewAnchors();
+    if (anchors.length) {
+      const cursorActive = editor.hasFocus() && editorCursorVisible();
+      const line = cursorActive
+        ? editor.getCursor('head').line
+        : editorTopVisibleLine();
+      const fraction = cursorActive ? editorCursorViewportFraction() : 0;
+      if (scrollPreviewToSourceLine(line, fraction, cursorActive)) return;
+    }
+  }
+  syncPreviewByRatio(force);
+}
+
+function syncFromPreview() {
+  if (!editor || state.mode !== 'split') return;
+  if (Date.now() < ignorePreviewScrollUntil) return;
+  if (state.kind === 'markdown') {
+    const anchors = markdownPreviewAnchors();
+    if (anchors.length) {
+      const line = previewTopVisibleSourceLine(anchors);
+      if (line != null) {
+        scrollEditorToSourceLineAtTop(line);
+        return;
+      }
+    }
+  }
+  syncEditorByRatio();
+}
+
+function scheduleSyncFromCursor() {
+  if (cursorSyncFrame != null) return;
+  cursorSyncFrame = window.requestAnimationFrame(() => {
+    cursorSyncFrame = null;
+    if (
+      !editor ||
+      state.mode !== 'split' ||
+      state.kind !== 'markdown' ||
+      !editor.hasFocus()
+    ) {
+      return;
+    }
+    syncFromEditor();
+  });
 }
 
 function setSplit(pct, persist) {
@@ -9943,6 +10392,7 @@ function applyMode(mode, opts) {
       else if (mode === 'preview') dom.previewPane.focus();
       else if (editor) editor.focus();
     }
+    if (mode === 'split' && state.kind === 'markdown') syncFromEditor(true);
   });
 
   if (state.hasDoc) {
@@ -13152,6 +13602,10 @@ window.mdtool = {
         mark.replaceWith(...Array.from(mark.childNodes));
       });
       clone.querySelectorAll('.copy-btn, .syntax-issues').forEach((element) => element.remove());
+      clone.querySelectorAll('[data-source-line]').forEach((element) => {
+        element.removeAttribute('data-source-line');
+        element.removeAttribute('data-source-end-line');
+      });
       if (state.kind === 'todo') {
         clone
           .querySelectorAll('.todo-add, .todo-hint, .todo-tools, .todo-actions, .todo-chip-remove, .todo-chip-add')
@@ -13617,6 +14071,7 @@ function boot() {
     if (editor) editor.refresh();
     setSplit(state.split, false);
     if (!dom.lightbox.hidden) fitViewer();
+    if (state.mode === 'split' && state.kind === 'markdown') syncFromEditor(true);
   });
 
   sendUiState();

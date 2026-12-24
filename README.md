@@ -12,7 +12,7 @@ network access required.
 ## Features
 
 **Reading**
-- Live split view with a draggable divider and synchronised scrolling.
+- Live split view with a draggable divider and content-aware synchronised scrolling: the preview follows the text around the editor cursor when it is active, and otherwise keeps visible text aligned from the top edge.
 - Mermaid diagrams in fenced `mermaid` blocks, rendered lazily, cached and
   theme-aware, with clear error messages for invalid diagrams.
 - KaTeX math: inline `$…$`, display `$$…$$`, and the `\(…\)` / `\[…\]`
