@@ -65,6 +65,8 @@ extern "C" {
         dirty: c_int,
         tooltip: *const c_char,
     );
+    fn mdv_tab_reorder(win: u64, tab: u64, index: u32);
+    fn mdv_tab_set_pinned(win: u64, tab: u64, pinned: c_int);
     fn mdv_tab_set_bar_visible(win: u64, visible: c_int);
     fn mdv_tab_set_zoom(win: u64, tab: u64, zoom: c_double);
     fn mdv_tab_set_background(win: u64, tab: u64, color: *const c_char);
@@ -197,6 +199,14 @@ pub fn tab_update(win: u64, tab: u64, title: &str, dirty: bool, tooltip: &str) {
 
 pub fn tab_set_bar_visible(win: u64, visible: bool) {
     unsafe { mdv_tab_set_bar_visible(win, visible as c_int) }
+}
+
+pub fn tab_reorder(win: u64, tab: u64, index: usize) {
+    unsafe { mdv_tab_reorder(win, tab, index as u32) }
+}
+
+pub fn tab_set_pinned(win: u64, tab: u64, pinned: bool) {
+    unsafe { mdv_tab_set_pinned(win, tab, pinned as c_int) }
 }
 
 pub fn tab_set_zoom(win: u64, tab: u64, zoom: f64) {

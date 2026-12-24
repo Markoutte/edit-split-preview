@@ -108,11 +108,17 @@ notebook.doc-tabs > header > tabs > tab:checked {
     background-color: @GROUP_BG@;
     color: @FG@;
 }
-notebook.doc-tabs > header > tabs > tab > box.tab-label {
+notebook.doc-tabs > header > tabs > tab .tab-label {
     padding: 0;
 }
-notebook.doc-tabs > header > tabs > tab > box.tab-label > label {
+notebook.doc-tabs > header > tabs > tab .tab-label > label {
     color: inherit;
+}
+notebook.doc-tabs > header > tabs > tab .tab-label > image.tab-pin {
+    color: @MUTED@;
+}
+notebook.doc-tabs > header > tabs > tab:checked .tab-label > image.tab-pin {
+    color: @FG@;
 }
 notebook.doc-tabs button.tab-close {
     min-width: 16px;

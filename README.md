@@ -79,13 +79,19 @@ network access required.
   document the window keeps its simple single-pane design; the tab strip
   appears as soon as a second document is open. Each tab has its own editor,
   preview, dirty state, save state and file monitor.
+- Drag tabs to reorder them. Right-click a tab to **Pin** or **Unpin** it:
+  pinned tabs stay in a group at the front of the strip, hide their close
+  button (close-tab actions and middle-click are ignored until unpinned), and
+  are restored as pinned on the next launch. Pinned tabs are skipped by
+  preview-tab reuse and single-file replacement.
 - A **New tab** button and **File → New Tab** (<kbd>Ctrl</kbd> <kbd>T</kbd>)
   open the welcome screen with its file chooser and recent-file list.
 - **New Document** (<kbd>Ctrl</kbd> <kbd>N</kbd>) asks whether to create a
   Markdown, CSV, todo.txt, HTML or Graphviz DOT document.
-- The last open file tabs and the active tab are remembered and reopened on
-  the next launch. Missing files are skipped and a launch with an explicit
-  file argument opens that file instead of the saved session.
+- The last open file tabs, their order, pin state and the active tab are
+  remembered and reopened on the next launch. Missing files are skipped and a
+  launch with an explicit file argument opens that file instead of the saved
+  session.
 - Native open/save dialogs, Save As, and a proper discard/save prompt when
   closing a tab or a window with unsaved changes. Closing the window with
   several modified tabs offers **Save All**. The open dialog lists every file:
@@ -125,7 +131,8 @@ network access required.
   button on the left edge brings it back). Folders load lazily when expanded,
   and the folder name/refresh actions live at the top of the tree. A single
   click opens a file in a reusable preview tab; double-clicking opens a
-  persistent tab.
+  persistent tab. Project tabs can be dragged to reorder and pinned/unpinned
+  from their context menu just like document tabs.
 - Markdown, CSV, todo.txt, HTML and Graphviz DOT files keep their rich views.
   Every other readable text or source file opens in a plain code view with
   local syntax highlighting, line numbers and no split preview. Choose the encoding,
@@ -571,7 +578,8 @@ close it.
 | New document… (choose Markdown, HTML, CSV, Todo.txt or DOT) | <kbd>Ctrl</kbd> <kbd>N</kbd> |
 | New tab (welcome screen) | <kbd>Ctrl</kbd> <kbd>T</kbd> |
 | Reload from disk | <kbd>Ctrl</kbd> <kbd>R</kbd> |
-| Close tab / close window | <kbd>Ctrl</kbd> <kbd>W</kbd> (closes the window when one tab remains) |
+| Close tab / close window | <kbd>Ctrl</kbd> <kbd>W</kbd> (closes the window when one tab remains; pinned tabs ignore tab-close until unpinned) |
+| Reorder / pin tabs | Drag a tab; right-click it to Pin / Unpin |
 | Quit | <kbd>Ctrl</kbd> <kbd>Q</kbd> |
 | Editor only | <kbd>Ctrl</kbd> <kbd>1</kbd> |
 | Split view | <kbd>Ctrl</kbd> <kbd>2</kbd> |
@@ -777,8 +785,8 @@ third-party library and uses the same document, save and undo pipeline.
 - On Linux the native Wayland backend is preferred when available. The window
   size is restored between launches, but window placement is left to the
   compositor; set `GDK_BACKEND=x11` to use XWayland instead.
-- Tabs share one window on all platforms; there is no tab detaching or tab
-  reordering. The macOS tab strip is custom, not native window tabbing.
+- Tabs share one window on all platforms; there is no tab detaching. The
+  macOS tab strip is custom, not native window tabbing.
 - On Windows the window is title-less and the chrome is drawn by the page, so
   there is no native menu bar or window menu; everything is reachable from the
   header buttons and keyboard shortcuts. The Snap Layouts flyout does not

@@ -69,8 +69,12 @@ static NSColor *MDVDisabled(NSColor *foreground) {
     return [foreground colorWithAlphaComponent:0.35];
 }
 
-static CGFloat MDVTabWidth(NSString *title) {
+static CGFloat MDVTabWidthFor(NSString *title, BOOL pinned) {
     CGFloat text = (title.length > 0 ? title.length : 8) * 6.4;
+    if (pinned) {
+        CGFloat width = 8 + text + 18;
+        return fmin(136.0, fmax(68.0, ceil(width)));
+    }
     CGFloat width = 8 + text + 24;
     return fmin(220.0, fmax(96.0, ceil(width)));
 }
@@ -357,11 +361,13 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
 @property (nonatomic, copy) NSString *indexURI;
 @property (nonatomic, assign) BOOL ready;
 @property (nonatomic, assign) BOOL dirty;
+@property (nonatomic, assign) BOOL pinned;
 @property (nonatomic, copy) NSString *displayTitle;
 @property (nonatomic, strong) NSView *tabItem;
 @property (nonatomic, strong) NSLayoutConstraint *widthConstraint;
 @property (nonatomic, strong) NSButton *tabButton;
 @property (nonatomic, strong) NSButton *closeButton;
+@property (nonatomic, strong) NSMenuItem *pinMenuItem;
 @property (nonatomic, strong) dispatch_source_t watcher;
 @property (nonatomic, strong) dispatch_block_t pendingCheck;
 - (void)loadURI:(NSString *)uri;
@@ -671,6 +677,7 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, MDVTab *> *tabs;
 @property (nonatomic, strong) NSMutableArray<NSNumber *> *tabOrder;
 @property (nonatomic, assign) uint64_t activeTab;
+@property (nonatomic, assign) uint64_t draggingTabId;
 @property (nonatomic, assign) BOOL forceClose;
 @property (nonatomic, assign) BOOL dark;
 @property (nonatomic, assign) BOOL hasDoc;
@@ -680,6 +687,11 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
 - (void)addTabWithId:(uint64_t)tab indexURI:(NSString *)uri;
 - (void)removeTabWithId:(uint64_t)tab;
 - (void)selectTabWithId:(uint64_t)tab;
+- (void)reorderTabWithId:(uint64_t)tab index:(NSUInteger)index;
+- (void)setPinned:(BOOL)pinned forTab:(uint64_t)tab;
+- (void)tabPanGesture:(NSPanGestureRecognizer *)gesture;
+- (NSInteger)dropIndexForPointX:(CGFloat)x sourceIndex:(NSInteger)sourceIndex;
+- (void)tabPinMenuClicked:(NSMenuItem *)sender;
 - (void)applyTheme:(NSString *)theme;
 - (void)syncMode:(NSString *)mode;
 @end
@@ -915,7 +927,93 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
 }
 
 - (void)tabCloseClicked:(NSButton *)sender {
+    MDVTab *tab = self.tabs[@((uint64_t)sender.tag)];
+    if (!tab || tab.pinned) {
+        return;
+    }
     mdv_rust_command(self.winId, (uint64_t)sender.tag, MDV_CMD_CLOSE_TAB);
+}
+
+- (void)tabPinMenuClicked:(NSMenuItem *)sender {
+    id represented = sender.representedObject;
+    if (![represented isKindOfClass:[NSNumber class]]) {
+        return;
+    }
+    uint64_t tabId = [represented unsignedLongLongValue];
+    MDVTab *tab = self.tabs[@(tabId)];
+    if (!tab) {
+        return;
+    }
+    mdv_rust_tab_set_pinned(self.winId, tabId, tab.pinned ? 0 : 1);
+}
+
+- (void)tabPanGesture:(NSPanGestureRecognizer *)gesture {
+    if (gesture.state == NSGestureRecognizerStateBegan) {
+        MDVTab *found = nil;
+        for (NSNumber *key in self.tabOrder) {
+            MDVTab *candidate = self.tabs[key];
+            if (candidate.tabButton == gesture.view || candidate.tabItem == gesture.view) {
+                found = candidate;
+                break;
+            }
+        }
+        if (!found) {
+            return;
+        }
+        self.draggingTabId = found.tabId;
+        found.tabItem.alphaValue = 0.55;
+        return;
+    }
+    if (self.draggingTabId == 0) {
+        return;
+    }
+    uint64_t dragged = self.draggingTabId;
+    MDVTab *tab = self.tabs[@(dragged)];
+    if (gesture.state == NSGestureRecognizerStateChanged) {
+        return;
+    }
+    self.draggingTabId = 0;
+    if (tab && tab.tabItem) {
+        tab.tabItem.alphaValue = 1.0;
+    }
+    if (gesture.state != NSGestureRecognizerStateEnded || !tab) {
+        return;
+    }
+    NSUInteger source = [self.tabOrder indexOfObject:@(dragged)];
+    if (source == NSNotFound) {
+        return;
+    }
+    NSPoint point = [gesture locationInView:self.tabBar];
+    NSInteger target = [self dropIndexForPointX:point.x sourceIndex:(NSInteger)source];
+    if (target >= 0 && (NSUInteger)target != source) {
+        mdv_rust_tab_move(self.winId, dragged, (uint32_t)target);
+    }
+}
+
+- (NSInteger)dropIndexForPointX:(CGFloat)x sourceIndex:(NSInteger)sourceIndex {
+    NSUInteger boundary = 0;
+    for (NSNumber *key in self.tabOrder) {
+        MDVTab *tab = self.tabs[key];
+        if (!tab || !tab.tabItem) {
+            boundary++;
+            continue;
+        }
+        NSRect frame = [tab.tabItem convertRect:tab.tabItem.bounds toView:self.tabBar];
+        if (x < NSMidX(frame)) {
+            break;
+        }
+        boundary++;
+    }
+    NSInteger finalIndex =
+        ((NSInteger)boundary > sourceIndex) ? (NSInteger)boundary - 1 : (NSInteger)boundary;
+    NSInteger maxIndex = (NSInteger)self.tabOrder.count - 1;
+    if (finalIndex < 0) {
+        finalIndex = 0;
+    }
+    if (finalIndex > maxIndex) {
+        finalIndex = maxIndex;
+    }
+    return finalIndex;
 }
 
 - (void)addTabWithId:(uint64_t)tabId indexURI:(NSString *)uri {
@@ -935,7 +1033,8 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
     item.wantsLayer = YES;
     item.layer.cornerRadius = 6;
     tab.tabItem = item;
-    tab.widthConstraint = [item.widthAnchor constraintEqualToConstant:MDVTabWidth(@"Welcome")];
+    tab.widthConstraint =
+        [item.widthAnchor constraintEqualToConstant:MDVTabWidthFor(@"Welcome", NO)];
     tab.widthConstraint.active = YES;
 
     NSButton *title = [NSButton buttonWithTitle:@"" target:self action:@selector(tabClicked:)];
@@ -945,6 +1044,9 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
     title.tag = (NSInteger)tabId;
     title.translatesAutoresizingMaskIntoConstraints = NO;
     tab.tabButton = title;
+    NSPanGestureRecognizer *pan = [[NSPanGestureRecognizer alloc] initWithTarget:self
+                                                                          action:@selector(tabPanGesture:)];
+    [title addGestureRecognizer:pan];
 
     NSButton *close = [NSButton buttonWithTitle:@"✕" target:self action:@selector(tabCloseClicked:)];
     close.bordered = NO;
@@ -952,6 +1054,20 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
     close.accessibilityLabel = @"Close tab";
     close.translatesAutoresizingMaskIntoConstraints = NO;
     tab.closeButton = close;
+
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
+    [menu setAutoenablesItems:NO];
+    NSMenuItem *pinItem = [[NSMenuItem alloc] initWithTitle:@"Pin Tab"
+                                                     action:@selector(tabPinMenuClicked:)
+                                              keyEquivalent:@""];
+    pinItem.target = self;
+    pinItem.representedObject = @(tabId);
+    pinItem.enabled = YES;
+    [menu addItem:pinItem];
+    tab.pinMenuItem = pinItem;
+    item.menu = menu;
+    title.menu = menu;
+    close.menu = menu;
 
     [item addSubview:title];
     [item addSubview:close];
@@ -994,6 +1110,40 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
     [self applyTabStyles];
 }
 
+- (void)reorderTabWithId:(uint64_t)tabId index:(NSUInteger)index {
+    NSNumber *key = @(tabId);
+    MDVTab *tab = self.tabs[key];
+    if (!tab) {
+        return;
+    }
+    NSUInteger current = [self.tabOrder indexOfObject:key];
+    if (current == NSNotFound) {
+        return;
+    }
+    NSUInteger clamped = MIN(index, self.tabOrder.count - 1);
+    if (current == clamped) {
+        return;
+    }
+    [self.tabOrder removeObjectAtIndex:current];
+    [self.tabOrder insertObject:key atIndex:clamped];
+    [self.tabStack removeArrangedSubview:tab.tabItem];
+    [tab.tabItem removeFromSuperview];
+    [self.tabStack insertArrangedSubview:tab.tabItem atIndex:clamped];
+    [self updateTabWidths];
+    [self applyTabStyles];
+}
+
+- (void)setPinned:(BOOL)pinned forTab:(uint64_t)tabId {
+    MDVTab *tab = self.tabs[@(tabId)];
+    if (!tab) {
+        return;
+    }
+    tab.pinned = pinned;
+    tab.pinMenuItem.title = pinned ? @"Unpin Tab" : @"Pin Tab";
+    [self updateTabWidths];
+    [self applyTabStyles];
+}
+
 - (void)updateTabBarVisibility {
     BOOL visible = self.tabs.count > 1;
     self.tabBar.hidden = !visible;
@@ -1023,7 +1173,8 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
     CGFloat natural = 0;
     for (NSNumber *key in self.tabOrder) {
         MDVTab *tab = self.tabs[key];
-        natural += MDVTabWidth(tab.displayTitle) + (tab.dirty ? 10.0 : 0.0) + spacing;
+        natural += MDVTabWidthFor(tab.displayTitle, tab.pinned) +
+                   (tab.dirty ? 10.0 : 0.0) + (tab.pinned ? 14.0 : 0.0) + spacing;
     }
     natural -= spacing;
 
@@ -1036,7 +1187,9 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
         if (!tab.widthConstraint) {
             continue;
         }
-        CGFloat naturalWidth = MDVTabWidth(tab.displayTitle) + (tab.dirty ? 10.0 : 0.0);
+        CGFloat naturalWidth = MDVTabWidthFor(tab.displayTitle, tab.pinned) +
+                               (tab.dirty ? 10.0 : 0.0) +
+                               (tab.pinned ? 14.0 : 0.0);
         tab.widthConstraint.constant = compact ? naturalWidth : MAX(equalWidth, 42.0);
     }
 }
@@ -1060,6 +1213,9 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
             NSFontAttributeName : selected ? medium : regular,
         };
         NSString *title = tab.displayTitle ?: @"Untitled";
+        if (tab.pinned) {
+            title = [@"📌 " stringByAppendingString:title];
+        }
         if (tab.dirty) {
             title = [@"• " stringByAppendingString:title];
         }
@@ -1071,7 +1227,8 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
         };
         tab.closeButton.attributedTitle =
             [[NSAttributedString alloc] initWithString:@"✕" attributes:closeAttrs];
-        tab.closeButton.hidden = self.tabOrder.count <= 1;
+        tab.closeButton.hidden = tab.pinned || self.tabOrder.count <= 1;
+        tab.pinMenuItem.title = tab.pinned ? @"Unpin Tab" : @"Pin Tab";
     }
 }
 
@@ -1643,6 +1800,16 @@ void mdv_tab_update(uint64_t win, uint64_t tab, const char *title, int dirty, co
     view.tabItem.toolTip = MDVString(tooltip);
     [window updateTabWidths];
     [window applyTabStyles];
+}
+
+void mdv_tab_reorder(uint64_t win, uint64_t tab, uint32_t index) {
+    MDVWindow *window = MDVWindowFor(win);
+    [window reorderTabWithId:tab index:index];
+}
+
+void mdv_tab_set_pinned(uint64_t win, uint64_t tab, int pinned) {
+    MDVWindow *window = MDVWindowFor(win);
+    [window setPinned:pinned != 0 forTab:tab];
 }
 
 void mdv_tab_set_bar_visible(uint64_t win, int visible) {

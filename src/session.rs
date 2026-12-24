@@ -1,8 +1,9 @@
 //! Persisted list of open documents restored at the next launch.
 //!
-//! The store is intentionally tiny: an ordered list of file paths plus the
-//! index of the active document. Untitled and welcome tabs have no path and
-//! are not restored. Missing or unsupported files are skipped.
+//! The store is intentionally tiny: an ordered list of file paths, a parallel
+//! list of pinned flags plus the index of the active document. Untitled and
+//! welcome tabs have no path and are not restored. Missing or unsupported
+//! files are skipped.
 
 use std::collections::HashSet;
 #[cfg(not(target_os = "windows"))]
@@ -20,6 +21,8 @@ const MAX_SESSION_TABS: usize = 64;
 pub struct Session {
     pub paths: Vec<PathBuf>,
     pub active: usize,
+    /// One flag per path; pinned tabs are restored in the same pinned group.
+    pub pinned: Vec<bool>,
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -74,6 +77,11 @@ fn load_from(path: &Path) -> Session {
         .cloned()
         .unwrap_or_default();
     let requested_active = value.get("active").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let pinned_values = value
+        .get("pinned")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
 
     let mut session = Session::default();
     let mut seen = HashSet::new();
@@ -90,6 +98,11 @@ fn load_from(path: &Path) -> Session {
             active_mapped = true;
         }
         session.paths.push(path);
+        let pinned = pinned_values
+            .get(index)
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        session.pinned.push(pinned);
         if session.paths.len() >= MAX_SESSION_TABS {
             break;
         }
@@ -103,22 +116,24 @@ fn load_from(path: &Path) -> Session {
     session
 }
 
-/// Persist the current ordered document list and the active document index.
-/// `active` indexes `paths` (not the tab vector).
-pub fn save(paths: &[PathBuf], active: usize) {
+/// Persist the current ordered document list, the active document index and
+/// which paths are pinned. `active` indexes `paths` (not the tab vector);
+/// `pinned` is aligned with `paths` and missing entries default to false.
+pub fn save(paths: &[PathBuf], active: usize, pinned: &[bool]) {
     let Some(path) = store_path() else {
         return;
     };
-    save_to(&path, paths, active);
+    save_to(&path, paths, active, pinned);
 }
 
-fn save_to(path: &Path, paths: &[PathBuf], active: usize) {
+fn save_to(path: &Path, paths: &[PathBuf], active: usize, pinned: &[bool]) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
 
     let mut seen = HashSet::new();
     let mut kept = Vec::new();
+    let mut kept_pinned = Vec::new();
     let mut saved_active = 0;
     let mut active_mapped = false;
     for (index, path) in paths.iter().enumerate() {
@@ -130,6 +145,7 @@ fn save_to(path: &Path, paths: &[PathBuf], active: usize) {
             active_mapped = true;
         }
         kept.push(path.clone());
+        kept_pinned.push(pinned.get(index).copied().unwrap_or(false));
         if kept.len() >= MAX_SESSION_TABS {
             break;
         }
@@ -144,6 +160,7 @@ fn save_to(path: &Path, paths: &[PathBuf], active: usize) {
             .map(|path| path.to_string_lossy().into_owned())
             .collect::<Vec<_>>(),
         "active": saved_active,
+        "pinned": kept_pinned,
     });
     let Ok(text) = serde_json::to_string_pretty(&payload) else {
         return;
@@ -169,10 +186,12 @@ mod tests {
             &store,
             &[first.clone(), missing, second.clone(), first.clone()],
             2,
+            &[true, true, false, false],
         );
         let restored = load_from(&store);
         assert_eq!(restored.paths, vec![first, second]);
         assert_eq!(restored.active, 1);
+        assert_eq!(restored.pinned, vec![true, false]);
     }
 
     #[test]
@@ -182,9 +201,10 @@ mod tests {
         fs::write(&first, "# first").unwrap();
         let store = dir.path().join("session.json");
 
-        save_to(&store, &[first], 4);
+        save_to(&store, &[first], 4, &[false]);
         let restored = load_from(&store);
         assert_eq!(restored.paths.len(), 1);
         assert_eq!(restored.active, 0);
+        assert_eq!(restored.pinned, vec![false]);
     }
 }

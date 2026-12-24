@@ -69,6 +69,9 @@ struct Tab {
     language: &'static str,
     encoding: String,
     preview: bool,
+    /// Pinned tabs stay at the front of the strip, ignore preview reuse and
+    /// cannot be closed from the strip by accident.
+    pinned: bool,
     /// Current editor text, kept so logical tabs can share one WebView.
     text: String,
     saved_text: String,
@@ -397,6 +400,7 @@ impl App {
             language,
             encoding: "utf-8".to_string(),
             preview,
+            pinned: false,
             text: String::new(),
             saved_text: String::new(),
             eol: "\n".to_string(),
@@ -454,6 +458,92 @@ impl App {
         self.update_chrome();
         if self.tab(id).map(|tab| tab.ready).unwrap_or(false) {
             backend::tab_focus(self.win, id);
+        }
+        self.save_session();
+    }
+
+    fn tab_index(&self, id: u64) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id == id)
+    }
+
+    fn pinned_count(&self) -> usize {
+        self.tabs.iter().filter(|tab| tab.pinned).count()
+    }
+
+    /// Move a tab to `index` (its final position in the full strip). Pinned
+    /// tabs stay in the pinned group at the front and unpinned tabs stay after
+    /// them; an out-of-group target is clamped to the nearest valid slot.
+    fn reorder_tab(&mut self, id: u64, index: usize) -> bool {
+        let Some(from) = self.tab_index(id) else {
+            return false;
+        };
+        let len = self.tabs.len();
+        if len <= 1 {
+            return false;
+        }
+        let pinned = self.tabs[from].pinned;
+        let pinned_total = self.pinned_count();
+        let (min, max) = if pinned {
+            (0, pinned_total.saturating_sub(1))
+        } else {
+            (pinned_total, len - 1)
+        };
+        let target = index.clamp(min, max);
+        if target == from {
+            return false;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(target, tab);
+        true
+    }
+
+    fn sync_tab_order_to_backend(&mut self, id: u64) {
+        let target = self.tab_index(id).unwrap_or(0);
+        if self.project.is_none() {
+            backend::tab_reorder(self.win, id, target);
+            self.sync_shell_ui();
+        } else {
+            self.sync_project_tabs();
+        }
+        self.save_session();
+    }
+
+    pub fn move_tab(&mut self, id: u64, index: usize) {
+        if self.reorder_tab(id, index) {
+            self.sync_tab_order_to_backend(id);
+        }
+    }
+
+    pub fn set_tab_pinned(&mut self, id: u64, pinned: bool) {
+        let Some(index) = self.tab_index(id) else {
+            return;
+        };
+        if self.tabs[index].pinned == pinned {
+            return;
+        }
+        {
+            let tab = &mut self.tabs[index];
+            tab.pinned = pinned;
+            if pinned {
+                // A pinned document is no longer an ephemeral single-click
+                // preview target.
+                tab.preview = false;
+            }
+        }
+        let pinned_total = self.pinned_count();
+        let target = if pinned {
+            pinned_total.saturating_sub(1)
+        } else {
+            pinned_total
+        };
+        let tab = self.tabs.remove(index);
+        self.tabs.insert(target, tab);
+        if self.project.is_none() {
+            backend::tab_set_pinned(self.win, id, pinned);
+            backend::tab_reorder(self.win, id, target);
+            self.sync_shell_ui();
+        } else {
+            self.sync_project_tabs();
         }
         self.save_session();
     }
@@ -536,6 +626,7 @@ impl App {
                     "title": Self::tab_name(tab),
                     "dirty": tab.dirty,
                     "preview": tab.preview,
+                    "pinned": tab.pinned,
                     "active": tab.id == self.active,
                 })
             })
@@ -650,6 +741,7 @@ impl App {
                             "id": tab.id,
                             "title": Self::tab_name(tab),
                             "dirty": tab.dirty,
+                            "pinned": tab.pinned,
                             "active": tab.id == self.active,
                             "hasDoc": tab.has_doc,
                             "tooltip": tab
@@ -702,6 +794,9 @@ impl App {
             return;
         }
         if self.busy() || self.tab(id).is_none() {
+            return;
+        }
+        if self.tab(id).map(|tab| tab.pinned).unwrap_or(false) {
             return;
         }
         let dirty = self.tab(id).map(|tab| tab.dirty).unwrap_or(false);
@@ -1210,6 +1305,7 @@ impl App {
         let single = if self.tabs.len() == 1 {
             self.tabs
                 .first()
+                .filter(|tab| !tab.pinned)
                 .map(|tab| (tab.id, !tab.has_doc && tab.path.is_none()))
         } else {
             None
@@ -1296,7 +1392,7 @@ impl App {
             return;
         }
 
-        if reuse_single && self.tabs.len() == 1 {
+        if reuse_single && self.tabs.len() == 1 && !self.tabs[0].pinned {
             let id = self.tabs[0].id;
             if !preview {
                 if let Some(tab) = self.tab_mut(id) {
@@ -1327,7 +1423,7 @@ impl App {
             if let Some(id) = self
                 .tabs
                 .iter()
-                .find(|tab| !tab.has_doc && tab.path.is_none())
+                .find(|tab| !tab.has_doc && tab.path.is_none() && !tab.pinned)
                 .map(|tab| tab.id)
             {
                 self.select_tab(id);
@@ -1395,7 +1491,7 @@ impl App {
     fn new_document_now(&mut self, kind: &'static str) {
         let welcome = if self.tabs.len() == 1 {
             let tab = &self.tabs[0];
-            if !tab.has_doc && tab.path.is_none() {
+            if !tab.has_doc && tab.path.is_none() && !tab.pinned {
                 Some(tab.id)
             } else {
                 None
@@ -1455,14 +1551,38 @@ impl App {
         for path in &restored.paths {
             self.open_path(path.clone());
         }
-        let ids: Vec<u64> = self
+        for tab in self.tabs.iter_mut() {
+            if let Some(path) = &tab.path {
+                if let Some(index) = restored.paths.iter().position(|saved| saved == path) {
+                    tab.pinned = restored.pinned.get(index).copied().unwrap_or(false);
+                }
+            }
+        }
+        // Pinned tabs stay at the front of the strip. Stable sorting preserves
+        // the relative order inside both groups.
+        self.tabs.sort_by_key(|tab| !tab.pinned);
+        let updates: Vec<(u64, bool, usize)> = self
             .tabs
             .iter()
-            .filter(|tab| tab.path.is_some())
-            .map(|tab| tab.id)
+            .enumerate()
+            .map(|(index, tab)| (tab.id, tab.pinned, index))
             .collect();
-        if let Some(id) = ids.get(restored.active) {
-            self.select_tab(*id);
+        for (id, pinned, index) in updates {
+            backend::tab_set_pinned(self.win, id, pinned);
+            backend::tab_reorder(self.win, id, index);
+        }
+        let active_path = restored.paths.get(restored.active).cloned();
+        let active_id = active_path
+            .as_deref()
+            .and_then(|path| {
+                self.tabs
+                    .iter()
+                    .find(|tab| tab.path.as_deref() == Some(path))
+                    .map(|tab| tab.id)
+            })
+            .or_else(|| self.tabs.first().map(|tab| tab.id));
+        if let Some(id) = active_id {
+            self.select_tab(id);
         }
     }
 
@@ -1490,7 +1610,13 @@ impl App {
             .iter()
             .filter_map(|tab| tab.path.clone())
             .collect::<Vec<_>>();
-        session::save(&paths, active);
+        let pinned = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.path.is_some())
+            .map(|tab| tab.pinned)
+            .collect::<Vec<_>>();
+        session::save(&paths, active, &pinned);
     }
 
     fn assign_path_kind(&mut self, id: u64, path: PathBuf, kind: files::OpenKind) {
@@ -3016,6 +3142,23 @@ impl App {
                     self.close_tab_by_id(tab);
                 }
             }
+            "move-tab" => {
+                let tab = payload.get("tab").and_then(Value::as_u64);
+                let index = payload
+                    .get("index")
+                    .and_then(Value::as_u64)
+                    .map(|value| value as usize);
+                if let (Some(tab), Some(index)) = (tab, index) {
+                    self.move_tab(tab, index);
+                }
+            }
+            "set-tab-pinned" => {
+                let tab = payload.get("tab").and_then(Value::as_u64);
+                let pinned = payload.get("pinned").and_then(Value::as_bool);
+                if let (Some(tab), Some(pinned)) = (tab, pinned) {
+                    self.set_tab_pinned(tab, pinned);
+                }
+            }
             "command" => {
                 let command = payload.get("command").and_then(Value::as_i64).unwrap_or(0);
                 let tab = payload.get("tab").and_then(Value::as_u64).unwrap_or(0);
@@ -3063,6 +3206,22 @@ impl App {
             "export-data" => self.handle_export_data(&payload),
             _ => {}
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn on_tab_move(&mut self, win: u64, tab: u64, index: usize) {
+        if win != self.win {
+            return;
+        }
+        self.move_tab(tab, index);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn on_tab_set_pinned(&mut self, win: u64, tab: u64, pinned: bool) {
+        if win != self.win {
+            return;
+        }
+        self.set_tab_pinned(tab, pinned);
     }
 
     pub fn on_command(&mut self, win: u64, tab: u64, command: i32) {

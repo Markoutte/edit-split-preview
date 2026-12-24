@@ -60,7 +60,7 @@ struct Companion {
 struct Tab {
     id: u64,
     webview: WebView,
-    label: gtk::Box,
+    label: gtk::EventBox,
     title_label: gtk::Label,
     ready: bool,
     initialized: bool,
@@ -73,6 +73,11 @@ struct Tab {
     /// True for the single "preview" tab in a folder window: a new single-click
     /// replaces its document in place, while double-clicked files stay open.
     preview: bool,
+    /// Pinned tabs stay at the front of the strip and cannot be closed by
+    /// accident from their close button.
+    pinned: bool,
+    pin_icon: gtk::Image,
+    close_button: gtk::Button,
     saved_text: String,
     eol: String,
     dirty: bool,
@@ -123,6 +128,8 @@ pub struct Window {
     closing: bool,
     force_close: bool,
     syncing_modes: bool,
+    syncing_tabs: bool,
+    tab_menu: Option<gtk::Menu>,
     geometry: WindowGeometry,
 
     /// `Some` for a folder-based project window.
@@ -341,6 +348,8 @@ impl Window {
             closing: false,
             force_close: false,
             syncing_modes: false,
+            syncing_tabs: false,
+            tab_menu: None,
             geometry: saved_geometry,
             project: project.clone(),
             sidebar: None,
@@ -513,6 +522,14 @@ impl Window {
         }
         {
             let weak = Rc::downgrade(&shared);
+            notebook.connect_page_reordered(move |_, child, page_num| {
+                if let Some(win) = weak.upgrade() {
+                    Window::on_page_reordered(&win, child, page_num as usize);
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(&shared);
             window.connect_delete_event(move |_, _| {
                 let Some(win) = weak.upgrade() else {
                     return glib::Propagation::Proceed;
@@ -552,8 +569,36 @@ impl Window {
             for path in &restored.paths {
                 Window::add_tab(&shared, Some(PendingDoc::Path(path.clone())), false, false);
             }
+            {
+                let mut state = shared.borrow_mut();
+                for (index, tab) in state.tabs.iter_mut().enumerate() {
+                    tab.pinned = restored.pinned.get(index).copied().unwrap_or(false);
+                }
+                state.tabs.sort_by_key(|tab| !tab.pinned);
+            }
+            for id in shared
+                .borrow()
+                .tabs
+                .iter()
+                .map(|tab| tab.id)
+                .collect::<Vec<_>>()
+            {
+                Window::update_tab_label(&shared, id);
+            }
+            Window::sync_notebook_order(&shared);
             let active = restored.active.min(restored.paths.len().saturating_sub(1));
-            notebook.set_current_page(Some(active as u32));
+            let active_id = restored.paths.get(active).and_then(|path| {
+                shared
+                    .borrow()
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.path.as_deref() == Some(path.as_path()))
+                    .map(|tab| tab.id)
+            });
+            let page = active_id
+                .and_then(|id| Window::tab_index(&shared, id))
+                .unwrap_or(0);
+            notebook.set_current_page(Some(page as u32));
         }
 
         Window::apply_chrome_theme(&shared);
@@ -579,7 +624,7 @@ impl Window {
         if !win.borrow().session_ready {
             return;
         }
-        let (paths, active) = {
+        let (paths, active, pinned) = {
             let state = win.borrow();
             let current = state.notebook.current_page().unwrap_or(0) as usize;
             let active = state
@@ -594,9 +639,15 @@ impl Window {
                 .iter()
                 .filter_map(|tab| tab.path.clone())
                 .collect::<Vec<_>>();
-            (paths, active)
+            let pinned = state
+                .tabs
+                .iter()
+                .filter(|tab| tab.path.is_some())
+                .map(|tab| tab.pinned)
+                .collect::<Vec<_>>();
+            (paths, active, pinned)
         };
-        session::save(&paths, active);
+        session::save(&paths, active, &pinned);
     }
 
     // ------------------------------------------------------------------
@@ -678,13 +729,27 @@ impl Window {
         webview
     }
 
-    fn build_tab_label(win: &SharedWindow, id: u64) -> (gtk::Box, gtk::Label) {
+    fn build_tab_label(
+        win: &SharedWindow,
+        id: u64,
+    ) -> (gtk::EventBox, gtk::Label, gtk::Image, gtk::Button) {
+        let event_box = gtk::EventBox::new();
+        event_box.set_visible_window(false);
+        event_box.add_events(gdk::EventMask::BUTTON_PRESS_MASK);
         let label_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         label_box.style_context().add_class("tab-label");
+        event_box.add(&label_box);
+        let pin_icon = gtk::Image::from_icon_name(Some("view-pin-symbolic"), gtk::IconSize::Menu);
+        pin_icon.set_pixel_size(12);
+        pin_icon.style_context().add_class("tab-pin");
+        pin_icon.set_tooltip_text(Some("Pinned tab"));
+        pin_icon.set_no_show_all(true);
+        label_box.pack_start(&pin_icon, false, false, 0);
+
         let title = gtk::Label::new(None);
         title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        title.set_max_width_chars(28);
-        title.set_width_chars(10);
+        title.set_max_width_chars(32);
+        title.set_width_chars(16);
         title.set_xalign(0.0);
         label_box.pack_start(&title, false, false, 0);
 
@@ -702,8 +767,21 @@ impl Window {
             }
         });
         label_box.pack_start(&close, false, false, 0);
-        label_box.show_all();
-        (label_box, title)
+
+        let weak = Rc::downgrade(win);
+        event_box.connect_button_press_event(move |_, event| {
+            if event.button() == 3 {
+                if let Some(win) = weak.upgrade() {
+                    Window::show_tab_context_menu(&win, id, event);
+                    return glib::Propagation::Stop;
+                }
+            }
+            glib::Propagation::Proceed
+        });
+
+        event_box.show_all();
+        pin_icon.hide();
+        (event_box, title, pin_icon, close)
     }
 
     fn add_tab(
@@ -719,7 +797,7 @@ impl Window {
             state.next_tab_id += 1;
             id
         };
-        let (label, title_label) = Window::build_tab_label(win, id);
+        let (label, title_label, pin_icon, close_button) = Window::build_tab_label(win, id);
         let (path, has_doc, pending, untitled_kind, kind, language) = match pending {
             Some(PendingDoc::Path(path)) => {
                 let kind = files::document_kind(Some(&path));
@@ -775,6 +853,9 @@ impl Window {
                 language,
                 encoding: "utf-8".to_string(),
                 preview,
+                pinned: false,
+                pin_icon,
+                close_button,
                 saved_text: String::new(),
                 eol: "\n".to_string(),
                 dirty: false,
@@ -794,6 +875,7 @@ impl Window {
 
         let notebook = win.borrow().notebook.clone();
         let page = notebook.append_page(&webview, Some(&label));
+        notebook.set_tab_reorderable(&webview, true);
         webview.show_all();
         label.show_all();
         Window::update_tab_bar(win);
@@ -1036,7 +1118,7 @@ impl Window {
     }
 
     fn update_tab_label(win: &SharedWindow, id: u64) {
-        let (label, title_label, name, tooltip, dirty) = {
+        let (label, title_label, pin_icon, close_button, name, tooltip, dirty, pinned) = {
             let state = win.borrow();
             let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
                 return;
@@ -1054,13 +1136,169 @@ impl Window {
             (
                 tab.label.clone(),
                 tab.title_label.clone(),
+                tab.pin_icon.clone(),
+                tab.close_button.clone(),
                 Window::tab_name(tab),
                 tooltip,
                 tab.dirty,
+                tab.pinned,
             )
         };
+        title_label.set_max_width_chars(if pinned { 24 } else { 32 });
+        title_label.set_width_chars(if pinned { 14 } else { 16 });
         title_label.set_text(&if dirty { format!("• {name}") } else { name });
+        pin_icon.set_visible(pinned);
+        close_button.set_visible(!pinned);
         label.set_tooltip_text(Some(&tooltip));
+    }
+
+    fn sync_notebook_order(win: &SharedWindow) {
+        let (notebook, webviews) = {
+            let state = win.borrow();
+            (
+                state.notebook.clone(),
+                state
+                    .tabs
+                    .iter()
+                    .map(|tab| tab.webview.clone())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        win.borrow_mut().syncing_tabs = true;
+        for (index, webview) in webviews.iter().enumerate() {
+            notebook.reorder_child(webview, Some(index as u32));
+        }
+        win.borrow_mut().syncing_tabs = false;
+    }
+
+    fn show_tab_context_menu(win: &SharedWindow, id: u64, event: &gdk::EventButton) {
+        let pinned = win
+            .borrow()
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .map(|tab| tab.pinned)
+            .unwrap_or(false);
+        let menu = gtk::Menu::new();
+        let item = gtk::MenuItem::with_label(if pinned { "Unpin tab" } else { "Pin tab" });
+        let weak = Rc::downgrade(win);
+        item.connect_activate(move |_| {
+            if let Some(win) = weak.upgrade() {
+                Window::set_tab_pinned(&win, id, !pinned);
+            }
+        });
+        menu.append(&item);
+        menu.show_all();
+        win.borrow_mut().tab_menu = Some(menu.clone());
+        menu.popup_at_pointer(Some(event));
+    }
+
+    fn on_page_reordered(win: &SharedWindow, child: &gtk::Widget, page_num: usize) {
+        if win.borrow().syncing_tabs {
+            return;
+        }
+        let id = {
+            let state = win.borrow();
+            state
+                .tabs
+                .iter()
+                .find(|tab| tab.webview.upcast_ref::<gtk::Widget>() == child)
+                .map(|tab| tab.id)
+        };
+        let Some(id) = id else {
+            return;
+        };
+        let (from, pinned, len, pinned_total) = {
+            let state = win.borrow();
+            let Some(index) = state.tabs.iter().position(|tab| tab.id == id) else {
+                return;
+            };
+            (
+                index,
+                state.tabs[index].pinned,
+                state.tabs.len(),
+                state.tabs.iter().filter(|tab| tab.pinned).count(),
+            )
+        };
+        if len <= 1 {
+            return;
+        }
+        let (min, max) = if pinned {
+            (0, pinned_total.saturating_sub(1))
+        } else {
+            (pinned_total, len - 1)
+        };
+        let target = page_num.clamp(min, max);
+        if target != from {
+            let mut state = win.borrow_mut();
+            let tab = state.tabs.remove(from);
+            state.tabs.insert(target, tab);
+        }
+        Window::sync_notebook_order(win);
+        Window::save_session(win);
+    }
+
+    fn move_tab(win: &SharedWindow, id: u64, index: usize) {
+        let (from, pinned, len, pinned_total) = {
+            let state = win.borrow();
+            let Some(from) = state.tabs.iter().position(|tab| tab.id == id) else {
+                return;
+            };
+            (
+                from,
+                state.tabs[from].pinned,
+                state.tabs.len(),
+                state.tabs.iter().filter(|tab| tab.pinned).count(),
+            )
+        };
+        if len <= 1 {
+            return;
+        }
+        let (min, max) = if pinned {
+            (0, pinned_total.saturating_sub(1))
+        } else {
+            (pinned_total, len - 1)
+        };
+        let target = index.clamp(min, max);
+        if target == from {
+            return;
+        }
+        {
+            let mut state = win.borrow_mut();
+            let tab = state.tabs.remove(from);
+            state.tabs.insert(target, tab);
+        }
+        Window::sync_notebook_order(win);
+        Window::save_session(win);
+    }
+
+    fn set_tab_pinned(win: &SharedWindow, id: u64, pinned: bool) {
+        {
+            let mut state = win.borrow_mut();
+            let Some(index) = state.tabs.iter().position(|tab| tab.id == id) else {
+                return;
+            };
+            if state.tabs[index].pinned == pinned {
+                return;
+            }
+            state.tabs[index].pinned = pinned;
+            if pinned {
+                // A pinned document is no longer an ephemeral single-click
+                // preview target.
+                state.tabs[index].preview = false;
+            }
+            let pinned_total = state.tabs.iter().filter(|tab| tab.pinned).count();
+            let target = if pinned {
+                pinned_total.saturating_sub(1)
+            } else {
+                pinned_total
+            };
+            let tab = state.tabs.remove(index);
+            state.tabs.insert(target, tab);
+        }
+        Window::sync_notebook_order(win);
+        Window::update_tab_label(win, id);
+        Window::save_session(win);
     }
 
     fn on_tab_activated(win: &SharedWindow) {
@@ -1099,6 +1337,16 @@ impl Window {
             return;
         }
         if win.borrow().prompting || win.borrow().closing {
+            return;
+        }
+        if win
+            .borrow()
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .map(|tab| tab.pinned)
+            .unwrap_or(false)
+        {
             return;
         }
 
@@ -2231,7 +2479,7 @@ impl Window {
 
         let single = if reuse_single {
             let state = win.borrow();
-            if state.tabs.len() == 1 {
+            if state.tabs.len() == 1 && !state.tabs.first().map(|tab| tab.pinned).unwrap_or(false) {
                 state.tabs.first().map(|tab| tab.id)
             } else {
                 None
@@ -2281,7 +2529,7 @@ impl Window {
                 .borrow()
                 .tabs
                 .iter()
-                .find(|tab| !tab.has_doc && tab.path.is_none())
+                .find(|tab| !tab.has_doc && tab.path.is_none() && !tab.pinned)
                 .map(|tab| tab.id);
             if let Some(id) = welcome_tab {
                 let index = win
@@ -2366,6 +2614,7 @@ impl Window {
                 state
                     .tabs
                     .first()
+                    .filter(|tab| !tab.pinned)
                     .map(|tab| (tab.id, !tab.has_doc && tab.path.is_none()))
             } else {
                 None
@@ -2399,7 +2648,7 @@ impl Window {
             let state = win.borrow();
             if state.tabs.len() == 1 {
                 let tab = &state.tabs[0];
-                if !tab.has_doc && tab.path.is_none() {
+                if !tab.has_doc && tab.path.is_none() && !tab.pinned {
                     Some(tab.id)
                 } else {
                     None
@@ -4002,6 +4251,23 @@ impl Window {
                     Window::close_tab_by_id(win, id);
                 } else {
                     win.borrow().window.close();
+                }
+            }
+            "move-tab" => {
+                let tab = payload.get("tab").and_then(Value::as_u64);
+                let index = payload
+                    .get("index")
+                    .and_then(Value::as_u64)
+                    .map(|value| value as usize);
+                if let (Some(tab), Some(index)) = (tab, index) {
+                    Window::move_tab(win, tab, index);
+                }
+            }
+            "set-tab-pinned" => {
+                let tab = payload.get("tab").and_then(Value::as_u64);
+                let pinned = payload.get("pinned").and_then(Value::as_bool);
+                if let (Some(tab), Some(pinned)) = (tab, pinned) {
+                    Window::set_tab_pinned(win, tab, pinned);
                 }
             }
             "quit-request" => win.borrow().window.close(),

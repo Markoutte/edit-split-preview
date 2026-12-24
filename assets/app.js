@@ -237,7 +237,7 @@ function renderChromeTabs() {
 
   const signature =
     chromeState.tabs
-      .map((tab) => `${tab.id}:${tab.title}:${tab.dirty ? 1 : 0}`)
+      .map((tab) => `${tab.id}:${tab.title}:${tab.dirty ? 1 : 0}:${tab.pinned ? 1 : 0}`)
       .join('|') +
     '#' +
     chromeState.active;
@@ -252,20 +252,36 @@ function renderChromeTabs() {
     button.dataset.tab = String(tab.id);
     button.setAttribute('role', 'tab');
     button.setAttribute('aria-selected', String(tab.id === chromeState.active));
-    button.title = tab.tooltip || tab.title;
+    button.dataset.pinned = tab.pinned ? '1' : '0';
+    button.draggable = true;
+    button.classList.toggle('pinned', tab.pinned === true);
+    button.title = tab.pinned
+      ? `Pinned${tab.tooltip ? ' — ' + tab.tooltip : ''}`
+      : tab.tooltip || tab.title;
+
+    if (tab.pinned) {
+      const pin = document.createElement('span');
+      pin.className = 'tab-pin-icon';
+      pin.setAttribute('aria-hidden', 'true');
+      pin.innerHTML =
+        '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 1.5h3l-.5 2.8 1.5 1.5-.2.7H3.7l-.2-.7 1.5-1.5z"/><path d="M6 6.5V11"/></svg>';
+      button.appendChild(pin);
+    }
 
     const title = document.createElement('span');
     title.className = 'chrome-tab-title';
     title.textContent = (tab.dirty ? '• ' : '') + tab.title;
     button.appendChild(title);
 
-    const close = document.createElement('span');
-    close.className = 'chrome-tab-close';
-    close.setAttribute('role', 'button');
-    close.setAttribute('aria-label', `Close ${tab.title}`);
-    close.innerHTML =
-      '<svg viewBox="0 0 8 8" aria-hidden="true"><path d="m1.6 1.6 4.8 4.8M6.4 1.6 1.6 6.4"/></svg>';
-    button.appendChild(close);
+    if (!tab.pinned) {
+      const close = document.createElement('span');
+      close.className = 'chrome-tab-close';
+      close.setAttribute('role', 'button');
+      close.setAttribute('aria-label', `Close ${tab.title}`);
+      close.innerHTML =
+        '<svg viewBox="0 0 8 8" aria-hidden="true"><path d="m1.6 1.6 4.8 4.8M6.4 1.6 1.6 6.4"/></svg>';
+      button.appendChild(close);
+    }
     host.appendChild(button);
   }
 
@@ -317,6 +333,131 @@ function applyChromeState(data) {
   renderChrome();
 }
 
+/* Drag reordering and pinning for page-drawn tab strips (Windows chrome and
+ * project tabs). Pinned tabs form a group at the front of the strip: drags
+ * inside a group reorder it, and drops across the boundary are clamped. */
+let stripTabDrag = null;
+
+function stripTabSelectorForKind(kind) {
+  return kind === 'project' ? '.project-tab' : '.chrome-tab';
+}
+
+function stripTabHostForKind(kind) {
+  return kind === 'project' ? dom.projectTabs : chromeElement('chrome-tabs');
+}
+
+function stripTabItems(host, kind) {
+  if (!host) return [];
+  return Array.from(host.querySelectorAll(stripTabSelectorForKind(kind)));
+}
+
+function clearStripTabDropMarkers(host) {
+  if (!host) return;
+  host
+    .querySelectorAll('.drop-before, .drop-after')
+    .forEach((item) => item.classList.remove('drop-before', 'drop-after'));
+}
+
+function stripTabDropIndex(host, kind, dragged, clientX) {
+  const tabs = stripTabItems(host, kind);
+  const remaining = tabs.filter((item) => item !== dragged);
+  const pinned = dragged && dragged.dataset.pinned === '1';
+  let slot = remaining.length;
+  for (let index = 0; index < remaining.length; index++) {
+    const rect = remaining[index].getBoundingClientRect();
+    if (clientX < rect.left + rect.width / 2) {
+      slot = index;
+      break;
+    }
+  }
+  const pinnedCount = tabs.filter((item) => item.dataset.pinned === '1').length;
+  const min = pinned ? 0 : pinnedCount;
+  const max = pinned ? Math.max(0, pinnedCount - 1) : Math.max(min, tabs.length - 1);
+  slot = Math.max(min, Math.min(max, slot));
+  return { tabs, remaining, index: slot };
+}
+
+function updateStripTabDropMarker(event, kind) {
+  if (!stripTabDrag || stripTabDrag.kind !== kind) return;
+  const host = stripTabHostForKind(kind);
+  if (!host) return;
+  const result = stripTabDropIndex(host, kind, stripTabDrag.element, event.clientX);
+  clearStripTabDropMarkers(host);
+  const before = result.remaining[result.index];
+  if (before) {
+    before.classList.add('drop-before');
+  } else if (result.remaining.length) {
+    result.remaining[result.remaining.length - 1].classList.add('drop-after');
+  }
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+}
+
+function stripTabDragStart(event, kind, element) {
+  if (event.target.closest('.chrome-tab-close, .project-tab-close')) {
+    event.preventDefault();
+    return;
+  }
+  const host = stripTabHostForKind(kind);
+  if (!host) return;
+  clearStripTabDropMarkers(host);
+  stripTabDrag = {
+    kind,
+    host,
+    element,
+    tab: Number(element.dataset.tab),
+  };
+  element.classList.add('is-dragging');
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', String(element.dataset.tab || ''));
+  }
+}
+
+function stripTabDragEnd() {
+  if (stripTabDrag && stripTabDrag.host) {
+    clearStripTabDropMarkers(stripTabDrag.host);
+    if (stripTabDrag.element) stripTabDrag.element.classList.remove('is-dragging');
+  }
+  stripTabDrag = null;
+}
+
+function stripTabDrop(event, kind) {
+  if (!stripTabDrag || stripTabDrag.kind !== kind) return;
+  const host = stripTabHostForKind(kind);
+  if (!host) return;
+  event.preventDefault();
+  const result = stripTabDropIndex(host, kind, stripTabDrag.element, event.clientX);
+  const source = result.tabs.indexOf(stripTabDrag.element);
+  const tab = stripTabDrag.tab;
+  const index = result.index;
+  clearStripTabDropMarkers(host);
+  if (source !== -1 && index !== source) {
+    native.send('move-tab', { tab, index });
+  }
+}
+
+function stripTabContextMenu(event, kind) {
+  const tab = event.target.closest(stripTabSelectorForKind(kind));
+  if (!tab) return;
+  event.preventDefault();
+  const pinned = tab.dataset.pinned === '1';
+  native.send('set-tab-pinned', { tab: Number(tab.dataset.tab), pinned: !pinned });
+}
+
+function bindStripTabDrag(host, kind) {
+  if (!host) return;
+  host.addEventListener('dragstart', (event) => {
+    const tab = event.target.closest(stripTabSelectorForKind(kind));
+    if (!tab) return;
+    stripTabDragStart(event, kind, tab);
+  });
+  host.addEventListener('dragover', (event) => updateStripTabDropMarker(event, kind));
+  host.addEventListener('drop', (event) => stripTabDrop(event, kind));
+  host.addEventListener('dragend', () => stripTabDragEnd());
+  host.addEventListener('contextmenu', (event) => stripTabContextMenu(event, kind));
+}
+
 function setupChrome() {
   const chrome = chromeElement('chrome');
   if (!chrome || !isWindowsPlatform() || chromeBound) return;
@@ -327,7 +468,9 @@ function setupChrome() {
     const tab = event.target.closest('.chrome-tab');
     if (close && tab) {
       event.stopPropagation();
-      native.send('close-tab', { tab: Number(tab.dataset.tab) });
+      if (tab.dataset.pinned !== '1') {
+        native.send('close-tab', { tab: Number(tab.dataset.tab) });
+      }
       return;
     }
     if (tab) {
@@ -359,6 +502,7 @@ function setupChrome() {
     const tab = event.target.closest('.chrome-tab');
     if (!tab) return;
     event.preventDefault();
+    if (tab.dataset.pinned === '1') return;
     native.send('close-tab', { tab: Number(tab.dataset.tab) });
   });
 
@@ -391,6 +535,7 @@ function setupChrome() {
       },
       { passive: false }
     );
+    bindStripTabDrag(tabs, 'chrome');
   }
 
   renderChrome();
@@ -10940,7 +11085,19 @@ function renderProjectTabs() {
       button.classList.add('active');
     }
     if (tab.preview) button.classList.add('preview');
-    button.title = tab.title || '';
+    if (tab.pinned) button.classList.add('pinned');
+    button.dataset.pinned = tab.pinned ? '1' : '0';
+    button.draggable = true;
+    button.title = tab.pinned ? `Pinned — ${tab.title || 'Untitled'}` : tab.title || '';
+
+    if (tab.pinned) {
+      const pin = document.createElement('span');
+      pin.className = 'tab-pin-icon';
+      pin.setAttribute('aria-hidden', 'true');
+      pin.innerHTML =
+        '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 1.5h3l-.5 2.8 1.5 1.5-.2.7H3.7l-.2-.7 1.5-1.5z"/><path d="M6 6.5V11"/></svg>';
+      button.appendChild(pin);
+    }
 
     if (tab.dirty) {
       const dot = document.createElement('span');
@@ -10954,14 +11111,16 @@ function renderProjectTabs() {
     title.textContent = tab.title || 'Untitled';
     button.appendChild(title);
 
-    const close = document.createElement('span');
-    close.className = 'project-tab-close';
-    close.dataset.close = String(tab.id);
-    close.setAttribute('role', 'button');
-    close.setAttribute('aria-label', `Close ${tab.title || 'tab'}`);
-    close.innerHTML =
-      '<svg viewBox="0 0 8 8" aria-hidden="true"><path d="m1.6 1.6 4.8 4.8M6.4 1.6 1.6 6.4"/></svg>';
-    button.appendChild(close);
+    if (!tab.pinned) {
+      const close = document.createElement('span');
+      close.className = 'project-tab-close';
+      close.dataset.close = String(tab.id);
+      close.setAttribute('role', 'button');
+      close.setAttribute('aria-label', `Close ${tab.title || 'tab'}`);
+      close.innerHTML =
+        '<svg viewBox="0 0 8 8" aria-hidden="true"><path d="m1.6 1.6 4.8 4.8M6.4 1.6 1.6 6.4"/></svg>';
+      button.appendChild(close);
+    }
     host.appendChild(button);
   }
   const active = host.querySelector('.project-tab.active');
@@ -10979,10 +11138,12 @@ function setupProjectTabs() {
     event.preventDefault();
     if (close) {
       event.stopPropagation();
-      native.send('close-tab', {
-        tab: Number(close.dataset.close),
-        text: currentText(),
-      });
+      if (tab.dataset.pinned !== '1') {
+        native.send('close-tab', {
+          tab: Number(close.dataset.close),
+          text: currentText(),
+        });
+      }
       return;
     }
     native.send('select-tab', {
@@ -10997,6 +11158,7 @@ function setupProjectTabs() {
       const tab = event.target.closest('.project-tab');
       if (!tab) return;
       event.preventDefault();
+      if (tab.dataset.pinned === '1') return;
       native.send('close-tab', {
         tab: Number(tab.dataset.tab),
         text: currentText(),
@@ -11004,6 +11166,7 @@ function setupProjectTabs() {
     },
     { passive: false }
   );
+  bindStripTabDrag(dom.projectTabs, 'project');
   renderProjectTabs();
 }
 

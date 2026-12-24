@@ -509,6 +509,7 @@ body.project-mode #app-main { --mdv-top-inset: 0px; }
   padding: 6px 7px;
   cursor: pointer;
   white-space: nowrap;
+  user-select: none;
 }
 .project-tab:hover { background: var(--bg-hover); color: var(--text); }
 .project-tab.active {
@@ -517,6 +518,7 @@ body.project-mode #app-main { --mdv-top-inset: 0px; }
   color: var(--text);
 }
 .project-tab.preview .project-tab-title { font-style: italic; }
+.project-tab.pinned { max-width: 170px; color: var(--text); }
 .project-tab-title {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4130,10 +4132,13 @@ html[data-theme="dark"] .chrome-icon-moon { display: none; }
   font-family: inherit;
   font-size: 12.5px;
   cursor: default;
+  user-select: none;
 }
 
 .chrome-tab:hover { background: var(--bg-hover); color: var(--text); }
 .chrome-tab[aria-selected="true"] { background: var(--bg-hover); color: var(--text); }
+.chrome-tab.pinned { max-width: 170px; }
+.chrome-tab.pinned .chrome-tab-title { font-weight: 500; }
 
 .chrome-tab-title {
   flex: 1 1 auto;
@@ -4171,6 +4176,31 @@ html[data-theme="dark"] .chrome-icon-moon { display: none; }
   stroke-width: 1.2;
   stroke-linecap: round;
 }
+
+.tab-pin-icon {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  color: var(--text-faint);
+}
+.tab-pin-icon svg {
+  width: 11px;
+  height: 11px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.chrome-tab.pinned .tab-pin-icon,
+.project-tab.pinned .tab-pin-icon { color: var(--accent); }
+
+.chrome-tab.is-dragging,
+.project-tab.is-dragging { opacity: 0.45; }
+.chrome-tab.drop-before,
+.project-tab.drop-before { box-shadow: -2px 0 0 0 var(--accent); }
+.chrome-tab.drop-after,
+.project-tab.drop-after { box-shadow: 2px 0 0 0 var(--accent); }
 
 
 /* ---------- Second file editor (HTML pages) ---------- */

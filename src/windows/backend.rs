@@ -120,6 +120,16 @@ pub fn tab_set_bar_visible(win: u64, _visible: bool) {
     let _ = win;
 }
 
+/// The Windows tab strip is drawn by the page, so ordering and pinning are
+/// reflected through the shared `setUiState` payload instead of native calls.
+pub fn tab_reorder(win: u64, _tab: u64, _index: usize) {
+    let _ = win;
+}
+
+pub fn tab_set_pinned(win: u64, _tab: u64, _pinned: bool) {
+    let _ = win;
+}
+
 pub fn tab_set_zoom(win: u64, tab: u64, zoom: f64) {
     shell::tab_set_zoom(win, tab, zoom);
 }

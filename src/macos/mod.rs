@@ -98,6 +98,20 @@ pub extern "C" fn mdv_rust_tab_failed(win: u64, tab: u64, message: *const c_char
 }
 
 #[no_mangle]
+pub extern "C" fn mdv_rust_tab_move(win: u64, tab: u64, index: u32) {
+    shell_entry((), || {
+        let _ = with_app(|app| app.on_tab_move(win, tab, index as usize));
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn mdv_rust_tab_set_pinned(win: u64, tab: u64, pinned: i32) {
+    shell_entry((), || {
+        let _ = with_app(|app| app.on_tab_set_pinned(win, tab, pinned != 0));
+    });
+}
+
+#[no_mangle]
 pub extern "C" fn mdv_rust_bridge(win: u64, tab: u64, json: *const c_char) {
     shell_entry((), || {
         let json = unsafe { text(json) };

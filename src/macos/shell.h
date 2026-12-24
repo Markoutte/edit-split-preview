@@ -67,6 +67,8 @@ void mdv_tab_remove(uint64_t win, uint64_t tab);
 void mdv_tab_select(uint64_t win, uint64_t tab);
 void mdv_tab_update(uint64_t win, uint64_t tab, const char *title, int dirty,
                     const char *tooltip);
+void mdv_tab_reorder(uint64_t win, uint64_t tab, uint32_t index);
+void mdv_tab_set_pinned(uint64_t win, uint64_t tab, int pinned);
 void mdv_tab_set_bar_visible(uint64_t win, int visible);
 void mdv_tab_set_zoom(uint64_t win, uint64_t tab, double zoom);
 void mdv_tab_set_background(uint64_t win, uint64_t tab, const char *color);
@@ -99,6 +101,8 @@ void mdv_rust_launch(void);
 void mdv_rust_open_uri(const char *uri);
 void mdv_rust_tab_ready(uint64_t win, uint64_t tab);
 void mdv_rust_tab_failed(uint64_t win, uint64_t tab, const char *message);
+void mdv_rust_tab_move(uint64_t win, uint64_t tab, uint32_t index);
+void mdv_rust_tab_set_pinned(uint64_t win, uint64_t tab, int pinned);
 void mdv_rust_bridge(uint64_t win, uint64_t tab, const char *json);
 void mdv_rust_js_result(uint64_t req, const char *value, int ok);
 void mdv_rust_dialog_path(uint64_t req, const char *path);
