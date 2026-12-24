@@ -103,7 +103,10 @@ network access required.
 - A **New tab** button and **File → New Tab** (<kbd>Ctrl</kbd> <kbd>T</kbd>)
   open the welcome screen with its file chooser and recent-file list.
 - **New Document** (<kbd>Ctrl</kbd> <kbd>N</kbd>) asks whether to create a
-  Markdown, CSV, todo.txt, HTML or Graphviz DOT document.
+  Markdown, CSV, todo.txt, HTML or Graphviz DOT document. New untitled
+  documents are backed up automatically in the app's temporary drafts folder so
+  they survive closing the app and are restored on the next launch. Saving with
+  **Save As…** (or **Save**) removes the temporary copy.
 - The last open file tabs, their order, pin state and the active tab are
   remembered and reopened on the next launch. Missing files are skipped and a
   launch with an explicit file argument opens that file instead of the saved
@@ -118,7 +121,8 @@ network access required.
   preserved.
 - Autosave writes changes to existing files about a second after you stop
   typing. It is on by default and can be turned off in **Settings**
-  (<kbd>Ctrl</kbd> <kbd>,</kbd>). New, unsaved documents still use Save As.
+  (<kbd>Ctrl</kbd> <kbd>,</kbd>). New, unsaved documents use a temporary draft
+  and still ask for a real path on Save.
 - Editor and preview font families and sizes can be changed in **Settings** and
   are remembered between sessions.
 - Automatic reload when a file changes on disk while clean; a banner offers a

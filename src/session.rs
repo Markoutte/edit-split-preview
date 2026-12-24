@@ -1,9 +1,10 @@
 //! Persisted list of open documents restored at the next launch.
 //!
 //! The store is intentionally tiny: an ordered list of file paths, a parallel
-//! list of pinned flags plus the index of the active document. Untitled and
-//! welcome tabs have no path and are not restored. Missing or unsupported
-//! files are skipped.
+//! list of pinned flags plus the index of the active document. Untitled
+//! documents are represented by their temporary draft files under the app's
+//! drafts folder; welcome tabs have no path and are not restored. Missing or
+//! unsupported files are skipped.
 
 use std::collections::HashSet;
 #[cfg(not(target_os = "windows"))]

@@ -532,6 +532,66 @@ pub fn default_extension(kind: &str) -> &'static str {
     }
 }
 
+/// Folder for temporary copies of new, not-yet-saved documents. Keeping these
+/// files in the app's private state directory lets a draft survive closing the
+/// window and be restored on the next launch.
+pub fn drafts_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        return app_data_dir().map(|dir| dir.join("drafts"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return Some(home_dir().join("Library/Application Support/Markdown Viewer/drafts"));
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let dir = if let Some(dir) = data_dir_override() {
+            dir.join("drafts")
+        } else if let Some(dir) =
+            std::env::var_os("XDG_STATE_HOME").filter(|value| !value.is_empty())
+        {
+            PathBuf::from(dir).join("markdown-viewer/drafts")
+        } else {
+            home_dir().join(".local/state/markdown-viewer/drafts")
+        };
+        return Some(std::path::absolute(&dir).unwrap_or(dir));
+    }
+}
+
+/// Whether `path` is an automatically managed draft file.
+pub fn is_draft_path(path: &Path) -> bool {
+    drafts_dir()
+        .map(|dir| path.starts_with(dir))
+        .unwrap_or(false)
+}
+
+/// Create an empty draft backing file for a new document of `kind`.
+pub fn create_draft(kind: &str) -> Option<PathBuf> {
+    let dir = drafts_dir()?;
+    fs::create_dir_all(&dir).ok()?;
+    let base = default_untitled_name(kind);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    for attempt in 0..1000u32 {
+        let path = dir.join(format!(
+            "draft-{}-{}-{}-{}",
+            std::process::id(),
+            stamp,
+            attempt,
+            base
+        ));
+        if path.exists() {
+            continue;
+        }
+        fs::write(&path, b"").ok()?;
+        return Some(path);
+    }
+    None
+}
+
 fn home_dir() -> PathBuf {
     #[cfg(target_os = "linux")]
     {

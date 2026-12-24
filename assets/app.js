@@ -598,6 +598,7 @@ const state = {
   previewFontFamily: '',
   previewFontSize: 16,
   docPath: null,
+  draftPath: null,
   docName: 'Untitled',
   baseHref: '',
   cwdHref: '',
@@ -9560,12 +9561,17 @@ function cancelAutosave() {
 
 function scheduleAutosave() {
   cancelAutosave();
-  if (!autosaveEnabled() || !state.hasDoc || !state.docPath || !state.dirty) return;
+  if (!state.hasDoc || !(state.docPath || state.draftPath) || !state.dirty) return;
+  if (!state.draftPath && !autosaveEnabled()) return;
+  // Drafts are backed up as soon as the dirty check settles; real files keep
+  // the normal one-second autosave delay.
+  const delay = state.draftPath ? 0 : AUTOSAVE_DELAY;
   autosaveTimer = setTimeout(() => {
     autosaveTimer = null;
-    if (!autosaveEnabled() || !state.hasDoc || !state.docPath || !state.dirty) return;
+    if (!state.hasDoc || !(state.docPath || state.draftPath) || !state.dirty) return;
+    if (!state.draftPath && !autosaveEnabled()) return;
     native.send('autosave-request');
-  }, AUTOSAVE_DELAY);
+  }, delay);
 }
 
 // Todo list edits are flushed right away instead of waiting for the autosave
@@ -9582,7 +9588,7 @@ function requestImmediateTodoSave() {
     updateDirtyUI();
     return;
   }
-  if (state.docPath && autosaveEnabled()) {
+  if (state.draftPath || (state.docPath && autosaveEnabled())) {
     cancelAutosave();
     if (dom.statusDirty) dom.statusDirty.hidden = true;
     native.send('autosave-request');
@@ -13360,6 +13366,7 @@ window.mdtool = {
     state.hasDoc = true;
     state.taskFocus = null;
     state.docPath = data.path || null;
+    state.draftPath = data.draftPath || null;
     state.docName = data.name || 'Untitled';
     state.docProjectRoot =
       data.projectRoot || (state.project ? state.project.root : '') || '';
@@ -13580,6 +13587,7 @@ window.mdtool = {
     if (data.language) state.codeLanguage = data.language;
     updateCodeControls();
 
+    state.draftPath = data.draftPath || null;
     if (data.path) {
       state.docPath = data.path;
       state.docName = data.name || state.docName;
@@ -13615,7 +13623,7 @@ window.mdtool = {
     dom.banner.hidden = true;
     native.send('changed', { dirty: state.dirty });
     if (state.dirty) {
-      if (state.kind === 'todo' && state.docPath && autosaveEnabled()) {
+      if (state.kind === 'todo' && (state.draftPath || (state.docPath && autosaveEnabled()))) {
         if (dom.statusDirty) dom.statusDirty.hidden = true;
         requestImmediateTodoSave();
       } else {

@@ -33,6 +33,7 @@ enum PendingDoc {
     Path(PathBuf),
     CodePath(PathBuf),
     BinaryPath(PathBuf),
+    DraftPath(PathBuf),
     Empty(&'static str),
 }
 
@@ -64,6 +65,9 @@ struct Tab {
     ready: bool,
     pending: Option<PendingDoc>,
     path: Option<PathBuf>,
+    /// Temporary backing file for an untitled document, created so the draft
+    /// survives closing the app until the user saves it under a real name.
+    draft_path: Option<PathBuf>,
     untitled_kind: &'static str,
     kind: &'static str,
     language: &'static str,
@@ -351,11 +355,12 @@ impl App {
         let id = self.next_tab;
         self.next_tab += 1;
 
-        let (path, has_doc, pending, untitled_kind, kind, language) = match pending {
+        let (path, draft_path, has_doc, pending, untitled_kind, kind, language) = match pending {
             Some(PendingDoc::Path(path)) => {
                 let kind = files::document_kind(Some(&path));
                 (
                     Some(path.clone()),
+                    None,
                     true,
                     Some(PendingDoc::Path(path.clone())),
                     kind,
@@ -365,6 +370,7 @@ impl App {
             }
             Some(PendingDoc::CodePath(path)) => (
                 Some(path.clone()),
+                None,
                 true,
                 Some(PendingDoc::CodePath(path.clone())),
                 "code",
@@ -373,21 +379,35 @@ impl App {
             ),
             Some(PendingDoc::BinaryPath(path)) => (
                 Some(path.clone()),
+                None,
                 true,
                 Some(PendingDoc::BinaryPath(path.clone())),
                 "binary",
                 "binary",
                 "text",
             ),
+            Some(PendingDoc::DraftPath(path)) => {
+                let kind = files::document_kind(Some(&path));
+                (
+                    None,
+                    Some(path.clone()),
+                    true,
+                    Some(PendingDoc::DraftPath(path)),
+                    kind,
+                    kind,
+                    "text",
+                )
+            }
             Some(PendingDoc::Empty(kind)) => (
                 None,
+                files::create_draft(kind),
                 true,
                 Some(PendingDoc::Empty(kind)),
                 kind,
                 kind,
                 "text",
             ),
-            None => (None, false, None, "markdown", "markdown", "text"),
+            None => (None, None, false, None, "markdown", "markdown", "text"),
         };
 
         self.tabs.push(Tab {
@@ -395,6 +415,7 @@ impl App {
             ready: self.project.is_some() && self.view_ready,
             pending,
             path,
+            draft_path,
             untitled_kind,
             kind,
             language,
@@ -571,6 +592,9 @@ impl App {
             | Some(PendingDoc::CodePath(path))
             | Some(PendingDoc::BinaryPath(path)) => {
                 self.load_path(id, &path);
+            }
+            Some(PendingDoc::DraftPath(path)) => {
+                self.load_draft_path(id, &path);
             }
             Some(PendingDoc::Empty(_)) => {
                 self.load_empty(id);
@@ -841,6 +865,11 @@ impl App {
         let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
             return;
         };
+        if let Some(draft) = self.tabs.get(index).and_then(|tab| tab.draft_path.clone()) {
+            if files::is_draft_path(&draft) {
+                let _ = std::fs::remove_file(&draft);
+            }
+        }
         self.unwatch_tab(id);
         if self.project.is_none() {
             backend::tab_remove(self.win, id);
@@ -894,6 +923,7 @@ impl App {
         };
         json!({
             "path": tab.path.as_ref().map(|path| path.to_string_lossy().into_owned()),
+            "draftPath": tab.draft_path.as_ref().map(|path| path.to_string_lossy().into_owned()),
             "name": name,
             "baseHref": base,
             "content": text,
@@ -1549,10 +1579,14 @@ impl App {
             return;
         }
         for path in &restored.paths {
-            self.open_path(path.clone());
+            if files::is_draft_path(path) {
+                self.add_tab(Some(PendingDoc::DraftPath(path.clone())), true, false);
+            } else {
+                self.open_path(path.clone());
+            }
         }
         for tab in self.tabs.iter_mut() {
-            if let Some(path) = &tab.path {
+            if let Some(path) = tab.path.as_ref().or(tab.draft_path.as_ref()) {
                 if let Some(index) = restored.paths.iter().position(|saved| saved == path) {
                     tab.pinned = restored.pinned.get(index).copied().unwrap_or(false);
                 }
@@ -1577,7 +1611,9 @@ impl App {
             .and_then(|path| {
                 self.tabs
                     .iter()
-                    .find(|tab| tab.path.as_deref() == Some(path))
+                    .find(|tab| {
+                        tab.path.as_deref() == Some(path) || tab.draft_path.as_deref() == Some(path)
+                    })
                     .map(|tab| tab.id)
             })
             .or_else(|| self.tabs.first().map(|tab| tab.id));
@@ -1602,18 +1638,18 @@ impl App {
             .tabs
             .iter()
             .take(active_position.saturating_add(1))
-            .filter(|tab| tab.path.is_some())
+            .filter(|tab| tab.path.is_some() || tab.draft_path.is_some())
             .count()
             .saturating_sub(1);
         let paths = self
             .tabs
             .iter()
-            .filter_map(|tab| tab.path.clone())
+            .filter_map(|tab| tab.path.clone().or_else(|| tab.draft_path.clone()))
             .collect::<Vec<_>>();
         let pinned = self
             .tabs
             .iter()
-            .filter(|tab| tab.path.is_some())
+            .filter(|tab| tab.path.is_some() || tab.draft_path.is_some())
             .map(|tab| tab.pinned)
             .collect::<Vec<_>>();
         session::save(&paths, active, &pinned);
@@ -1622,6 +1658,11 @@ impl App {
     fn assign_path_kind(&mut self, id: u64, path: PathBuf, kind: files::OpenKind) {
         let ready = match self.tab_mut(id) {
             Some(tab) => {
+                if let Some(draft) = tab.draft_path.take() {
+                    if files::is_draft_path(&draft) {
+                        let _ = std::fs::remove_file(&draft);
+                    }
+                }
                 tab.path = Some(path.clone());
                 tab.has_doc = true;
                 tab.dirty = false;
@@ -1668,8 +1709,14 @@ impl App {
     }
 
     fn assign_empty(&mut self, id: u64, kind: &'static str) {
+        let draft = files::create_draft(kind);
         let ready = match self.tab_mut(id) {
             Some(tab) => {
+                if let Some(old) = std::mem::replace(&mut tab.draft_path, draft) {
+                    if files::is_draft_path(&old) {
+                        let _ = std::fs::remove_file(&old);
+                    }
+                }
                 tab.path = None;
                 tab.untitled_kind = kind;
                 tab.kind = kind;
@@ -1692,11 +1739,13 @@ impl App {
             if let Some(tab) = self.tab_mut(id) {
                 tab.pending = Some(PendingDoc::Empty(kind));
             }
+            self.save_session();
             return;
         }
         if ready {
             self.load_empty(id);
         }
+        self.save_session();
     }
 
     fn read_normalized(path: &Path) -> std::io::Result<(String, String, bool)> {
@@ -1828,6 +1877,43 @@ impl App {
         self.send_document(id, &text, false);
     }
 
+    fn load_draft_path(&mut self, id: u64, path: &Path) {
+        let kind = files::document_kind(Some(path));
+        let (text, eol, encoding) = match Self::read_document(path, kind) {
+            Ok((text, eol, _replaced, encoding)) => (text, eol, encoding),
+            Err(_) => {
+                self.load_empty(id);
+                return;
+            }
+        };
+        {
+            let Some(tab) = self.tab_mut(id) else {
+                return;
+            };
+            tab.path = None;
+            tab.draft_path = Some(path.to_path_buf());
+            tab.untitled_kind = kind;
+            tab.kind = kind;
+            tab.language = "text";
+            tab.encoding = encoding;
+            tab.eol = eol;
+            tab.text = text.clone();
+            tab.saved_text = text.clone();
+            tab.dirty = false;
+            tab.has_doc = true;
+            tab.pending = None;
+            tab.missing_notified = false;
+            tab.external_seen = None;
+            tab.companion = None;
+        }
+        self.unwatch_tab(id);
+        self.update_tab_label(id);
+        if self.active == id {
+            self.update_chrome();
+        }
+        self.send_document(id, &text, false);
+    }
+
     fn load_empty(&mut self, id: u64) {
         {
             let Some(tab) = self.tab_mut(id) else {
@@ -1892,6 +1978,7 @@ impl App {
             Some(PendingDoc::Path(path)) => self.load_path(id, &path),
             Some(PendingDoc::CodePath(path)) => self.load_path(id, &path),
             Some(PendingDoc::BinaryPath(path)) => self.load_path(id, &path),
+            Some(PendingDoc::DraftPath(path)) => self.load_draft_path(id, &path),
             Some(PendingDoc::Empty(_)) => self.load_empty(id),
             None => {}
         }
@@ -2003,11 +2090,17 @@ impl App {
     ) {
         let path = self.tab(id).and_then(|tab| tab.path.clone());
         if autosave {
-            // Autosave never opens a save panel and never prompts; it only
-            // writes documents that already live on disk.
+            // Autosave never opens a save panel and never prompts; untitled
+            // documents are backed up to their temporary draft file instead.
             match path {
                 Some(path) => self.write_and_finish(id, &path, &text, rev, true, then),
-                None => self.finish_save(false, then),
+                None => {
+                    if let Some(draft) = self.tab(id).and_then(|tab| tab.draft_path.clone()) {
+                        self.write_draft(id, &draft, &text, rev, then);
+                    } else {
+                        self.finish_save(false, then);
+                    }
+                }
             }
         } else if save_as || path.is_none() {
             self.ask_save_path(id, text, rev, false, then);
@@ -2022,7 +2115,7 @@ impl App {
                 tab.ready,
                 tab.has_doc,
                 tab.dirty,
-                tab.path.is_some(),
+                tab.path.is_some() || tab.draft_path.is_some(),
                 // Never silently overwrite a file that changed on disk or was
                 // removed underneath us; leave those decisions to the user.
                 tab.external_seen.is_some() || tab.missing_notified,
@@ -2036,6 +2129,54 @@ impl App {
             return;
         }
         self.save_tab(id, false, true, None);
+    }
+
+    fn write_draft(&mut self, id: u64, path: &Path, text: &str, rev: i64, then: Then) {
+        if let Err(error) = files::write_text(path, text) {
+            self.finish_save(false, then);
+            self.toast_tab(
+                id,
+                &format!("Could not save the temporary draft: {error}"),
+                "error",
+            );
+            return;
+        }
+        let updated = match self.tab_mut(id) {
+            Some(tab) => {
+                tab.text = text.to_string();
+                tab.saved_text = text.to_string();
+                tab.dirty = false;
+                tab.has_doc = true;
+                tab.draft_path = Some(path.to_path_buf());
+                true
+            }
+            None => false,
+        };
+        if !updated {
+            self.finish_save(false, then);
+            return;
+        }
+        self.update_tab_label(id);
+        if self.active == id {
+            self.update_chrome();
+        }
+        let (kind, language, encoding) = self
+            .tab(id)
+            .map(|tab| (tab.kind, tab.language, tab.encoding.clone()))
+            .unwrap_or(("markdown", "text", "utf-8".to_string()));
+        self.js_call(
+            id,
+            "markSaved",
+            Some(json!({
+                "rev": rev,
+                "draft": true,
+                "draftPath": path.to_string_lossy(),
+                "kind": kind,
+                "language": language,
+                "encoding": encoding,
+            })),
+        );
+        self.finish_save(true, then);
     }
 
     fn ask_save_path(&mut self, id: u64, text: String, rev: i64, autosave: bool, then: Then) {
@@ -2115,8 +2256,15 @@ impl App {
             return;
         }
 
+        let old_draft = self.tab(id).and_then(|tab| tab.draft_path.clone());
         let updated = match self.tab_mut(id) {
             Some(tab) => {
+                if let Some(draft) = old_draft.as_ref() {
+                    if draft != path {
+                        let _ = std::fs::remove_file(draft);
+                        tab.draft_path = None;
+                    }
+                }
                 tab.path = Some(path.to_path_buf());
                 tab.text = text.to_string();
                 tab.saved_text = text.to_string();
@@ -2147,10 +2295,17 @@ impl App {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let (saved_kind, language, encoding) = self
+        let (saved_kind, language, encoding, draft_path) = self
             .tab(id)
-            .map(|tab| (tab.kind, tab.language, tab.encoding.clone()))
-            .unwrap_or(("markdown", "text", "utf-8".to_string()));
+            .map(|tab| {
+                (
+                    tab.kind,
+                    tab.language,
+                    tab.encoding.clone(),
+                    tab.draft_path.clone(),
+                )
+            })
+            .unwrap_or(("markdown", "text", "utf-8".to_string(), None));
         if self.project.is_none() || id == self.active {
             self.js_call(
                 id,
@@ -2158,6 +2313,7 @@ impl App {
                 Some(json!({
                     "rev": rev,
                     "path": path.to_string_lossy(),
+                    "draftPath": draft_path.as_ref().map(|path| path.to_string_lossy().into_owned()),
                     "name": name,
                     "baseHref": files::dir_uri(path),
                     "kind": saved_kind,
