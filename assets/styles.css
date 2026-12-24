@@ -2281,6 +2281,12 @@ body.mode-preview.document-todo #preview {
   font-weight: 400;
   line-height: 1;
 }
+.todo-add-field {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
 .todo-add-input {
   flex: 1;
   min-width: 0;

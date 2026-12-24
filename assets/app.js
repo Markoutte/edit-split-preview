@@ -2364,17 +2364,27 @@ function todoFilterToken(input) {
   return { token, start: before.length - token.length, end: caret };
 }
 
+function todoMetaChoices(sigil, token) {
+  const lower = token.toLowerCase();
+  const values = new Set();
+  state.todoEntries.forEach(({ task }) => {
+    task.meta.forEach((meta) => {
+      if (meta[0] === sigil && meta.toLowerCase().startsWith(lower)) values.add(meta);
+    });
+  });
+  return Array.from(values).sort((a, b) =>
+    a.localeCompare(b, undefined, { sensitivity: 'base' })
+  );
+}
+
 function todoFilterSuggestions(token) {
   if (!token) return [];
   const lower = token.toLowerCase();
-  const values = new Set();
   if (token[0] === '@' || token[0] === '+') {
-    state.todoEntries.forEach(({ task }) => {
-      task.meta.forEach((meta) => {
-        if (meta[0] === token[0] && meta.toLowerCase().startsWith(lower)) values.add(meta);
-      });
-    });
-  } else if (/^[A-Za-z][\w-]*:?$/.test(token)) {
+    return todoMetaChoices(token[0], token);
+  }
+  const values = new Set();
+  if (/^[A-Za-z][\w-]*:?$/.test(token)) {
     const keyPrefix = lower.replace(/:$/, '');
     state.todoEntries.forEach(({ task }) => {
       task.meta.forEach((meta) => {
@@ -2401,16 +2411,9 @@ function setTodoSuggestActive(items, index) {
   if (items[index]) items[index].scrollIntoView({ block: 'nearest' });
 }
 
-function updateTodoSuggestions() {
-  if (!state.todoDom || !state.todoDom.suggestions || !state.todoDom.search) return;
-  const input = state.todoDom.search;
-  const box = state.todoDom.suggestions;
-  const values = todoFilterSuggestions(todoFilterToken(input).token);
+function renderTodoSuggestBox(box, values, onPick) {
   box.replaceChildren();
-  if (!values.length) {
-    hideTodoSuggestions();
-    return;
-  }
+  if (!values.length) return false;
   values.slice(0, 12).forEach((value, index) => {
     const item = document.createElement('button');
     item.type = 'button';
@@ -2419,9 +2422,21 @@ function updateTodoSuggestions() {
     item.setAttribute('data-value', value);
     item.textContent = value;
     item.addEventListener('mousedown', (event) => event.preventDefault());
-    item.addEventListener('click', () => applyTodoSuggestion(value));
+    item.addEventListener('click', () => onPick(value));
     box.appendChild(item);
   });
+  return true;
+}
+
+function updateTodoSuggestions() {
+  if (!state.todoDom || !state.todoDom.suggestions || !state.todoDom.search) return;
+  const input = state.todoDom.search;
+  const box = state.todoDom.suggestions;
+  const values = todoFilterSuggestions(todoFilterToken(input).token);
+  if (!renderTodoSuggestBox(box, values, applyTodoSuggestion)) {
+    hideTodoSuggestions();
+    return;
+  }
   box.hidden = false;
   input.setAttribute('aria-expanded', 'true');
 }
@@ -2441,6 +2456,45 @@ function applyTodoSuggestion(value) {
   renderTodoList();
   hideTodoSuggestions();
   search.focus({ preventScroll: true });
+}
+
+function hideTodoAddSuggestions() {
+  if (!state.todoDom) return;
+  if (state.todoDom.addSuggestions) state.todoDom.addSuggestions.hidden = true;
+  if (state.todoDom.addInput) state.todoDom.addInput.setAttribute('aria-expanded', 'false');
+}
+
+function updateTodoAddSuggestions() {
+  if (!state.todoDom || !state.todoDom.addSuggestions || !state.todoDom.addInput) return;
+  const input = state.todoDom.addInput;
+  const box = state.todoDom.addSuggestions;
+  const token = todoFilterToken(input).token;
+  const values =
+    token[0] === '@' || token[0] === '+' ? todoMetaChoices(token[0], token) : [];
+  if (!renderTodoSuggestBox(box, values, applyTodoAddSuggestion)) {
+    hideTodoAddSuggestions();
+    return;
+  }
+  box.hidden = false;
+  input.setAttribute('aria-expanded', 'true');
+}
+
+function applyTodoAddSuggestion(value) {
+  if (!value || !state.todoDom || !state.todoDom.addInput) return;
+  const input = state.todoDom.addInput;
+  const token = todoFilterToken(input);
+  const suffix = ' ';
+  const next =
+    input.value.slice(0, token.start) + value + suffix + input.value.slice(token.end);
+  input.value = next;
+  const position = token.start + value.length + suffix.length;
+  try {
+    input.setSelectionRange(position, position);
+  } catch (e) {}
+  state.todoDraft = next;
+  if (state.todoDom.addButton) state.todoDom.addButton.disabled = !next.trim();
+  hideTodoAddSuggestions();
+  input.focus({ preventScroll: true });
 }
 
 function buildTodoHeader() {
@@ -2598,18 +2652,67 @@ function buildTodoAddForm() {
   input.className = 'todo-add-input';
   input.placeholder = 'Add a task\u2026';
   input.setAttribute('aria-label', 'New task');
+  input.setAttribute('aria-autocomplete', 'list');
+  input.setAttribute('aria-expanded', 'false');
   input.autocomplete = 'off';
+  input.spellcheck = false;
   input.value = state.todoDraft;
+
+  const suggestions = document.createElement('div');
+  suggestions.className = 'todo-suggest';
+  suggestions.setAttribute('role', 'listbox');
+  suggestions.setAttribute('aria-label', 'Existing projects and contexts');
+  suggestions.hidden = true;
+
+  const field = document.createElement('div');
+  field.className = 'todo-add-field';
+  field.append(input, suggestions);
+
   input.addEventListener('input', () => {
     state.todoDraft = input.value;
     addButton.disabled = !input.value.trim();
     maybeOpenTodoTypedDatePicker(input);
+    updateTodoAddSuggestions();
+  });
+  input.addEventListener('click', updateTodoAddSuggestions);
+  input.addEventListener('focus', updateTodoAddSuggestions);
+  input.addEventListener('blur', () => {
+    window.setTimeout(hideTodoAddSuggestions, 0);
   });
   input.addEventListener('keydown', (event) => {
+    const items = suggestions.hidden
+      ? []
+      : Array.from(suggestions.querySelectorAll('.todo-suggest-item'));
+    if (items.length) {
+      let index = items.findIndex((item) => item.classList.contains('is-active'));
+      if (index === -1) index = 0;
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        setTodoSuggestActive(items, (index + 1) % items.length);
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        setTodoSuggestActive(items, (index - 1 + items.length) % items.length);
+        return;
+      }
+      if (event.key === 'Enter' || event.key === 'Tab') {
+        event.preventDefault();
+        applyTodoAddSuggestion(items[index].getAttribute('data-value'));
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        hideTodoAddSuggestions();
+        return;
+      }
+    }
     if (event.key === 'Escape') {
       input.value = '';
       state.todoDraft = '';
       addButton.disabled = true;
+      hideTodoAddSuggestions();
     }
   });
 
@@ -2619,7 +2722,7 @@ function buildTodoAddForm() {
   addButton.textContent = 'Add';
   addButton.disabled = !input.value.trim();
 
-  form.append(plus, input, addButton);
+  form.append(plus, field, addButton);
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     addTodoTask();
@@ -2628,6 +2731,7 @@ function buildTodoAddForm() {
   state.todoDom = Object.assign(state.todoDom || {}, {
     addForm: form,
     addInput: input,
+    addSuggestions: suggestions,
     addButton,
   });
   return form;
@@ -2649,7 +2753,7 @@ function renderTodoPreview(source) {
   hint.className = 'todo-hint';
   hint.textContent =
     'Type (A) for priority, +project, @context or key:value like due:2026-12-31. ' +
-    'Click a chip to change it.';
+    'Typing @ or + suggests existing tags. Click a chip to change it.';
   view.appendChild(hint);
 
   const list = document.createElement('ul');
@@ -3162,6 +3266,7 @@ function addTodoTask() {
   const newLine = appendTodoLine(serializeTodoTask(task));
   input.value = '';
   state.todoDraft = '';
+  hideTodoAddSuggestions();
   if (state.todoDom.addButton) state.todoDom.addButton.disabled = true;
   if (todoSettings().filter === 'done') {
     setTodoFilter('open');

@@ -229,7 +229,9 @@ open as a live todo.txt task list. The rules follow the
 - Completing a task stamps today's date and keeps its priority in the
   recommended `pri:A` form. Un-completing it restores `(A)`.
 - New tasks get today's creation date automatically; click the **Created**
-  chip to change or clear it.
+  chip to change or clear it. While adding a task, typing `@` or `+` suggests
+  contexts or projects already used in the file; use arrow keys and
+  <kbd>Enter</kbd>/<kbd>Tab</kbd> to pick one.
 
 The todo view is an editing surface for the same plain text file: every change
 is written back to the editor and can be undone with the normal undo command.
