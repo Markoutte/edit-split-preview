@@ -102,31 +102,11 @@ pub fn tab_load(win: u64, tab: u64, uri: &str) {
     shell::tab_load(win, tab, uri);
 }
 
-pub fn tab_remove(win: u64, tab: u64) {
-    shell::tab_remove(win, tab);
-}
-
 pub fn tab_select(win: u64, tab: u64) {
     shell::tab_select(win, tab);
 }
 
-/// The tab strip is drawn by the web UI on Windows; labels and dirty marks
-/// arrive through the shared model's `setUiState` call.
-pub fn tab_update(win: u64, tab: u64, _title: &str, _dirty: bool, _tooltip: &str) {
-    let _ = (win, tab);
-}
-
 pub fn tab_set_bar_visible(win: u64, _visible: bool) {
-    let _ = win;
-}
-
-/// The Windows tab strip is drawn by the page, so ordering and pinning are
-/// reflected through the shared `setUiState` payload instead of native calls.
-pub fn tab_reorder(win: u64, _tab: u64, _index: usize) {
-    let _ = win;
-}
-
-pub fn tab_set_pinned(win: u64, _tab: u64, _pinned: bool) {
     let _ = win;
 }
 

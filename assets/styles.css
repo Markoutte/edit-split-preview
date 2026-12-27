@@ -441,6 +441,77 @@ code {
   color: var(--text-faint);
   font-size: 11.5px;
 }
+.workspace-section + .workspace-section {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.workspace-section-title {
+  padding: 4px 10px 3px;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.045em;
+  text-transform: uppercase;
+  user-select: none;
+}
+.workspace-file,
+.workspace-root-row {
+  width: 100%;
+  min-width: 0;
+}
+.workspace-file .project-name,
+.workspace-root-row .project-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.workspace-root-row .project-name { font-weight: 600; }
+.workspace-file.preview .project-name { font-style: italic; }
+.workspace-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-faint);
+  opacity: 0;
+  pointer-events: none;
+  cursor: pointer;
+}
+.project-row:hover > .workspace-close,
+.project-row:focus-within > .workspace-close,
+.workspace-close:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.workspace-close:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.workspace-close svg {
+  width: 8px;
+  height: 8px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.3;
+  stroke-linecap: round;
+}
+.workspace-empty {
+  padding: 12px 10px;
+  color: var(--text-faint);
+  font-size: 11.5px;
+}
+@media (hover: none) {
+  .workspace-close { opacity: 0.65; pointer-events: auto; }
+}
 .project-expand-btn {
   position: absolute;
   top: calc(var(--mdv-top-inset) + 8px);

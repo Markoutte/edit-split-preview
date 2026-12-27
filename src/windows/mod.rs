@@ -2,8 +2,8 @@
 //!
 //! The document model, save pipeline and bridge protocol are shared with macOS
 //! in `src/desktop/`. This platform half owns the native window (a title-less
-//! Win32 frame with DWM rounded corners), one WebView2 controller per tab, the
-//! native file dialogs, message boxes and the file watchers.
+//! Win32 frame with DWM rounded corners), its WebView2 controller, the native
+//! file dialogs, message boxes and the file watchers.
 
 pub(crate) mod backend;
 pub(crate) mod dialogs;
@@ -50,17 +50,18 @@ pub fn main(cli_paths: Vec<String>, project: Option<PathBuf>) {
     if shell::debug_enabled() {
         shell::startup_log("after shell::init");
     }
-    // Files opened from Explorer, or a second launch, join the running window.
-    // A project window is deliberately its own process/window, so it skips
-    // forwarding and never joins the ordinary window.
-    if project.is_none() {
-        let forwarded = shell::forward_to_existing(&cli_paths);
-        if shell::debug_enabled() {
-            shell::startup_log(&format!("forward result: {forwarded}"));
-        }
-        if forwarded {
-            return;
-        }
+    // Files and folders opened from Explorer, or a second launch, join the
+    // running workspace window as documents and folder roots.
+    let mut forward_paths = cli_paths.clone();
+    if let Some(root) = &project {
+        forward_paths.push(root.to_string_lossy().into_owned());
+    }
+    let forwarded = shell::forward_to_existing(&forward_paths);
+    if shell::debug_enabled() {
+        shell::startup_log(&format!("forward result: {forwarded}"));
+    }
+    if forwarded {
+        return;
     }
 
     let app = App::new(crate::assets_dir(), debug, cli_paths, smoke, project);

@@ -58,17 +58,7 @@ extern "C" {
 
     fn mdv_tab_create(win: u64, tab: u64, index_uri: *const c_char);
     fn mdv_tab_load(win: u64, tab: u64, uri: *const c_char);
-    fn mdv_tab_remove(win: u64, tab: u64);
     fn mdv_tab_select(win: u64, tab: u64);
-    fn mdv_tab_update(
-        win: u64,
-        tab: u64,
-        title: *const c_char,
-        dirty: c_int,
-        tooltip: *const c_char,
-    );
-    fn mdv_tab_reorder(win: u64, tab: u64, index: u32);
-    fn mdv_tab_set_pinned(win: u64, tab: u64, pinned: c_int);
     fn mdv_tab_set_bar_visible(win: u64, visible: c_int);
     fn mdv_tab_set_zoom(win: u64, tab: u64, zoom: c_double);
     fn mdv_tab_set_background(win: u64, tab: u64, color: *const c_char);
@@ -194,30 +184,12 @@ pub fn tab_load(win: u64, tab: u64, uri: &str) {
     unsafe { mdv_tab_load(win, tab, uri.as_ptr()) }
 }
 
-pub fn tab_remove(win: u64, tab: u64) {
-    unsafe { mdv_tab_remove(win, tab) }
-}
-
 pub fn tab_select(win: u64, tab: u64) {
     unsafe { mdv_tab_select(win, tab) }
 }
 
-pub fn tab_update(win: u64, tab: u64, title: &str, dirty: bool, tooltip: &str) {
-    let title = c_string(title);
-    let tooltip = c_string(tooltip);
-    unsafe { mdv_tab_update(win, tab, title.as_ptr(), dirty as c_int, tooltip.as_ptr()) }
-}
-
 pub fn tab_set_bar_visible(win: u64, visible: bool) {
     unsafe { mdv_tab_set_bar_visible(win, visible as c_int) }
-}
-
-pub fn tab_reorder(win: u64, tab: u64, index: usize) {
-    unsafe { mdv_tab_reorder(win, tab, index as u32) }
-}
-
-pub fn tab_set_pinned(win: u64, tab: u64, pinned: bool) {
-    unsafe { mdv_tab_set_pinned(win, tab, pinned as c_int) }
 }
 
 pub fn tab_set_zoom(win: u64, tab: u64, zoom: f64) {

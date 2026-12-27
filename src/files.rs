@@ -838,6 +838,7 @@ fn home_dir() -> PathBuf {
 /// Writable per-user data directory used for the session, the recent list and
 /// the WebView2 profile on Windows. `MDVIEW_DATA_DIR` overrides it, which makes
 /// a portable install possible (point it at the folder next to the executable).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn data_dir_override() -> Option<PathBuf> {
     std::env::var_os("MDVIEW_DATA_DIR")
         .filter(|value| !value.is_empty())

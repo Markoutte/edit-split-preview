@@ -112,36 +112,47 @@ and Graphviz `.gv` files with the space bar in Finder.
   The raw-text bar also accepts regular expressions. <kbd>Ctrl</kbd>
   <kbd>F</kbd> follows the focused pane in split view.
 
-**Files**
-- Tabs keep the current document open when you open another file. With one
-  document the window keeps its simple single-pane design; the tab strip
-  appears as soon as a second document is open. Each tab has its own editor,
-  preview, dirty state, save state and file monitor.
-- Drag tabs to reorder them. Right-click a tab to **Pin** or **Unpin** it:
-  pinned tabs stay in a group at the front of the strip, hide their close
-  button (close-tab actions and middle-click are ignored until unpinned), and
-  are restored as pinned on the next launch. Pinned tabs are skipped by
-  preview-tab reuse and single-file replacement.
-- A **New tab** button and **File → New Tab** (<kbd>Ctrl</kbd> <kbd>T</kbd>)
-  open the welcome screen with its file chooser and recent-file list.
-- **New File** on the welcome screen creates an untitled document right away;
-  **New Document…** (<kbd>Ctrl</kbd> <kbd>N</kbd>) also lets you pick the
-  initial type (Markdown, plain text, CSV, todo.txt, HTML or Graphviz DOT).
+**Files and the workspace**
+- macOS and Windows use one unified workspace window: open documents and
+  folder roots share the left sidebar, and one document is shown at a time.
+  There is no horizontal tab strip. Open files are listed first under
+  **Open files**; folders are listed below under **Folders**. Each open
+  document keeps its own editor, preview, dirty state, save state and file
+  monitor while it stays open.
+- **Open Folder…** adds a folder root without leaving the window. Roots are
+  multi-root: each expands and collapses from its chevron, loads children
+  lazily and starts expanded. A single click on a tree file opens it in one
+  reusable preview slot, so choosing several tree files in a row never
+  accumulates tabs. Files opened with **Open**, the command line, recent
+  files or a new document stay listed until closed. Closing a root removes
+  only the root; documents opened from it stay under **Open files**.
+- Hover a file or folder-root row to reveal its **×** close button (it is also
+  reachable from the keyboard when the row is focused). Closing the active
+  document shows the next open document, or the welcome screen when none are
+  left. The refresh button reloads a folder's children.
+- **New File** (the welcome-screen button, or <kbd>Ctrl</kbd> <kbd>T</kbd>)
+  creates an untitled Markdown document right away; **New Document…**
+  (<kbd>Ctrl</kbd> <kbd>N</kbd>) also lets you pick the initial type (Markdown,
+  plain text, CSV, todo.txt, HTML or Graphviz DOT).
   New untitled documents are backed up automatically in the app's temporary
   drafts folder, as extensionless files so they survive closing the app and
   are restored on the next launch. While the document is unsaved, its type can
   be changed from the status bar. **Save As…** (or **Save**) picks the type
   from the chosen file extension and removes the temporary copy.
-- The last open file tabs, their order, pin state and the active tab are
-  remembered and reopened on the next launch. Missing files are skipped and a
-  launch with an explicit file argument opens that file instead of the saved
-  session.
+- The open documents, their order and the active document, together with the
+  folder roots, are remembered and reopened on the next launch. Missing files
+  and folders are skipped, and a launch with explicit file or folder arguments
+  opens those instead of the saved session.
 - Native open/save dialogs, Save As, and a proper discard/save prompt when
-  closing a tab or a window with unsaved changes. Closing the window with
-  several modified tabs offers **Save All**. The open dialog lists every file:
-  unknown formats are not filtered out, they open in the text or binary view.
-  With only one document open, **Open** (<kbd>Ctrl</kbd> <kbd>O</kbd>) replaces
-  that document in place; once several tabs are open it adds a new tab.
+  closing a document or a window with unsaved changes. Closing the window with
+  several modified documents offers **Save All**. The open dialog lists every
+  file: unknown formats are not filtered out, they open in the text or binary
+  view. With only one document open, **Open** (<kbd>Ctrl</kbd> <kbd>O</kbd>)
+  replaces that document in place; once several documents are open it adds a
+  new one.
+- **Linux only:** the GTK build still keeps a horizontal tab strip, opens each
+  folder as its own project window, and supports dragging and pinning tabs.
+  The description above covers the macOS and Windows workspace.
 - Atomic saves. File permissions and the original LF/CRLF line endings are
   preserved.
 - Autosave writes changes to existing files about a second after you stop
@@ -172,21 +183,18 @@ and Graphviz `.gv` files with the space bar in Finder.
   and exports a ZIP archive containing the same-compatible `Footnotes.md`, a
   fingerprint manifest and the voice recordings.
 
-![Markdown and CSV documents open in tabs](docs/tabs.png)
+![Open files and folder roots in the unified workspace sidebar](docs/workspace.png)
 
-**Project folders**
+**Workspace**
 - **Open Folder…** (<kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>O</kbd>, or
-  <kbd>⌘</kbd> <kbd>Shift</kbd> <kbd>O</kbd> on macOS) opens a folder as a
-  project in its own independent window. On Linux an already-open folder brings
-  its window forward; on macOS and Windows each project opens in its own
-  process/window.
-- A collapsible file browser sits on the left. On Linux use the sidebar icon in
-  the header; elsewhere use the chevron at the top of the browser (a small
-  button on the left edge brings it back). Folders load lazily when expanded,
-  and the folder name/refresh actions live at the top of the tree. A single
-  click opens a file in a reusable preview tab; double-clicking opens a
-  persistent tab. Project tabs can be dragged to reorder and pinned/unpinned
-  from their context menu just like document tabs.
+  <kbd>⌘</kbd> <kbd>Shift</kbd> <kbd>O</kbd> on macOS) adds a folder root to
+  the current window; opening another folder adds a second root rather than a
+  new window. On Linux a folder still opens in its own project window, and an
+  already-open folder brings that window forward.
+- A collapsible sidebar sits on the left. Use the chevron at its top to hide it
+  and the small button on the left edge to bring it back. The sidebar header
+  has **Open file** and **Open folder** buttons, plus a refresh button for
+  folder children. On Linux use the sidebar icon in the header instead.
 - Markdown, CSV, todo.txt, HTML and Graphviz DOT files keep their rich views;
   PDF, EPUB and CBZ files open in their read-only viewers.
   Plain `.txt` files and every other readable text or source file open in a
@@ -245,31 +253,29 @@ and Graphviz `.gv` files with the space bar in Finder.
   immediately. The search bar scans the file for text (ASCII case-insensitive)
   or hex bytes and jumps to the match. **Open as text** in the status bar
   reopens the file in the plain text editor when the binary detection was too
-  strict; switching back to the hex view is not offered. Binary tabs remain
-  preview-only for the normal save/export pipeline until they are opened as
-  text.
+  strict; switching back to the hex view is not offered. Binary documents
+  remain preview-only for the normal save/export pipeline until they are
+  opened as text.
 - Encodings are detected on open (UTF-8, UTF-8 with BOM, UTF-16 LE/BE and
   ISO-8859-1) and reused when the file is saved, so UTF-16 and Latin-1 source
   files survive editing without being converted.
 
 **Native shell**
 - Flat, title-less header integrated with the document surface on all three
-  platforms. On macOS the native traffic lights sit over a custom opaque tab
-  strip at the very top; once several documents are open the strip is above a
-  compact 32 pt header, and its opaque fill flows into the header's gradient.
-  With one document the header itself fills the title area. The header carries
-  icon-only New tab, Open and Save buttons, the centered view switch and the
-  theme toggle; it fades from the surface colour to clear so Markdown content
-  scrolls underneath it. CSV documents keep the header solid and dock their
-  sticky table header directly below it. Linux keeps its centered view switch
-  and window chips.
+  platforms. On macOS and Windows there is no horizontal tab strip: the traffic
+  lights (macOS) or window controls (Windows) sit over the 32 pt header, which
+  carries icon-only New file, Open and Save buttons, the centered view switch
+  and the theme toggle; it fades from the surface colour to clear so Markdown
+  content scrolls underneath it. CSV documents keep the header solid and dock
+  their sticky table header directly below it. On Linux the header still sits
+  below a tab strip, with its centered view switch and window chips.
 - Windows is a title-less Win32 window with native resize borders, rounded
-  corners, Snap and per-monitor DPI. The header, tab strip and window controls
-  are drawn by the shared web UI, so content scrolls under the fading header on
-  Windows too; drag the header or the tab strip to move the window, and
-  double-click it to maximise. Minimise/maximise/close use the native DWM
-  behaviour of a standard window. A `⋯` button opens a native menu for
-  **Reload**, **Export as HTML**, **Keyboard shortcuts** and **About**.
+  corners, Snap and per-monitor DPI. The header and window controls are drawn
+  by the shared web UI, so content scrolls under the fading header on Windows
+  too; drag the header to move the window, and double-click it to maximise.
+  Minimise/maximise/close use the native DWM behaviour of a standard window.
+  A `⋯` button opens a native menu for **Reload**, **Export as HTML**,
+  **Keyboard shortcuts** and **About**.
 - Native menus, About panel and file choosers on all platforms. The macOS
   bundle registers Markdown, CSV, TSV and plain-text documents with Finder; the
   Windows installer registers them under **Open with** (and can become the
@@ -280,9 +286,9 @@ and Graphviz `.gv` files with the space bar in Finder.
   System Appearance** on macOS returns to following it.
 - Keyboard-first, but everything important has a button or a menu item.
 
-![Custom tabs above the gradient title bar](docs/macos.png)
+![ESP on macOS with the fading header](docs/macos.png)
 
-![ESP on Windows: title-less window, tabs and fading header](docs/windows.png)
+![ESP on Windows: title-less window and fading header](docs/windows.png)
 
 ## Quick Look on macOS
 
@@ -690,9 +696,8 @@ On macOS use <kbd>⌘</kbd> wherever <kbd>Ctrl</kbd> is listed; the in-app
 shortcut sheet (<kbd>?</kbd>) and the menus show the platform's modifier
 automatically. Fullscreen is <kbd>F11</kbd> on Linux and Windows, and
 <kbd>F11</kbd> or <kbd>⌃</kbd><kbd>⌘</kbd><kbd>F</kbd> on macOS. On Windows the
-window is title-less: drag the header or the tab strip to move it,
-double-click that area to maximise, and use <kbd>Alt</kbd> <kbd>F4</kbd> to
-close it.
+window is title-less: drag the header to move it, double-click that area to
+maximise, and use <kbd>Alt</kbd> <kbd>F4</kbd> to close it.
 
 | Action | Shortcut |
 | --- | --- |
@@ -700,10 +705,10 @@ close it.
 | Save | <kbd>Ctrl</kbd> <kbd>S</kbd> |
 | Save as | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>S</kbd> |
 | New document… (choose Markdown, Plain text, HTML, CSV, Todo.txt or DOT) | <kbd>Ctrl</kbd> <kbd>N</kbd> |
-| New tab (welcome screen) | <kbd>Ctrl</kbd> <kbd>T</kbd> |
+| New file (untitled Markdown) | <kbd>Ctrl</kbd> <kbd>T</kbd> |
 | Reload from disk | <kbd>Ctrl</kbd> <kbd>R</kbd> |
-| Close tab / close window | <kbd>Ctrl</kbd> <kbd>W</kbd> (closes the window when one tab remains; pinned tabs ignore tab-close until unpinned) |
-| Reorder / pin tabs | Drag a tab; right-click it to Pin / Unpin |
+| Close document / close window | <kbd>Ctrl</kbd> <kbd>W</kbd> (closes the active document; closes the window when it is the last one) |
+| Reorder / pin tabs (Linux only) | Drag a tab; right-click it to Pin / Unpin |
 | Quit | <kbd>Ctrl</kbd> <kbd>Q</kbd> |
 | Editor only | <kbd>Ctrl</kbd> <kbd>1</kbd> |
 | Split view | <kbd>Ctrl</kbd> <kbd>2</kbd> |
@@ -851,16 +856,16 @@ time a voice note is recorded.
 src/
   main.rs          CLI, asset discovery, per-platform entry point
   files.rs         decoding, atomic writes, line endings, URI helpers (shared)
-  session.rs       last-open-tab session store (shared)
+  session.rs       workspace session store: open documents, folders, active document (shared)
   footnotes.rs     per-document footnotes, voice recordings and Markdown exchange (shared)
   exporter.rs      self-contained HTML export (shared)
   window.rs        Linux shell: GTK window, tab strip, dialogs, bridge
   theme.rs         Linux: flat header-bar colours for light and dark themes
   desktop/
-    app.rs         macOS + Windows: tabs, save pipeline, bridge protocol, export
+    app.rs         macOS + Windows: workspace, documents, save pipeline, bridge, export
     mod.rs         the shared document model entry point
   macos/
-    shell.m        macOS shell: AppKit window, WKWebView tabs, menu bar, panels
+    shell.m        macOS shell: AppKit window, WKWebView host, menu bar, panels
     shell.h        the C interface between shell.m and Rust
     quicklook/
       ESPQuickLook.m        Quick Look preview controller, WKWebView and scheme handler
@@ -885,7 +890,7 @@ src/
       ui.rs              the wizard dialogs: install folder, repair, remove
       cab.rs             the cabinet that carries the MSI payload
 assets/
-  index.html       UI shell (including the Windows header, tabs and window controls)
+  index.html       UI shell (including the Windows header and window controls)
   styles.css       themes, typography and the Windows chrome
   app.js           editor, Markdown preview, CSV/todo.txt viewers and settings
   export.css       export-only layout overrides
@@ -936,20 +941,19 @@ their native shell (`src/macos/shell.m` for AppKit, `src/windows/shell.rs` for
 Win32/WebView2). All shells expose the same `window.mdtool` JavaScript API and
 receive the same bridge messages, so `assets/app.js` is platform-neutral — it
 reads a `platform` hint from `init()` to show <kbd>⌘</kbd> instead of
-<kbd>Ctrl</kbd> and to draw the Windows header and tab strip.
+<kbd>Ctrl</kbd> and to draw the Windows header and window controls.
 
-On macOS the web view fills the whole window. The custom tab strip is opaque and
-sits at the very top, above the flat header; the header begins with the same
-surface colour and fades to clear, so the opaque strip flows into it. With one
-document the strip is hidden and the header occupies the title area. `init()`
-and `setTopInset` tell the web UI how much chrome to reserve at the top of each
-scroll pane, so the document starts below the controls but scrolls behind the
-fading header.
+On macOS the web view fills the whole window and the flat header occupies the
+title area under the native traffic lights. The header begins with the surface
+colour and fades to clear, so the document starts below the controls but scrolls
+behind it. `init()` and `setTopInset` tell the web UI how much chrome to reserve
+at the top of each scroll pane. The Linux build still uses the older tab strip
+above its header.
 
 Windows works the same way, except that the chrome is HTML: the Win32 window is
 title-less (a thin native resize border, no caption) with one WebView2
-controller per tab, and the page draws the tab strip, header and window
-controls. Empty header space is a native drag region, and the resize border is
+controller per window, and the page draws the header and window controls.
+Empty header space is a native drag region, and the resize border is
 handled by `DefWindowProc`, so Snap, maximise and resize behave like any other
 window. Native `IFileOpenDialog`/`IFileSaveDialog` panels, themed task dialogs,
 system light/dark mode, per-monitor DPI and `ReadDirectoryChangesW` file
@@ -981,8 +985,9 @@ and parsed-file caches keep repeated definition lookups cheap.
 - On Linux the native Wayland backend is preferred when available. The window
   size is restored between launches, but window placement is left to the
   compositor; set `GDK_BACKEND=x11` to use XWayland instead.
-- Tabs share one window on all platforms; there is no tab detaching. The
-  macOS tab strip is custom, not native window tabbing.
+- macOS and Windows show one document at a time in the unified workspace;
+  opening files does not create tabs. The Linux GTK build still uses its tab
+  strip and per-folder project windows, and there is no tab detaching.
 - On Windows the window is title-less and the chrome is drawn by the page, so
   there is no native menu bar or window menu; everything is reachable from the
   header buttons and keyboard shortcuts. The Snap Layouts flyout does not
@@ -990,8 +995,8 @@ and parsed-file caches keep repeated definition lookups cheap.
   double-click still snap and maximise). There is no jump list or MICA.
 - On macOS the commands live in the standard menu bar instead of an in-window
   hamburger menu, the window is title-less and the document name appears in the
-  tab strip once more than one document is open (the window title is still set
-  for Mission Control and the Dock), and recent documents are stored in the
+  sidebar (the window title is still set for Mission Control and the Dock), and
+  recent documents are stored in the
   legacy `~/Library/Application Support/Markdown Viewer/recents.json` store
   rather than in the desktop's recent-files list. The legacy folder name is
   kept so existing recents and the last session survive the rename.

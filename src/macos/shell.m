@@ -1,9 +1,10 @@
 /*
- * macOS shell for ESP: AppKit window + WKWebView tabs.
+ * macOS shell for ESP: AppKit window + WKWebView host.
  *
  * The Rust side (src/macos/) owns documents, dirty state and the save pipeline.
- * This file owns the native chrome: a flat header, a tab strip, the menu bar,
- * the open/save panels, alerts, file watching and the WebKit plumbing.
+ * This file owns the native chrome: the window, the hidden legacy tab strip,
+ * the menu bar, the open/save panels, alerts, file watching and the WebKit
+ * plumbing. The shared web UI draws the visible header and workspace sidebar.
  */
 
 #import <Cocoa/Cocoa.h>
@@ -674,7 +675,7 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
 @end
 
 /* ------------------------------------------------------------------------- *
- * Window: header + tab strip + content area
+ * Window: header + content area (the legacy tab strip stays hidden)
  * ------------------------------------------------------------------------- */
 
 @interface MDVWindow : NSObject <NSWindowDelegate>
@@ -776,12 +777,13 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
     // scrolls underneath the fading title bar.
     [self.root addSubview:self.tabBar];
     [self.root addSubview:self.header];
-    // The shared web UI draws the header and tabs on every platform.
+    // The shared web UI draws the header and workspace on every platform; the
+    // native tab strip is kept hidden now that the whole window is one view.
     self.header.hidden = YES;
     self.tabBar.hidden = YES;
 
     self.addTabButton = [self makeIconButton:@"plus"
-                                    tooltip:@"New tab (⌘T)"
+                                    tooltip:@"New file (⌘T)"
                                      action:@selector(newTabClicked:)];
     self.openButton = [self makeIconButton:@"folder"
                                    tooltip:@"Open file (⌘O)"
@@ -1414,7 +1416,7 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
     [mainMenu addItem:fileItem];
     NSMenu *fileMenu = [[NSMenu alloc] initWithTitle:@"File"];
     fileItem.submenu = fileMenu;
-    [self addRustItem:fileMenu title:@"New Tab" key:@"t" tag:MDV_CMD_NEW_TAB];
+    [self addRustItem:fileMenu title:@"New File" key:@"t" tag:MDV_CMD_NEW_TAB];
     [self addRustItem:fileMenu title:@"New Document…" key:@"n" tag:MDV_CMD_NEW];
     [self addRustItem:fileMenu title:@"Open…" key:@"o" tag:MDV_CMD_OPEN];
     [self addRustItem:fileMenu
@@ -1766,7 +1768,7 @@ void mdv_window_action(uint64_t win, const char *action) {
         NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
         [menu setAutoenablesItems:NO];
         NSArray<NSArray *> *entries = @[
-            @[ @"New Tab", @(MDV_CMD_NEW_TAB) ],
+            @[ @"New File", @(MDV_CMD_NEW_TAB) ],
             @[ @"New Document…", @(MDV_CMD_NEW) ],
             @[ @"Open…", @(MDV_CMD_OPEN) ],
             @[ @"Open Folder…", @(MDV_CMD_OPEN_FOLDER) ],
