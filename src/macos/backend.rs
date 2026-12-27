@@ -32,6 +32,7 @@ pub const CMD_SYSTEM_THEME: c_int = 22;
 pub const CMD_NEW_TAB: c_int = 23;
 pub const CMD_SETTINGS: c_int = 24;
 pub const CMD_OPEN_FOLDER: c_int = 25;
+pub const CMD_NEW_WINDOW: c_int = 26;
 
 extern "C" {
     fn mdv_run_app(debug: c_int);
@@ -43,6 +44,10 @@ extern "C" {
     fn mdv_window_action(win: u64, action: *const c_char);
     fn mdv_window_is_maximized(win: u64) -> c_int;
     fn mdv_window_set_title(win: u64, title: *const c_char);
+    fn mdv_window_get_frame(win: u64, x: *mut c_double, y: *mut c_double,
+                            width: *mut c_double, height: *mut c_double) -> c_int;
+    fn mdv_window_set_frame(win: u64, x: c_double, y: c_double,
+                            width: c_double, height: c_double);
     fn mdv_set_language(locale: *const c_char);
     fn mdv_window_toggle_fullscreen(win: u64);
     fn mdv_window_set_doc_state(
@@ -128,6 +133,28 @@ pub fn window_action(win: u64, action: &str) {
 
 pub fn window_is_maximized(win: u64) -> bool {
     unsafe { mdv_window_is_maximized(win) != 0 }
+}
+
+pub fn window_frame(win: u64) -> Option<[f64; 4]> {
+    let mut frame = [0.0; 4];
+    let ok = unsafe {
+        mdv_window_get_frame(
+            win,
+            &mut frame[0],
+            &mut frame[1],
+            &mut frame[2],
+            &mut frame[3],
+        )
+    };
+    if ok != 0 {
+        Some(frame)
+    } else {
+        None
+    }
+}
+
+pub fn window_set_frame(win: u64, frame: [f64; 4]) {
+    unsafe { mdv_window_set_frame(win, frame[0], frame[1], frame[2], frame[3]) }
 }
 
 pub fn window_set_title(win: u64, title: &str) {

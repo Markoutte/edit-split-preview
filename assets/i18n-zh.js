@@ -9,6 +9,8 @@
     "A fast, native place to read and edit Markdown, plain text, CSV, todo.txt, HTML and DOT —": "快速、原生的 Markdown、纯文本、CSV、todo.txt、HTML 和 DOT 阅读与编辑工具 —",
     "plus PDF, EPUB, CBZ and source-code navigation.": "还支持 PDF、EPUB、CBZ 和源代码导航。",
     "New File": "新建文件",
+    "New Window": "新建窗口",
+    "New window": "新建窗口",
     "New file": "新建文件",
     "New file (Ctrl+T)": "新建文件 (Ctrl+T)",
     "Open a file…": "打开文件…",

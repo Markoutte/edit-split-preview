@@ -15,7 +15,6 @@
 
 #import "shell.h"
 
-#define MDV_WIN 1
 #define MDV_HEADER_HEIGHT 32.0
 #define MDV_TAB_BAR_HEIGHT 32.0
 #define MDV_TRAFFIC_INSET 76.0
@@ -30,6 +29,9 @@
 @class MDVScriptHandler;
 
 static BOOL gDebug = NO;
+
+static NSMutableDictionary<NSNumber *, MDVWindow *> *gWindows;
+static uint64_t MDVActiveWinId(void);
 
 static NSString *MDVTr(NSString *key) {
     if (key.length == 0) {
@@ -358,7 +360,7 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
         if (!url.isFileURL) {
             continue;
         }
-        mdv_rust_open_uri(url.absoluteString.UTF8String);
+        mdv_rust_open_uri(MDVActiveWinId(), url.absoluteString.UTF8String);
         handled = YES;
     }
     return handled;
@@ -592,7 +594,7 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
     }
 
     decisionHandler(WKNavigationActionPolicyCancel);
-    mdv_rust_open_uri(absolute.UTF8String);
+    mdv_rust_open_uri(MDVActiveWinId(), absolute.UTF8String);
 }
 
 - (WKWebView *)webView:(WKWebView *)webView
@@ -601,7 +603,7 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
                     windowFeatures:(WKWindowFeatures *)windowFeatures {
     NSURL *url = navigationAction.request.URL;
     if (url) {
-        mdv_rust_open_uri(url.absoluteString.UTF8String);
+        mdv_rust_open_uri(MDVActiveWinId(), url.absoluteString.UTF8String);
     }
     return nil;
 }
@@ -762,7 +764,6 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
     self.window.releasedWhenClosed = NO;
     self.window.backgroundColor = MDVBackground(self.dark);
     [self.window center];
-    [self.window setFrameAutosaveName:@"MarkdownViewerMainWindow"];
 
     self.root = [[NSView alloc] initWithFrame:frame];
     self.window.contentView = self.root;
@@ -1347,17 +1348,49 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
     return NO;
 }
 
+- (void)windowWillClose:(NSNotification *)notification {
+    mdv_rust_window_closed(self.winId);
+    if (gWindows) {
+        [gWindows removeObjectForKey:@(self.winId)];
+    }
+}
+
 @end
 
 /* ------------------------------------------------------------------------- *
  * Global registry
  * ------------------------------------------------------------------------- */
 
-static NSMutableDictionary<NSNumber *, MDVWindow *> *gWindows;
 static MDVAppDelegate *gDelegate;
 
 static MDVWindow *MDVWindowFor(uint64_t win) {
     return gWindows[@(win)];
+}
+
+/* Menu commands and Finder open events target the key window. The old
+   single-window build always used window 1; now every window is independent. */
+static MDVWindow *MDVActiveWindow(void) {
+    if (!gWindows) {
+        return nil;
+    }
+    NSWindow *key = NSApp.keyWindow ?: NSApp.mainWindow;
+    if (key) {
+        for (NSNumber *identifier in gWindows) {
+            MDVWindow *window = gWindows[identifier];
+            if (window.window == key) {
+                return window;
+            }
+        }
+    }
+    for (NSNumber *identifier in gWindows) {
+        return gWindows[identifier];
+    }
+    return nil;
+}
+
+static uint64_t MDVActiveWinId(void) {
+    MDVWindow *window = MDVActiveWindow();
+    return window ? window.winId : 0;
 }
 
 /* ------------------------------------------------------------------------- *
@@ -1434,6 +1467,8 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
     [mainMenu addItem:fileItem];
     NSMenu *fileMenu = [[NSMenu alloc] initWithTitle:MDVTr(@"File")];
     fileItem.submenu = fileMenu;
+    [self addRustItem:fileMenu title:@"New Window" key:@"n" tag:MDV_CMD_NEW_WINDOW
+            modifiers:NSEventModifierFlagCommand | NSEventModifierFlagShift];
     [self addRustItem:fileMenu title:@"New File" key:@"t" tag:MDV_CMD_NEW_TAB];
     [self addRustItem:fileMenu title:@"New Document…" key:@"n" tag:MDV_CMD_NEW];
     [self addRustItem:fileMenu title:@"Open…" key:@"o" tag:MDV_CMD_OPEN];
@@ -1524,7 +1559,11 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
 }
 
 - (void)rustCommand:(NSMenuItem *)sender {
-    mdv_rust_command(MDV_WIN, 0, (int)sender.tag);
+    uint64_t win = MDVActiveWinId();
+    if (win == 0) {
+        return;
+    }
+    mdv_rust_command(win, 0, (int)sender.tag);
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
@@ -1535,17 +1574,17 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
         case MDV_CMD_SAVE:
         case MDV_CMD_SAVE_AS:
         case MDV_CMD_EXPORT: {
-            MDVWindow *window = MDVWindowFor(MDV_WIN);
+            MDVWindow *window = MDVActiveWindow();
             return window.hasDoc && window.saveEnabled;
         }
         case MDV_CMD_RELOAD: {
-            MDVWindow *window = MDVWindowFor(MDV_WIN);
+            MDVWindow *window = MDVActiveWindow();
             return window.hasDoc && window.hasPath;
         }
         case MDV_CMD_MODE_EDIT:
         case MDV_CMD_MODE_SPLIT:
         case MDV_CMD_MODE_PREVIEW: {
-            MDVWindow *window = MDVWindowFor(MDV_WIN);
+            MDVWindow *window = MDVActiveWindow();
             return window.hasDoc;
         }
         default:
@@ -1563,7 +1602,7 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
 
     for (NSURL *url in self.pendingURLs) {
         if (url.isFileURL) {
-            mdv_rust_open_uri(url.absoluteString.UTF8String);
+            mdv_rust_open_uri(MDVActiveWinId(), url.absoluteString.UTF8String);
         }
     }
     [self.pendingURLs removeAllObjects];
@@ -1606,7 +1645,10 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
                                                    NSEventModifierFlagOption | NSEventModifierFlagShift);
                                               // F11 keeps working like on Linux.
                                               if (event.keyCode == 103 && relevant == 0) {
-                                                  mdv_rust_command(MDV_WIN, 0, MDV_CMD_FULLSCREEN);
+                                                  uint64_t win = MDVActiveWinId();
+                                                  if (win != 0) {
+                                                      mdv_rust_command(win, 0, MDV_CMD_FULLSCREEN);
+                                                  }
                                                   return nil;
                                               }
                                               return event;
@@ -1674,7 +1716,7 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
     for (NSURL *url in urls) {
         if (url.isFileURL) {
             if (self.launched) {
-                mdv_rust_open_uri(url.absoluteString.UTF8String);
+                mdv_rust_open_uri(MDVActiveWinId(), url.absoluteString.UTF8String);
             } else {
                 [self.pendingURLs addObject:url];
             }
@@ -1725,7 +1767,24 @@ void mdv_window_create(uint64_t win) {
     if (!gWindows) {
         gWindows = [NSMutableDictionary dictionary];
     }
+    MDVWindow *previous = MDVActiveWindow();
     MDVWindow *window = [[MDVWindow alloc] initWithId:win];
+    if (previous && previous.window != window.window) {
+        // Cascade a new window from the one the user was looking at. Restored
+        // windows overwrite this with their saved frame from Rust.
+        NSRect frame = previous.window.frame;
+        NSScreen *screen = previous.window.screen ?: NSScreen.mainScreen;
+        NSRect visible = screen.visibleFrame;
+        frame.origin.x += 28;
+        frame.origin.y -= 28;
+        if (frame.origin.x + frame.size.width > NSMaxX(visible)) {
+            frame.origin.x = NSMinX(visible) + 28;
+        }
+        if (frame.origin.y < NSMinY(visible)) {
+            frame.origin.y = NSMaxY(visible) - frame.size.height - 28;
+        }
+        [window.window setFrame:frame display:NO];
+    }
     gWindows[@(win)] = window;
     [window.window makeKeyAndOrderFront:nil];
     [window selectTabWithId:0];
@@ -1776,6 +1835,42 @@ int mdv_window_is_maximized(uint64_t win) {
     return window && [window.window isZoomed] ? 1 : 0;
 }
 
+int mdv_window_get_frame(uint64_t win, double *x, double *y, double *width, double *height) {
+    MDVWindow *window = MDVWindowFor(win);
+    if (!window || !window.window || !x || !y || !width || !height) {
+        return 0;
+    }
+    NSRect frame = window.window.frame;
+    *x = frame.origin.x;
+    *y = frame.origin.y;
+    *width = frame.size.width;
+    *height = frame.size.height;
+    return 1;
+}
+
+void mdv_window_set_frame(uint64_t win, double x, double y, double width, double height) {
+    MDVWindow *window = MDVWindowFor(win);
+    if (!window || !window.window) {
+        return;
+    }
+    // Keep a restored window reachable on the current display layout. A saved
+    // frame may refer to a monitor that has since been disconnected.
+    NSPoint center = NSMakePoint(x + width / 2.0, y + height / 2.0);
+    NSScreen *screen = NSScreen.mainScreen;
+    for (NSScreen *candidate in NSScreen.screens) {
+        if (NSPointInRect(center, candidate.frame)) {
+            screen = candidate;
+            break;
+        }
+    }
+    NSRect visible = screen ? screen.visibleFrame : NSMakeRect(0, 0, 1280, 800);
+    width = fmax(620.0, fmin(width, visible.size.width));
+    height = fmax(460.0, fmin(height, visible.size.height));
+    x = fmin(fmax(x, NSMinX(visible)), NSMaxX(visible) - width);
+    y = fmin(fmax(y, NSMinY(visible)), NSMaxY(visible) - height);
+    [window.window setFrame:NSMakeRect(x, y, width, height) display:YES];
+}
+
 void mdv_window_action(uint64_t win, const char *action) {
     MDVWindow *window = MDVWindowFor(win);
     if (!window) {
@@ -1792,7 +1887,7 @@ void mdv_window_action(uint64_t win, const char *action) {
     } else if ([name isEqualToString:@"toggle-maximize"]) {
         [window.window performZoom:nil];
     } else if ([name isEqualToString:@"close"]) {
-        mdv_rust_command(MDV_WIN, 0, MDV_CMD_CLOSE_TAB);
+        mdv_rust_command(window.winId, 0, MDV_CMD_CLOSE_TAB);
     } else if ([name isEqualToString:@"menu"]) {
         NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
         [menu setAutoenablesItems:NO];

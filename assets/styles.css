@@ -757,6 +757,7 @@ body.document-text .code-editor { display: flex; }
   background: transparent;
   padding: 0;
   overflow: visible;
+  color: var(--text);
 }
 body.code-wrap-on .code-input,
 body.code-wrap-on .code-highlight {
@@ -4109,6 +4110,10 @@ body.mode-preview.document-dot #preview {
 }
 .shortcut-grid dt { white-space: nowrap; }
 .shortcut-grid dd { margin: 0; color: var(--text-dim); text-align: right; }
+/* Multiple windows are currently macOS-only; do not advertise the shortcut
+   in the Windows/Linux shortcut sheet. */
+#shortcuts .shortcut-new-window { display: none; }
+html[data-platform="mac"] #shortcuts .shortcut-new-window { display: flex; }
 
 /* ---------- New document chooser ---------- */
 .new-doc-card {

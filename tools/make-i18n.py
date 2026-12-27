@@ -9,6 +9,8 @@ MESSAGES = [
     ("A fast, native place to read and edit Markdown, plain text, CSV, todo.txt, HTML and DOT —", "Быстрое нативное приложение для чтения и редактирования Markdown, простого текста, CSV, todo.txt, HTML и DOT —", "快速、原生的 Markdown、纯文本、CSV、todo.txt、HTML 和 DOT 阅读与编辑工具 —"),
     ("plus PDF, EPUB, CBZ and source-code navigation.", "а также PDF, EPUB, CBZ и навигация по исходному коду.", "还支持 PDF、EPUB、CBZ 和源代码导航。"),
     ("New File", "Новый файл", "新建文件"),
+    ("New Window", "Новое окно", "新建窗口"),
+    ("New window", "Новое окно", "新建窗口"),
     ("New file", "Новый файл", "新建文件"),
     ("New file (Ctrl+T)", "Новый файл (Ctrl+T)", "新建文件 (Ctrl+T)"),
     ("Open a file…", "Открыть файл…", "打开文件…"),

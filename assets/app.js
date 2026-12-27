@@ -872,16 +872,12 @@ async function ensureKatex() {
   }
 }
 
-let hljsThemeLink = null;
 async function ensureHljs() {
+  // Both highlight.js themes are always loaded, scoped by html[data-theme]
+  // (vendor/hljs/themes.css). Token colors therefore can never fall out of
+  // sync with the app theme or show light text on a light background while a
+  // swapped stylesheet is loading.
   if (!window.hljs) await loadScript(ASSET_BASE + 'vendor/hljs/highlight.min.js');
-  if (!hljsThemeLink) {
-    hljsThemeLink = document.createElement('link');
-    hljsThemeLink.rel = 'stylesheet';
-    document.head.appendChild(hljsThemeLink);
-  }
-  const want = ASSET_BASE + 'vendor/hljs/' + (state.theme === 'dark' ? 'github-dark' : 'github') + '.min.css';
-  if (hljsThemeLink.getAttribute('href') !== want) hljsThemeLink.setAttribute('href', want);
 }
 
 async function ensureMermaid() {
@@ -17762,12 +17758,6 @@ function applyTheme(theme, opts) {
   state.theme = theme;
   document.documentElement.dataset.theme = theme;
 
-  if (hljsThemeLink) {
-    hljsThemeLink.setAttribute(
-      'href',
-      ASSET_BASE + 'vendor/hljs/' + (theme === 'dark' ? 'github-dark' : 'github') + '.min.css'
-    );
-  }
   // Mermaid diagrams bake in their colours, so re-render them.
   if (state.hasDoc && state.mode !== 'edit') scheduleRender(true);
 
@@ -21831,6 +21821,7 @@ function setupKeyboard() {
         native.send(event.shiftKey ? 'open-folder-request' : 'open-request');
         return;
       }
+      if (lower === 'n' && event.shiftKey) { event.preventDefault(); native.send('new-window-request'); return; }
       if (lower === 'n') { event.preventDefault(); openNewDocumentPicker(); return; }
       if (lower === 't') { event.preventDefault(); native.send('new-tab-request', { text: currentText() }); return; }
       if (lower === 'r') { event.preventDefault(); native.send('reload-request'); return; }

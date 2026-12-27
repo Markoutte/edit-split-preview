@@ -18,6 +18,8 @@
     "A fast, native place to read and edit Markdown, plain text, CSV, todo.txt, HTML and DOT —": "Быстрое нативное приложение для чтения и редактирования Markdown, простого текста, CSV, todo.txt, HTML и DOT —",
     "plus PDF, EPUB, CBZ and source-code navigation.": "а также PDF, EPUB, CBZ и навигация по исходному коду.",
     "New File": "Новый файл",
+    "New Window": "Новое окно",
+    "New window": "Новое окно",
     "New file": "Новый файл",
     "New file (Ctrl+T)": "Новый файл (Ctrl+T)",
     "Open a file…": "Открыть файл…",

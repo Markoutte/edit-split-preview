@@ -37,6 +37,8 @@ fn russian(key: &str) -> Option<&'static str> {
         "Quit ESP" => "Завершить ESP",
         "File" => "Файл",
         "New File" => "Новый файл",
+        "New Window" => "Новое окно",
+        "New window" => "Новое окно",
         "New Tab" => "Новая вкладка",
         "New Document…" => "Новый документ…",
         "Open…" => "Открыть…",
@@ -146,6 +148,8 @@ fn chinese(key: &str) -> Option<&'static str> {
         "Quit ESP" => "退出 ESP",
         "File" => "文件",
         "New File" => "新建文件",
+        "New Window" => "新建窗口",
+        "New window" => "新建窗口",
         "New Tab" => "新建标签页",
         "New Document…" => "新建文档…",
         "Open…" => "打开…",
@@ -268,11 +272,13 @@ mod tests {
     fn translates_and_falls_back() {
         set_locale("ru");
         assert_eq!(tr("Save"), "Сохранить");
+        assert_eq!(tr("New Window"), "Новое окно");
         assert_eq!(tr("not a known key"), "not a known key");
         set_locale("zh");
         assert_eq!(tr("Save"), "保存");
         assert_eq!(tr("File"), "文件");
         assert_eq!(tr("New File"), "新建文件");
+        assert_eq!(tr("New Window"), "新建窗口");
         assert_eq!(tr("Close document"), "Close document");
         set_locale("en");
         assert_eq!(tr("Save"), "Save");

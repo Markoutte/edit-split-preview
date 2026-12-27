@@ -42,6 +42,7 @@ enum {
     MDV_CMD_NEW_TAB,
     MDV_CMD_SETTINGS,
     MDV_CMD_OPEN_FOLDER,
+    MDV_CMD_NEW_WINDOW,
 };
 
 /* ------------------------------------------------------------------------- *
@@ -56,6 +57,8 @@ void mdv_window_present(uint64_t win);
 void mdv_window_close(uint64_t win);
 void mdv_window_action(uint64_t win, const char *action);
 int mdv_window_is_maximized(uint64_t win);
+int mdv_window_get_frame(uint64_t win, double *x, double *y, double *width, double *height);
+void mdv_window_set_frame(uint64_t win, double x, double y, double width, double height);
 void mdv_window_set_title(uint64_t win, const char *title);
 void mdv_set_language(const char *locale);
 void mdv_window_toggle_fullscreen(uint64_t win);
@@ -102,7 +105,7 @@ void mdv_app_terminate(void);
  * ------------------------------------------------------------------------- */
 
 void mdv_rust_launch(void);
-void mdv_rust_open_uri(const char *uri);
+void mdv_rust_open_uri(uint64_t win, const char *uri);
 void mdv_rust_tab_ready(uint64_t win, uint64_t tab);
 void mdv_rust_tab_failed(uint64_t win, uint64_t tab, const char *message);
 void mdv_rust_tab_move(uint64_t win, uint64_t tab, uint32_t index);
@@ -114,6 +117,7 @@ void mdv_rust_dialog_answer(uint64_t req, int answer);
 void mdv_rust_command(uint64_t win, uint64_t tab, int command);
 void mdv_rust_file_changed(uint64_t win, uint64_t tab);
 void mdv_rust_window_should_close(uint64_t win);
+void mdv_rust_window_closed(uint64_t win);
 int mdv_rust_quit_request(void);
 void mdv_rust_timer(uint64_t req);
 void mdv_rust_system_theme_changed(int dark);

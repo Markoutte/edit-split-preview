@@ -113,12 +113,18 @@ and Graphviz `.gv` files with the space bar in Finder.
   <kbd>F</kbd> follows the focused pane in split view.
 
 **Files and the workspace**
-- macOS and Windows use one unified workspace window: open documents and
-  folder roots share the left sidebar, and one document is shown at a time.
-  There is no horizontal tab strip. Open files are listed first under
-  **Open files**; folders are listed below under **Folders**. Each open
-  document keeps its own editor, preview, dirty state, save state and file
-  monitor while it stays open.
+- macOS and Windows use a unified workspace: open documents and folder roots
+  share the left sidebar, and one document is shown at a time. There is no
+  horizontal tab strip. Open files are listed first under **Open files**;
+  folders are listed below under **Folders**. Each open document keeps its own
+  editor, preview, dirty state, save state and file monitor while it stays
+  open.
+- On macOS every workspace can live in its own native window. <kbd>⌘</kbd>
+  <kbd>Shift</kbd> <kbd>N</kbd> opens a second window with a separate set of
+  open files, folder roots, editor and preview. All open windows are remembered
+  and restored with their workspace, size and position on the next launch;
+  quitting with <kbd>⌘</kbd> <kbd>Q</kbd> saves every window. Windows still
+  uses one workspace window.
 - **Open Folder…** adds a folder root without leaving the window. Roots are
   multi-root: each expands and collapses from its chevron, loads children
   lazily and starts expanded. A single click on a tree file opens it in one
@@ -133,7 +139,9 @@ and Graphviz `.gv` files with the space bar in Finder.
 - Closing the last open document with <kbd>Ctrl</kbd> <kbd>W</kbd> leaves the
   window open on the welcome screen instead of closing the window. Pressing
   <kbd>Ctrl</kbd> <kbd>W</kbd> again on the welcome screen closes the window.
-  The same rule applies to the Linux tab strip.
+  Closing a window removes it from the saved set; quitting the app with
+  <kbd>⌘</kbd> <kbd>Q</kbd> on macOS keeps all of its windows for the next
+  launch. The same last-document rule applies to the Linux tab strip.
 - **New File** (the welcome-screen button, or <kbd>Ctrl</kbd> <kbd>T</kbd>)
   creates an untitled Markdown document right away; **New Document…**
   (<kbd>Ctrl</kbd> <kbd>N</kbd>) also lets you pick the initial type (Markdown,
@@ -145,8 +153,10 @@ and Graphviz `.gv` files with the space bar in Finder.
   from the chosen file extension and removes the temporary copy.
 - The open documents, their order and the active document, together with the
   folder roots, are remembered and reopened on the next launch. Missing files
-  and folders are skipped, and a launch with explicit file or folder arguments
-  opens those instead of the saved session.
+  and folders are skipped. On macOS all windows are restored, including their
+  position and size; explicit file or folder arguments from a cold launch are
+  added to the first restored window. On Windows (one window) such arguments
+  open instead of the saved workspace.
 - Native open/save dialogs, Save As, and a proper discard/save prompt when
   closing a document or a window with unsaved changes. Closing the window with
   several modified documents offers **Save All**. The open dialog lists every
@@ -220,7 +230,10 @@ and Graphviz `.gv` files with the space bar in Finder.
   OCaml, Julia, R, MATLAB, Fortran, Delphi/Object Pascal, Visual Basic .NET,
   Nim, D, x86 and ARM assembly, WebAssembly, YAML, TOML, Diff, Makefile,
   CMake, Gradle, Dockerfile, GraphQL, Protocol Buffers and Nix. No network
-  access or external highlighter is used. When the type is
+  access or external highlighter is used. Both light and dark token palettes
+  ship at once and follow the active app theme, and the base code text uses the
+  theme's foreground color, so source files stay readable while the theme is
+  toggled. When the type is
   JSON, the **jq** button runs a filter locally through the `jq` executable
   without modifying the document; if `jq` is missing, the panel shows the
   install command for the current platform.
@@ -484,7 +497,12 @@ cargo run --release -- examples\people.csv
 On macOS, `MDVIEW_SMOKE=1 ./target/release/esp examples/demo.md` boots the
 whole UI, prints a JSON summary of the loaded page and exits. It is useful as a
 GUI smoke test on a build machine; `MDVIEW_SMOKE=close` and `MDVIEW_SMOKE=quit`
-exercise the window-close and application-quit paths instead.
+exercise the window-close and application-quit paths instead. On macOS,
+`MDVIEW_SMOKE=new-window-key` (web shortcut path) and
+`MDVIEW_SMOKE=new-window-command` (native menu command path) open a second
+window, `MDVIEW_SMOKE=observe` prints the steady-state code-view colors, and
+`MDVIEW_SMOKE=close-key` dispatches <kbd>Ctrl</kbd> <kbd>W</kbd> through the web
+key handler.
 
 On Windows the same smoke test works from PowerShell with a terminal build
 (`cargo run`); a release build is a GUI subsystem executable, so build with
@@ -717,6 +735,7 @@ maximise, and use <kbd>Alt</kbd> <kbd>F4</kbd> to close it.
 | Save | <kbd>Ctrl</kbd> <kbd>S</kbd> |
 | Save as | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>S</kbd> |
 | New document… (choose Markdown, Plain text, HTML, CSV, Todo.txt or DOT) | <kbd>Ctrl</kbd> <kbd>N</kbd> |
+| New window with its own workspace (macOS) | <kbd>⌘</kbd> <kbd>Shift</kbd> <kbd>N</kbd> |
 | New file (untitled Markdown) | <kbd>Ctrl</kbd> <kbd>T</kbd> |
 | Reload from disk | <kbd>Ctrl</kbd> <kbd>R</kbd> |
 | Close document / close window | <kbd>Ctrl</kbd> <kbd>W</kbd> (closes the active document; when the last document closes, the welcome screen stays open. On the welcome screen it closes the window.) |

@@ -5,8 +5,10 @@
 //! name. Linux keeps its own GTK implementation in `src/window.rs`. The browser
 //! side — the HTML shell, the editor and the preview — is the same everywhere.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{json, Value};
 
@@ -21,8 +23,64 @@ use crate::windows::{backend, recents, PLATFORM};
 use crate::{APP_NAME, VERSION};
 use base64::Engine as _;
 
-/// There is a single window; every document is a tab inside it.
+/// Window id used by the single-window shells (Windows keeps one window).
 const WIN: u64 = 1;
+
+/// Request ids are shared by every window in the process. The native shells
+/// deliver JavaScript results, dialog answers and timer callbacks by this id
+/// without always knowing the window, so it must be unique across windows.
+static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    /// Workspace of every open window, keyed by native window id. This lives
+    /// outside the app registry so `App::save_session` can rewrite the whole
+    /// multi-window session without borrowing the registry re-entrantly.
+    static WINDOW_SESSIONS: RefCell<Vec<(u64, session::Session)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+fn write_window_sessions(windows: &[(u64, session::Session)]) {
+    let ordered = windows.iter().map(|(_, workspace)| workspace.clone()).collect::<Vec<_>>();
+    session::save_windows(&ordered);
+}
+
+/// Register a window's workspace before it starts saving. The list is ordered
+/// by native window id so restored windows keep their original order.
+pub fn register_window_session(win: u64, workspace: session::Session) {
+    WINDOW_SESSIONS.with(|slot| {
+        let mut windows = slot.borrow_mut();
+        if let Some(entry) = windows.iter_mut().find(|(id, _)| *id == win) {
+            entry.1 = workspace;
+        } else {
+            windows.push((win, workspace));
+        }
+        windows.sort_by_key(|(id, _)| *id);
+        write_window_sessions(&windows);
+    });
+}
+
+/// Update a window that is already part of the persisted set. Normal saves use
+/// this path; a window that was just closed must not silently re-register when
+/// its remaining callbacks flush state during app termination.
+fn update_window_session(win: u64, workspace: session::Session) {
+    WINDOW_SESSIONS.with(|slot| {
+        let mut windows = slot.borrow_mut();
+        if let Some(entry) = windows.iter_mut().find(|(id, _)| *id == win) {
+            entry.1 = workspace;
+            write_window_sessions(&windows);
+        }
+    });
+}
+
+/// Remove a closed window from the persisted set. Kept windows are rewritten
+/// immediately, so quitting after closing one window cannot restore it.
+pub fn unregister_window_session(win: u64) {
+    WINDOW_SESSIONS.with(|slot| {
+        let mut windows = slot.borrow_mut();
+        windows.retain(|(id, _)| *id != win);
+        write_window_sessions(&windows);
+    });
+}
 
 /// Chrome heights, mirrored by the native shell and the web UI, used to inset
 /// the content so it starts below the overlaying title bar.
@@ -138,7 +196,6 @@ pub struct App {
     force_close: bool,
     quitting: bool,
 
-    next_req: u64,
     js_callbacks: HashMap<u64, JsCallback>,
     path_callbacks: HashMap<u64, PathCallback>,
     confirm_callbacks: HashMap<u64, ConfirmCallback>,
@@ -146,6 +203,9 @@ pub struct App {
 
     cli_paths: Vec<String>,
     smoke: bool,
+    /// Workspace loaded for this window before launch. The macOS shell restores
+    /// one App per persisted window and hands each its own workspace.
+    initial_session: Option<session::Session>,
 }
 
 impl App {
@@ -181,14 +241,58 @@ impl App {
             closing: false,
             force_close: false,
             quitting: false,
-            next_req: 0,
             js_callbacks: HashMap::new(),
             path_callbacks: HashMap::new(),
             confirm_callbacks: HashMap::new(),
             timers: HashMap::new(),
             cli_paths,
             smoke,
+            initial_session: None,
         }
+    }
+
+    pub fn set_window(&mut self, win: u64) {
+        self.win = win;
+    }
+
+    pub fn set_initial_session(&mut self, workspace: session::Session) {
+        self.initial_session = Some(workspace);
+    }
+
+    /// Publish this window's workspace to the shared session file.
+    pub fn register_session(&self) {
+        register_window_session(self.win, self.workspace_session());
+    }
+
+    /// Register the workspace that was loaded for this window before launch,
+    /// so a crash during startup cannot replace the saved windows with empties.
+    pub fn register_initial_session(&self) {
+        if let Some(workspace) = &self.initial_session {
+            register_window_session(self.win, workspace.clone());
+        } else {
+            self.register_session();
+        }
+    }
+
+    /// Persist a window on demand, for example just before the app quits.
+    pub fn persist_session(&self) {
+        self.save_session();
+    }
+
+    /// True while a native request belonging to this window is outstanding.
+    pub fn handles_request(&self, request: u64) -> bool {
+        self.js_callbacks.contains_key(&request)
+            || self.path_callbacks.contains_key(&request)
+            || self.confirm_callbacks.contains_key(&request)
+            || self.timers.contains_key(&request)
+    }
+
+    pub fn quit_blocked(&self) -> bool {
+        !self.path_callbacks.is_empty() || !self.confirm_callbacks.is_empty() || self.saving
+    }
+
+    pub fn has_dirty_documents(&self) -> bool {
+        self.tabs.iter().any(|tab| tab.dirty)
     }
 
     // ------------------------------------------------------------------
@@ -207,7 +311,11 @@ impl App {
             backend::set_app_icon(&icon.to_string_lossy());
         }
 
+        let saved_frame = self.initial_session.as_ref().and_then(|session| session.frame);
         backend::create_window(self.win);
+        if let Some(frame) = saved_frame {
+            backend::window_set_frame(self.win, frame);
+        }
         backend::window_apply_theme(self.win, &self.theme);
         backend::window_sync_mode(self.win, &self.mode);
 
@@ -224,9 +332,18 @@ impl App {
         backend::tab_set_bar_visible(self.win, false);
         self.add_tab(None, true, false);
 
-        if cli_paths.is_empty() && self.project.is_none() {
-            self.restore_session();
-        } else {
+        // The macOS shell restores one App per persisted window and hands each
+        // its own workspace. A cold launch with file/folder arguments still
+        // restores the saved windows and adds those arguments to the first one.
+        let launch_project = self.project.clone();
+        let had_initial_session = self.initial_session.is_some();
+        if let Some(workspace) = self.initial_session.take() {
+            self.restore_workspace(workspace);
+        }
+        if let Some(root) = launch_project {
+            self.add_folder_root(root);
+        }
+        if !cli_paths.is_empty() {
             for path in cli_paths {
                 let path = PathBuf::from(path);
                 if path.is_dir() {
@@ -235,8 +352,14 @@ impl App {
                     self.open_path(path);
                 }
             }
+        } else if !had_initial_session && self.project.is_none() {
+            self.restore_session();
         }
         self.update_chrome();
+        // Explicit registration here covers shells that do not pre-register
+        // restored windows (Windows keeps a single window). Later saves only
+        // update an existing entry, so a closing window cannot re-register.
+        self.register_session();
         self.session_ready = true;
         self.save_session();
         backend::present(self.win);
@@ -247,12 +370,28 @@ impl App {
             let mode = std::env::var("MDVIEW_SMOKE").unwrap_or_default();
             let close_document = mode == "close-doc";
             let timer_mode = mode.clone();
+            if mode == "code-delay" {
+                let request = self.new_request();
+                self.timers.insert(
+                    request,
+                    Box::new(|app| {
+                        let id = app.active;
+                        app.eval_js(
+                            id,
+                            "if (window.__mdview) { var t = window.__mdview.state.theme; window.__mdview.applyTheme(t === 'dark' ? 'light' : 'dark', { persist: false }); }",
+                            Box::new(|_, _| {}),
+                        );
+                    }),
+                );
+                backend::later(request, 900);
+            }
             let request = self.new_request();
             self.timers.insert(
                 request,
                 Box::new(move |app| match timer_mode.as_str() {
                     "close" => app.close_window_soon(),
                     "quit" => backend::app_terminate(),
+                    "code-delay" | "observe" => App::run_smoke_observe(app),
                     _ => App::run_smoke(app),
                 }),
             );
@@ -283,12 +422,46 @@ impl App {
                 );
                 backend::later(request, 1000);
             }
+            if mode == "new-window-key" {
+                let request = self.new_request();
+                self.timers.insert(
+                    request,
+                    Box::new(|app| {
+                        let id = app.active;
+                        app.eval_js(
+                            id,
+                            "document.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', code: 'KeyN', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));",
+                            Box::new(|_, _| {}),
+                        );
+                    }),
+                );
+                backend::later(request, 1000);
+            }
+            if mode == "new-window-command" {
+                let request = self.new_request();
+                self.timers.insert(
+                    request,
+                    Box::new(|app| {
+                        app.on_command(app.win, 0, backend::CMD_NEW_WINDOW);
+                    }),
+                );
+                backend::later(request, 1000);
+            }
         }
     }
 
+    fn run_smoke_observe(app: &mut App) {
+        App::run_smoke_inner(app, false);
+    }
+
     fn run_smoke(app: &mut App) {
+        App::run_smoke_inner(app, true);
+    }
+
+    fn run_smoke_inner(app: &mut App, toggle_theme: bool) {
         let id = app.active;
-        let script = "(function () { \
+        let script = if toggle_theme {
+            "(function () { \
             var initialTheme = window.__mdview ? window.__mdview.state.theme : null; \
             if (window.__mdview) { \
                 window.__mdview.applyTheme(initialTheme === 'dark' ? 'light' : 'dark', \
@@ -313,6 +486,15 @@ impl App {
             welcomeClass: document.body.classList.contains('empty'), \
             tabsHidden: document.getElementById('tabs-panel') \
                 ? document.getElementById('tabs-panel').hidden : false, \
+            codeView: document.getElementById('code-editor') \
+                ? !document.getElementById('code-editor').hidden : false, \
+            codeHighlight: document.getElementById('code-highlight') \
+                ? document.getElementById('code-highlight').textContent.length : -1, \
+            codeSpans: document.querySelectorAll('#code-highlight-code span').length, \
+            codeColor: document.getElementById('code-highlight-code') \
+                ? getComputedStyle(document.getElementById('code-highlight-code')).color : '', \
+            codeInput: document.getElementById('code-input') \
+                ? document.getElementById('code-input').value.length : -1, \
             modKeys: Array.from(document.querySelectorAll('#shortcuts kbd')) \
                 .filter((k) => k.textContent.indexOf('⌘') >= 0).length, \
             openHint: document.querySelector('#welcome kbd') \
@@ -338,7 +520,25 @@ impl App {
                     return false; \
                 } \
             })()}); \
-        })()";
+        })()"
+        } else {
+            "(function () { \
+            return JSON.stringify({title: document.title, \
+            initialTheme: window.__mdview ? window.__mdview.state.theme : null, \
+            background: getComputedStyle(document.body).backgroundColor, \
+            theme: window.__mdview ? window.__mdview.state.theme : null, \
+            codeView: document.getElementById('code-editor') \
+                ? !document.getElementById('code-editor').hidden : false, \
+            codeHighlight: document.getElementById('code-highlight') \
+                ? document.getElementById('code-highlight').textContent.length : -1, \
+            codeSpans: document.querySelectorAll('#code-highlight-code span').length, \
+            codeColor: document.getElementById('code-highlight-code') \
+                ? getComputedStyle(document.getElementById('code-highlight-code')).color : '', \
+            codeInput: document.getElementById('code-input') \
+                ? document.getElementById('code-input').value.length : -1 \
+            }); \
+        })()"
+        };
         app.eval_js(
             id,
             script,
@@ -1555,6 +1755,10 @@ impl App {
 
     fn restore_session(&mut self) {
         let restored = session::load();
+        self.restore_workspace(restored);
+    }
+
+    fn restore_workspace(&mut self, restored: session::Session) {
         if !restored.roots.is_empty() {
             self.roots = restored.roots.clone();
             self.project = self.roots.first().cloned();
@@ -1602,10 +1806,7 @@ impl App {
         }
     }
 
-    fn save_session(&self) {
-        if !self.session_ready {
-            return;
-        }
+    fn workspace_session(&self) -> session::Session {
         let active_position = self
             .tabs
             .iter()
@@ -1641,7 +1842,21 @@ impl App {
                 }
             })
             .collect::<Vec<_>>();
-        session::save_workspace(&paths, active, &pinned, &kinds, &self.roots);
+        session::Session {
+            paths,
+            active,
+            roots: self.roots.clone(),
+            pinned,
+            kinds,
+            frame: backend::window_frame(self.win),
+        }
+    }
+
+    fn save_session(&self) {
+        if !self.session_ready {
+            return;
+        }
+        update_window_session(self.win, self.workspace_session());
     }
 
     fn assign_path_kind(&mut self, id: u64, path: PathBuf, kind: files::OpenKind) {
@@ -2695,13 +2910,66 @@ impl App {
         );
     }
 
+    /// A window has finished its part of an app quit. On macOS the other
+    /// windows are prompted in turn before the process terminates.
+    fn finish_quit_window(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            crate::macos::quit_window_ready(self.win);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            backend::app_terminate();
+        }
+    }
+
+    fn cancel_quit_window(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            crate::macos::quit_cancelled();
+        }
+    }
+
+    /// Clear the transient quit flags after a quit was cancelled. Windows that
+    /// were already saved earlier in the same quit must not treat their next
+    /// close as another quit.
+    pub fn clear_quit_flags(&mut self) {
+        self.quitting = false;
+        self.closing = false;
+    }
+
+    /// Ask the platform shell for another top-level window. macOS creates it
+    /// from the same process; the request is deferred until the current native
+    /// callback has released the app registry.
+    fn request_new_window(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            crate::macos::request_new_window();
+        }
+    }
+
+    /// Start an app-wide quit from web UI code. Native macOS menu commands go
+    /// through `mdv_rust_quit_request` instead.
+    fn request_app_quit(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            crate::macos::request_quit_from_web();
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if self.request_quit() == 1 {
+                backend::app_terminate();
+            }
+        }
+    }
+
     fn save_all_dirty(&mut self) {
         let next = self.tabs.iter().find(|tab| tab.dirty).map(|tab| tab.id);
         match next {
             None => {
                 self.closing = false;
                 if self.quitting {
-                    backend::app_terminate();
+                    self.finish_quit_window();
                 } else {
                     self.close_window_soon();
                 }
@@ -2716,6 +2984,7 @@ impl App {
                         } else {
                             app.quitting = false;
                             app.closing = false;
+                            app.cancel_quit_window();
                         }
                     })),
                 );
@@ -2763,14 +3032,16 @@ impl App {
             Box::new(move |app, answer| match answer {
                 Confirm::Cancel => {
                     app.closing = false;
+                    app.quitting = false;
+                    app.cancel_quit_window();
                 }
                 Confirm::Reject => {
                     for tab in &mut app.tabs {
                         tab.dirty = false;
                     }
                     app.closing = false;
-                    app.quitting = false;
-                    backend::app_terminate();
+                    app.quitting = true;
+                    app.finish_quit_window();
                 }
                 Confirm::Accept => {
                     app.quitting = true;
@@ -3444,6 +3715,7 @@ impl App {
                 self.new_document(doc_kind);
             }
             "new-tab-request" => self.new_document("markdown"),
+            "new-window-request" => self.request_new_window(),
             "reload-request" => self.reload_tab(logical, true),
             "close-request" => {
                 self.close_tab_by_id(logical);
@@ -3493,9 +3765,7 @@ impl App {
                 self.on_command(self.win, tab, command as i32);
             }
             "quit-request" => {
-                if self.request_quit() == 1 {
-                    backend::app_terminate();
-                }
+                self.request_app_quit();
             }
             "set-ui-language" => {
                 if let Some(locale) = payload.get("locale").and_then(Value::as_str) {
@@ -3578,6 +3848,7 @@ impl App {
         match command {
             backend::CMD_NEW => self.prompt_new_document(),
             backend::CMD_NEW_TAB => self.new_document("markdown"),
+            backend::CMD_NEW_WINDOW => self.request_new_window(),
             backend::CMD_OPEN => self.ask_open(),
             backend::CMD_OPEN_FOLDER => self.ask_open_folder(),
             backend::CMD_SAVE => self.request_save(false, None),
@@ -3623,8 +3894,7 @@ impl App {
     // JS helpers
     // ------------------------------------------------------------------
     fn new_request(&mut self) -> u64 {
-        self.next_req += 1;
-        self.next_req
+        NEXT_REQUEST.fetch_add(1, Ordering::Relaxed)
     }
 
     fn capture_active_text(&mut self, then: Box<dyn FnOnce(&mut App)>) {

@@ -18,14 +18,19 @@ use serde_json::{json, Value};
 use crate::files;
 
 const MAX_SESSION_TABS: usize = 64;
+const MAX_SESSION_WINDOWS: usize = 64;
 
 /// Drafts are extensionless and therefore not recognized by extension, but
 /// they are still restored.
 fn restorable(path: &Path) -> bool {
-    files::is_draft_path(path) || files::is_supported(path)
+    // Rich formats, untitled drafts, and source/plain-text files all survive a
+    // restart. Binary files are deliberately not part of the workspace.
+    files::is_draft_path(path)
+        || files::is_supported(path)
+        || files::is_probably_text_file(path)
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Session {
     pub paths: Vec<PathBuf>,
     pub active: usize,
@@ -36,6 +41,9 @@ pub struct Session {
     /// One entry per path. Untitled documents store their kind here because
     /// the temporary draft file has no extension to infer it from.
     pub kinds: Vec<Option<String>>,
+    /// Native window frame in screen coordinates `[x, y, width, height]`.
+    /// None for a new window or a session written by an older build.
+    pub frame: Option<[f64; 4]>,
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -84,6 +92,10 @@ fn load_from(path: &Path) -> Session {
     let Ok(value) = serde_json::from_str::<Value>(&raw) else {
         return Session::default();
     };
+    parse_session(&value)
+}
+
+fn parse_session(value: &Value) -> Session {
     let values = value
         .get("paths")
         .and_then(Value::as_array)
@@ -155,7 +167,47 @@ fn load_from(path: &Path) -> Session {
     if session.active >= session.paths.len() {
         session.active = session.paths.len().saturating_sub(1);
     }
+    session.frame = value.get("frame").and_then(Value::as_array).and_then(|frame| {
+        let values = frame
+            .iter()
+            .take(4)
+            .map(Value::as_f64)
+            .collect::<Option<Vec<_>>>()?;
+        if values.len() != 4 || values.iter().any(|value| !value.is_finite()) {
+            return None;
+        }
+        if values[2] <= 0.0 || values[3] <= 0.0 {
+            return None;
+        }
+        Some([values[0], values[1], values[2], values[3]])
+    });
     session
+}
+
+/// Read every saved window workspace. Older single-window sessions (a bare
+/// `paths`/`roots` object) become one window; a missing file means no windows,
+/// so the caller can open a fresh blank one.
+pub fn load_windows() -> Vec<Session> {
+    store_path()
+        .map(|path| load_windows_from(&path))
+        .unwrap_or_default()
+}
+
+fn load_windows_from(path: &Path) -> Vec<Session> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+        return Vec::new();
+    };
+    match value.get("windows").and_then(Value::as_array) {
+        Some(windows) => windows
+            .iter()
+            .take(MAX_SESSION_WINDOWS)
+            .map(parse_session)
+            .collect(),
+        None => vec![parse_session(&value)],
+    }
 }
 
 /// Persist the current ordered document list, the active document index,
@@ -170,6 +222,7 @@ pub fn save(paths: &[PathBuf], active: usize, pinned: &[bool], kinds: &[Option<S
     save_to(&path, paths, active, pinned, kinds, &[]);
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn save_workspace(
     paths: &[PathBuf],
     active: usize,
@@ -183,6 +236,50 @@ pub fn save_workspace(
     save_to(&path, paths, active, pinned, kinds, roots);
 }
 
+/// Persist all windows. The top-level fields mirror the first window so older
+/// builds of the app still restore at least that workspace; this build reads
+/// the ordered `windows` array.
+pub fn save_windows(windows: &[Session]) {
+    let Some(path) = store_path() else {
+        return;
+    };
+    save_windows_to(&path, windows);
+}
+
+fn save_windows_to(path: &Path, windows: &[Session]) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let payloads = windows
+        .iter()
+        .take(MAX_SESSION_WINDOWS)
+        .map(workspace_payload)
+        .collect::<Vec<_>>();
+    let mut object = serde_json::Map::new();
+    if let Some(first) = payloads.first().and_then(Value::as_object) {
+        for (key, value) in first {
+            object.insert(key.clone(), value.clone());
+        }
+    }
+    object.insert("version".to_string(), json!(2));
+    object.insert("windows".to_string(), Value::Array(payloads));
+    let Ok(text) = serde_json::to_string_pretty(&Value::Object(object)) else {
+        return;
+    };
+    let _ = files::write_text(path, &format!("{text}\n"));
+}
+
+fn workspace_payload(session: &Session) -> Value {
+    workspace_payload_from(
+        &session.paths,
+        session.active,
+        &session.pinned,
+        &session.kinds,
+        &session.roots,
+        session.frame,
+    )
+}
+
 fn save_to(
     path: &Path,
     paths: &[PathBuf],
@@ -194,7 +291,21 @@ fn save_to(
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
+    let payload = workspace_payload_from(paths, active, pinned, kinds, roots, None);
+    let Ok(text) = serde_json::to_string_pretty(&payload) else {
+        return;
+    };
+    let _ = files::write_text(path, &format!("{text}\n"));
+}
 
+fn workspace_payload_from(
+    paths: &[PathBuf],
+    active: usize,
+    pinned: &[bool],
+    kinds: &[Option<String>],
+    roots: &[PathBuf],
+    frame: Option<[f64; 4]>,
+) -> Value {
     let mut seen = HashSet::new();
     let mut kept = Vec::new();
     let mut kept_pinned = Vec::new();
@@ -225,8 +336,11 @@ fn save_to(
         .filter(|root| root.is_dir() && seen_roots.insert((*root).clone()))
         .take(MAX_SESSION_TABS)
         .collect::<Vec<_>>();
+    let session_frame = frame
+        .map(|frame| json!([frame[0], frame[1], frame[2], frame[3]]))
+        .unwrap_or(Value::Null);
 
-    let payload = json!({
+    json!({
         "paths": kept
             .iter()
             .map(|path| path.to_string_lossy().into_owned())
@@ -238,11 +352,8 @@ fn save_to(
             .collect::<Vec<_>>(),
         "pinned": kept_pinned,
         "kinds": kept_kinds,
-    });
-    let Ok(text) = serde_json::to_string_pretty(&payload) else {
-        return;
-    };
-    let _ = files::write_text(path, &format!("{text}\n"));
+        "frame": session_frame,
+    })
 }
 
 #[cfg(test)]
@@ -278,6 +389,51 @@ mod tests {
         assert_eq!(restored.roots, vec![dir.path().to_path_buf()]);
         assert_eq!(restored.pinned, vec![true, false]);
         assert_eq!(restored.kinds, vec![Some("markdown".to_string()), None]);
+    }
+
+    #[test]
+    fn multiple_windows_round_trip_independently() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.md");
+        let second = dir.path().join("second.rs");
+        let third = dir.path().join("third.txt");
+        fs::write(&first, "# first").unwrap();
+        fs::write(&second, "fn main() {}").unwrap();
+        fs::write(&third, "hello").unwrap();
+        let root = dir.path().join("project");
+        fs::create_dir_all(&root).unwrap();
+        let store = dir.path().join("session.json");
+
+        let windows = vec![
+            Session {
+                paths: vec![first.clone()],
+                active: 0,
+                roots: vec![],
+                pinned: vec![true],
+                kinds: vec![None],
+                frame: None,
+            },
+            Session {
+                paths: vec![second.clone(), third.clone()],
+                active: 1,
+                roots: vec![root.clone()],
+                pinned: vec![false, true],
+                kinds: vec![None, None],
+                frame: Some([120.0, 140.0, 900.0, 700.0]),
+            },
+        ];
+        save_windows_to(&store, &windows);
+        let restored = load_windows_from(&store);
+        assert_eq!(restored.len(), 2);
+        assert_eq!(restored[0].paths, vec![first.clone()]);
+        assert_eq!(restored[1].paths, vec![second, third]);
+        assert_eq!(restored[1].active, 1);
+        assert_eq!(restored[1].roots, vec![root]);
+        assert_eq!(restored[1].pinned, vec![false, true]);
+        assert_eq!(restored[1].frame, Some([120.0, 140.0, 900.0, 700.0]));
+        // The legacy top-level fields still describe the first window.
+        let legacy = load_from(&store);
+        assert_eq!(legacy.paths, vec![first]);
     }
 
     #[test]

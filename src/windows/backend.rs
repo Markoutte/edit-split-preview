@@ -35,6 +35,7 @@ pub const CMD_SYSTEM_THEME: i32 = 22;
 pub const CMD_NEW_TAB: i32 = 23;
 pub const CMD_SETTINGS: i32 = 24;
 pub const CMD_OPEN_FOLDER: i32 = 25;
+pub const CMD_NEW_WINDOW: i32 = 26;
 
 pub fn create_window(win: u64) {
     shell::create_window(win);
@@ -66,6 +67,12 @@ pub fn window_toggle_fullscreen(win: u64) {
 pub fn window_is_maximized(win: u64) -> bool {
     shell::is_maximized(win)
 }
+
+pub fn window_frame(_win: u64) -> Option<[f64; 4]> {
+    None
+}
+
+pub fn window_set_frame(_win: u64, _frame: [f64; 4]) {}
 
 /// Whether the header should fade into the document. The web UI derives this
 /// from the active document kind, so nothing native is needed beyond state.
