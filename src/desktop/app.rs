@@ -716,7 +716,7 @@ impl App {
         let save_enabled = has_doc
             && self
                 .active_tab()
-                .map(|tab| tab.kind != "binary")
+                .map(|tab| !matches!(tab.kind, "binary" | "pdf" | "epub" | "cbz"))
                 .unwrap_or(false);
         backend::window_set_doc_state(self.win, has_doc, has_path, dirty, save_enabled);
         let transparent_header = self
@@ -731,7 +731,12 @@ impl App {
             .is_some();
         let code_doc = self
             .active_tab()
-            .map(|tab| tab.kind == "code" || tab.kind == "text" || tab.kind == "binary")
+            .map(|tab| {
+                matches!(
+                    tab.kind,
+                    "code" | "text" | "binary" | "pdf" | "epub" | "cbz"
+                )
+            })
             .unwrap_or(false);
         backend::window_set_mode_visible(self.win, !code_doc || image_doc);
         self.update_title();
@@ -1307,7 +1312,8 @@ impl App {
             || files::is_dotish(&path)
             || files::is_csvish(&path)
             || files::is_markdownish(&path)
-            || files::is_htmlish(&path);
+            || files::is_htmlish(&path)
+            || files::is_document_viewer(&path);
         let kind = if rich {
             files::OpenKind::Auto
         } else if files::is_probably_text_file(&path) {
@@ -1374,7 +1380,8 @@ impl App {
             || files::is_dotish(&path)
             || files::is_csvish(&path)
             || files::is_markdownish(&path)
-            || files::is_htmlish(&path);
+            || files::is_htmlish(&path)
+            || files::is_document_viewer(&path);
         let kind = if rich {
             files::OpenKind::Auto
         } else if files::is_probably_text_file(&path) {
@@ -1847,6 +1854,33 @@ impl App {
             recents::add(path);
             return;
         }
+        if matches!(kind, "pdf" | "epub" | "cbz") {
+            {
+                let Some(tab) = self.tab_mut(id) else {
+                    return;
+                };
+                tab.path = Some(path.to_path_buf());
+                tab.text.clear();
+                tab.saved_text.clear();
+                tab.eol = "\n".to_string();
+                tab.encoding = "utf-8".to_string();
+                tab.dirty = false;
+                tab.has_doc = true;
+                tab.pending = None;
+                tab.missing_notified = false;
+                tab.external_seen = files::file_signature(path);
+                tab.hex_cache = None;
+                tab.companion = None;
+            }
+            self.update_tab_label(id);
+            if self.active == id {
+                self.update_chrome();
+            }
+            self.watch_tab(id, Some(path));
+            self.send_document(id, "", false);
+            recents::add(path);
+            return;
+        }
         let (text, eol, replaced, encoding) = match Self::read_document(path, kind) {
             Ok(value) => value,
             Err(error) => {
@@ -2095,7 +2129,7 @@ impl App {
             self.finish_save(false, then);
             return;
         }
-        if tab.kind == "binary" {
+        if matches!(tab.kind, "binary" | "pdf" | "epub" | "cbz") {
             self.finish_save(false, then);
             return;
         }
@@ -2465,6 +2499,15 @@ impl App {
             self.toast_tab(id, "Reloaded from disk", "");
             return;
         }
+        if matches!(kind, "pdf" | "epub" | "cbz") {
+            if let Some(tab) = self.tab_mut(id) {
+                tab.external_seen = files::file_signature(path);
+            }
+            self.send_document(id, "", true);
+            self.watch_tab(id, Some(path));
+            self.toast_tab(id, "Reloaded from disk", "");
+            return;
+        }
         let (text, eol, replaced, encoding) = match Self::read_document(path, kind) {
             Ok(value) => value,
             Err(error) => {
@@ -2580,6 +2623,22 @@ impl App {
                     tab.hex_cache = None;
                 }
                 self.send_binary(id, 0, offset, length, true);
+                self.toast_tab(id, "Reloaded changes from disk", "");
+            }
+            self.watch_tab(id, Some(&path));
+            return;
+        }
+        if matches!(kind, "pdf" | "epub" | "cbz") {
+            let signature = files::file_signature(&path);
+            let changed = self
+                .tab(id)
+                .map(|tab| tab.external_seen != signature)
+                .unwrap_or(false);
+            if changed {
+                if let Some(tab) = self.tab_mut(id) {
+                    tab.external_seen = signature;
+                }
+                self.send_document(id, "", true);
                 self.toast_tab(id, "Reloaded changes from disk", "");
             }
             self.watch_tab(id, Some(&path));
@@ -3102,6 +3161,44 @@ impl App {
                 let path = payload.get("path").and_then(Value::as_str).unwrap_or("");
                 let text = payload.get("text").and_then(Value::as_str).unwrap_or("");
                 let result = Ok(crate::footnotes::document_fingerprint(path, text));
+                self.footnote_reply(logical, request, result);
+                true
+            }
+            "read-file-bytes" => {
+                let path = payload.get("path").and_then(Value::as_str).unwrap_or("");
+                let result = if path.trim().is_empty() {
+                    Err("Missing file path".to_string())
+                } else {
+                    files::read_base64_file(std::path::Path::new(path), files::MAX_VIEWER_BYTES)
+                        .map(|(data, size)| json!({ "path": path, "size": size, "data": data }))
+                };
+                self.footnote_reply(logical, request, result);
+                true
+            }
+            "read-text-file" => {
+                let path = payload.get("path").and_then(Value::as_str).unwrap_or("");
+                let max_bytes = payload
+                    .get("max")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(512 * 1024)
+                    .clamp(1024, 8 * 1024 * 1024);
+                let result = if path.trim().is_empty() {
+                    Err("Missing file path".to_string())
+                } else {
+                    files::read_text_file_limited(std::path::Path::new(path), max_bytes)
+                        .map(|(text, size)| json!({ "path": path, "size": size, "text": text }))
+                };
+                self.footnote_reply(logical, request, result);
+                true
+            }
+            "read-asset" => {
+                let path = payload.get("path").and_then(Value::as_str).unwrap_or("");
+                let result = if path.trim().is_empty() {
+                    Err("Missing asset path".to_string())
+                } else {
+                    files::read_asset_base64(&self.assets, path, files::MAX_ASSET_BYTES)
+                        .map(|(data, size)| json!({ "path": path, "size": size, "data": data }))
+                };
                 self.footnote_reply(logical, request, result);
                 true
             }

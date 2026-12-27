@@ -105,11 +105,11 @@
         </svg>
       </div>
       <h1>ESP</h1>
-      <p class="welcome-sub">A fast, native place to read and edit Markdown, plain text, CSV, todo.txt and DOT —<br>with live diagrams, math, tables and split preview.</p>
+      <p class="welcome-sub">A fast, native place to read and edit Markdown, plain text, CSV, todo.txt, HTML and DOT —<br>plus PDF, EPUB, CBZ and source-code navigation.</p>
       <button id="new-welcome" class="primary-btn" type="button">New File</button>
       <button id="open-welcome" class="secondary-btn" type="button">Open a file…</button>
       <button id="open-folder" class="secondary-btn" type="button">Open a folder…</button>
-      <p class="welcome-drop">or drop a Markdown, plain text, CSV, todo.txt or DOT file anywhere</p>
+      <p class="welcome-drop">or drop a document, comic, PDF or source file anywhere</p>
 
       <div id="recents-block" class="recents" hidden>
         <h2>Recent</h2>
@@ -251,6 +251,26 @@
       <p id="footnotes-hint" class="footnotes-hint">Select text in the editor or preview, then choose Add footnote.</p>
       <div id="footnotes-list" class="footnotes-list"></div>
     </aside>
+    <aside id="code-panel" class="code-panel" hidden aria-label="Code navigation">
+      <div class="code-panel-head">
+        <span class="code-panel-title">Code</span>
+        <span id="code-panel-count" class="code-panel-count"></span>
+        <button id="code-panel-close" class="code-panel-icon-btn" type="button"
+                title="Close outline" aria-label="Close outline">&times;</button>
+      </div>
+      <div class="code-panel-tabs" role="tablist" aria-label="Code navigation sections">
+        <button id="code-panel-tab-outline" class="code-panel-tab" type="button"
+                role="tab" aria-selected="true" aria-controls="code-panel-list">Outline</button>
+        <button id="code-panel-tab-imports" class="code-panel-tab" type="button"
+                role="tab" aria-selected="false" aria-controls="code-panel-list">Imports</button>
+      </div>
+      <div class="code-panel-filter-wrap">
+        <input id="code-panel-filter" class="code-panel-filter" type="search"
+               placeholder="Filter symbols and imports…" spellcheck="false"
+               autocomplete="off" aria-label="Filter code navigation">
+      </div>
+      <div id="code-panel-list" class="code-panel-list" role="tabpanel" aria-live="polite"></div>
+    </aside>
   </div>
 
     <footer id="statusbar">
@@ -330,6 +350,12 @@
         <span class="status-footnotes-icon" aria-hidden="true">✎</span>
         Footnotes
         <span id="footnotes-count" class="status-count" hidden></span>
+      </button>
+      <button id="code-nav-btn" class="status-btn status-code-nav-btn" type="button" hidden
+              aria-pressed="false" aria-controls="code-panel"
+              title="Outline, imports and go to definition (F12, Ctrl/⌘-click)">
+        <span class="status-code-nav-icon" aria-hidden="true">☰</span>
+        Outline
       </button>
       <button id="run-scripts-btn" class="status-btn status-js-btn" type="button" hidden
               aria-pressed="false"
@@ -741,6 +767,8 @@
             <div><dt><kbd>Ctrl</kbd> <kbd>K</kbd></dt><dd>Link</dd></div>
             <div><dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Undo</dd></div>
             <div><dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd></dt><dd>Redo</dd></div>
+            <div><dt><kbd>F12</kbd></dt><dd>Go to definition</dd></div>
+            <div><dt><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>Click</kbd></dt><dd>Go to definition</dd></div>
           </dl>
         </section>
       </div>

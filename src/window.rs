@@ -1909,7 +1909,7 @@ impl Window {
             (tab.has_doc, tab.path.is_some(), tab.kind, tab.path.clone())
         };
         let state = win.borrow();
-        let read_only_binary = kind == "binary";
+        let read_only_binary = matches!(kind, "binary" | "pdf" | "epub" | "cbz");
         for name in ["save", "save-as"] {
             if let Some(action) = state.actions.get(name) {
                 action.set_enabled(has_doc && !read_only_binary);
@@ -2666,7 +2666,8 @@ impl Window {
             || files::is_dotish(&path)
             || files::is_csvish(&path)
             || files::is_markdownish(&path)
-            || files::is_htmlish(&path);
+            || files::is_htmlish(&path)
+            || files::is_document_viewer(&path);
         let kind = if rich {
             files::OpenKind::Auto
         } else if files::is_probably_text_file(&path) {
@@ -2710,7 +2711,8 @@ impl Window {
             || files::is_dotish(&path)
             || files::is_csvish(&path)
             || files::is_markdownish(&path)
-            || files::is_htmlish(&path);
+            || files::is_htmlish(&path)
+            || files::is_document_viewer(&path);
         let kind = if rich {
             files::OpenKind::Auto
         } else if files::is_probably_text_file(&path) {
@@ -3146,6 +3148,36 @@ impl Window {
             Window::add_recent(path);
             return;
         }
+        if matches!(kind, "pdf" | "epub" | "cbz") {
+            {
+                let mut state = win.borrow_mut();
+                let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == id) else {
+                    return;
+                };
+                tab.path = Some(path.to_path_buf());
+                tab.saved_text.clear();
+                tab.dirty = false;
+                tab.has_doc = true;
+                tab.pending = None;
+                tab.kind = kind;
+                tab.language = language;
+                tab.encoding = "utf-8".to_string();
+                tab.eol = "\n".to_string();
+                tab.missing_notified = false;
+                tab.external_seen = files::file_signature(path);
+                tab.hex_cache = None;
+                tab.companion = None;
+            }
+            Window::update_tab_label(win, id);
+            if Window::active_id(win) == Some(id) {
+                Window::update_title(win);
+                Window::update_chrome_state(win);
+            }
+            Window::watch_tab(win, id, Some(path));
+            Window::send_document(win, id, "", false);
+            Window::add_recent(path);
+            return;
+        }
         let (text, eol, replaced, encoding) = match Window::read_document(path, kind) {
             Ok(value) => value,
             Err(error) => {
@@ -3363,7 +3395,7 @@ impl Window {
                 state.dialog.is_some(),
             )
         };
-        if !ready || !has_doc || kind == "binary" {
+        if !ready || !has_doc || matches!(kind, "binary" | "pdf" | "epub" | "cbz") {
             if let Some(then) = then {
                 then(false);
             }
@@ -3778,6 +3810,15 @@ impl Window {
             Window::toast_tab(win, id, "Reloaded from disk", "");
             return;
         }
+        if matches!(kind, "pdf" | "epub" | "cbz") {
+            if let Some(tab) = win.borrow_mut().tabs.iter_mut().find(|tab| tab.id == id) {
+                tab.external_seen = files::file_signature(path);
+            }
+            Window::send_document(win, id, "", true);
+            Window::watch_tab(win, id, Some(path));
+            Window::toast_tab(win, id, "Reloaded from disk", "");
+            return;
+        }
         let (text, eol, replaced, encoding) = match Window::read_document(path, kind) {
             Ok(value) => value,
             Err(error) => {
@@ -3954,6 +3995,25 @@ impl Window {
                     tab.hex_cache = None;
                 }
                 Window::send_binary(win, id, 0, offset, length, true);
+                Window::toast_tab(win, id, "Reloaded changes from disk", "");
+            }
+            Window::watch_tab(win, id, Some(&path));
+            return;
+        }
+        if matches!(kind, "pdf" | "epub" | "cbz") {
+            let signature = files::file_signature(&path);
+            let changed = win
+                .borrow()
+                .tabs
+                .iter()
+                .find(|tab| tab.id == id)
+                .map(|tab| tab.external_seen != signature)
+                .unwrap_or(false);
+            if changed {
+                if let Some(tab) = win.borrow_mut().tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.external_seen = signature;
+                }
+                Window::send_document(win, id, "", true);
                 Window::toast_tab(win, id, "Reloaded changes from disk", "");
             }
             Window::watch_tab(win, id, Some(&path));
@@ -4670,6 +4730,45 @@ impl Window {
                 let path = payload.get("path").and_then(Value::as_str).unwrap_or("");
                 let text = payload.get("text").and_then(Value::as_str).unwrap_or("");
                 let result = Ok(crate::footnotes::document_fingerprint(path, text));
+                Window::footnote_reply(win, id, request, result);
+                true
+            }
+            "read-file-bytes" => {
+                let path = payload.get("path").and_then(Value::as_str).unwrap_or("");
+                let result = if path.trim().is_empty() {
+                    Err("Missing file path".to_string())
+                } else {
+                    files::read_base64_file(std::path::Path::new(path), files::MAX_VIEWER_BYTES)
+                        .map(|(data, size)| json!({ "path": path, "size": size, "data": data }))
+                };
+                Window::footnote_reply(win, id, request, result);
+                true
+            }
+            "read-text-file" => {
+                let path = payload.get("path").and_then(Value::as_str).unwrap_or("");
+                let max_bytes = payload
+                    .get("max")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(512 * 1024)
+                    .clamp(1024, 8 * 1024 * 1024);
+                let result = if path.trim().is_empty() {
+                    Err("Missing file path".to_string())
+                } else {
+                    files::read_text_file_limited(std::path::Path::new(path), max_bytes)
+                        .map(|(text, size)| json!({ "path": path, "size": size, "text": text }))
+                };
+                Window::footnote_reply(win, id, request, result);
+                true
+            }
+            "read-asset" => {
+                let path = payload.get("path").and_then(Value::as_str).unwrap_or("");
+                let assets = win.borrow().assets.clone();
+                let result = if path.trim().is_empty() {
+                    Err("Missing asset path".to_string())
+                } else {
+                    files::read_asset_base64(&assets, path, files::MAX_ASSET_BYTES)
+                        .map(|(data, size)| json!({ "path": path, "size": size, "data": data }))
+                };
                 Window::footnote_reply(win, id, request, result);
                 true
             }

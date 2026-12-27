@@ -59,6 +59,10 @@ function isCodeViewKind(kind) {
   return kind === 'code' || kind === 'text';
 }
 
+function isReaderKind(kind) {
+  return kind === 'pdf' || kind === 'epub' || kind === 'cbz';
+}
+
 const nativePending = new Map();
 let nativeRequestSeq = 0;
 
@@ -801,6 +805,21 @@ const state = {
   footnoteRecorder: null,
   footnotePopupId: null,
   footnoteLoadedFor: null,
+  /// Read-only PDF/EPUB/CBZ viewer state.
+  reader: null,
+  readerSequence: 0,
+  /// Code navigation (outline, imports, go to definition).
+  codePanelOpen: false,
+  codePanelTab: 'outline',
+  codePanelFilter: '',
+  codeNavIndex: null,
+  codeNavKey: '',
+  codeNavLanguage: '',
+  codeNavLoading: false,
+  codeNavError: '',
+  codeNavSeq: 0,
+  codeNavResolving: false,
+  pendingCodeReveal: null,
 };
 
 let editor = null;
@@ -7847,6 +7866,10 @@ async function renderPreview(force, options) {
     return;
   }
   if (state.mode === 'edit' && !force) return;
+  if (isReaderKind(state.kind)) {
+    renderReaderDocument();
+    return;
+  }
 
   const token = ++state.renderToken;
   const opts = options || {};
@@ -8225,7 +8248,7 @@ function loadFootnotesForCurrentDocument(force) {
 
 function updateFootnotesStatusButton() {
   if (!dom.footnotesBtn) return;
-  const available = !!currentFootnoteKey();
+  const available = !!currentFootnoteKey() && !isReaderKind(state.kind);
   dom.footnotesBtn.hidden = !available;
   const count = state.footnotes.length;
   if (dom.footnotesCount) {
@@ -8239,7 +8262,7 @@ function updateFootnotesStatusButton() {
 function renderFootnotesPanel() {
   updateFootnotesStatusButton();
   if (!dom.footnotesPanel) return;
-  const available = !!currentFootnoteKey();
+  const available = !!currentFootnoteKey() && !isReaderKind(state.kind);
   dom.footnotesPanel.hidden = !state.footnotePanelOpen || !available;
   if (dom.footnotesAdd) dom.footnotesAdd.disabled = !available;
   if (dom.footnotesImport) dom.footnotesImport.disabled = !available;
@@ -8321,6 +8344,10 @@ function renderFootnotesPanel() {
 
 function setFootnotesPanelOpen(open) {
   state.footnotePanelOpen = !!open;
+  if (state.footnotePanelOpen && state.codePanelOpen) {
+    state.codePanelOpen = false;
+    codeNavSyncUI();
+  }
   if (state.footnotePanelOpen && currentFootnoteKey() && state.footnoteLoadedFor !== currentFootnoteKey()) {
     loadFootnotesForCurrentDocument(false);
   }
@@ -9781,6 +9808,1232 @@ async function importFootnotes() {
 }
 
 /* ------------------------------------------------------------------ *
+ * Read-only viewers: PDF, EPUB and CBZ
+ * ------------------------------------------------------------------ */
+function base64ToBytes(base64) {
+  const binary = atob(String(base64 || ''));
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return bytes;
+}
+
+async function readDocumentBytes(path) {
+  const result = await nativeRequest(
+    'read-file-bytes',
+    { path },
+    180000
+  );
+  return { bytes: base64ToBytes(result.data), size: Number(result.size) || 0 };
+}
+
+async function ensureJSZip() {
+  if (!window.JSZip) await loadScript(ASSET_BASE + 'vendor/jszip/jszip.min.js');
+  if (!window.JSZip) throw new Error('JSZip could not be loaded');
+  return window.JSZip;
+}
+
+async function ensurePdfJs() {
+  if (!window.pdfjsLib) await loadScript(ASSET_BASE + 'vendor/pdfjs/pdf.min.js');
+  if (!window.pdfjsLib) throw new Error('PDF.js could not be loaded');
+  window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+    ASSET_BASE + 'vendor/pdfjs/pdf.worker.min.js';
+  return window.pdfjsLib;
+}
+
+function readerButton(label, title, onClick) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'reader-toolbar-btn';
+  button.textContent = label;
+  if (title) button.title = title;
+  if (title) button.setAttribute('aria-label', title);
+  if (onClick) button.addEventListener('click', onClick);
+  return button;
+}
+
+function readerMessage(text, error) {
+  const host = document.createElement('div');
+  host.className = 'reader-message' + (error ? ' is-error' : '');
+  if (!error) {
+    const spinner = document.createElement('span');
+    spinner.className = 'doc-loading-spinner';
+    spinner.setAttribute('aria-hidden', 'true');
+    host.appendChild(spinner);
+  }
+  const label = document.createElement('p');
+  label.textContent = text;
+  host.appendChild(label);
+  return host;
+}
+
+function destroyReader(reader) {
+  if (!reader) return;
+  if (reader.scrollHandler && dom.previewPane) {
+    dom.previewPane.removeEventListener('scroll', reader.scrollHandler);
+    reader.scrollHandler = null;
+  }
+  if (reader.resizeHandler) {
+    window.removeEventListener('resize', reader.resizeHandler);
+    reader.resizeHandler = null;
+  }
+  try {
+    if (reader.observer) reader.observer.disconnect();
+  } catch (error) {
+    // Ignore observer cleanup failures.
+  }
+  if (reader.kind === 'pdf') {
+    try {
+      if (reader.renderTasks) {
+        for (const task of reader.renderTasks.values()) task.cancel();
+      }
+    } catch (error) {
+      // Ignore render task cleanup failures.
+    }
+    try {
+      if (reader.doc && typeof reader.doc.destroy === 'function') {
+        reader.doc.destroy();
+      }
+    } catch (error) {
+      // Ignore PDF document cleanup failures.
+    }
+  }
+  if (Array.isArray(reader.objectUrls)) {
+    for (const url of reader.objectUrls) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch (error) {
+        // Ignore URL cleanup failures.
+      }
+    }
+  }
+}
+
+function resetReaderViewer() {
+  destroyReader(state.reader);
+  state.reader = null;
+  state.readerSequence++;
+}
+
+function renderReaderDocument() {
+  if (!isReaderKind(state.kind)) return;
+  const reader = state.reader;
+  const type = state.kind.toUpperCase();
+  if (!reader || reader.kind !== state.kind) {
+    dom.preview.replaceChildren(readerMessage('Loading ' + type + '…'));
+    return;
+  }
+  if (reader.status === 'loading') {
+    dom.preview.replaceChildren(readerMessage('Loading ' + type + '…'));
+    return;
+  }
+  if (reader.status === 'error') {
+    dom.preview.replaceChildren(
+      readerMessage(reader.error || 'Could not open ' + type, true)
+    );
+    return;
+  }
+  if (reader.kind === 'pdf') {
+    renderPdfViewer(reader);
+    return;
+  }
+  if (reader.kind === 'epub') {
+    renderEpubViewer(reader);
+    return;
+  }
+  if (reader.kind === 'cbz') {
+    renderCbzViewer(reader);
+  }
+}
+
+async function loadReaderDocument(kind) {
+  const path = state.docPath;
+  const sequence = ++state.readerSequence;
+  destroyReader(state.reader);
+  state.reader = { kind, status: 'loading', path };
+  renderReaderDocument();
+  updateStats();
+  if (!path) {
+    state.reader = { kind, status: 'error', error: 'The document has no file path', path };
+    renderReaderDocument();
+    updateStats();
+    return;
+  }
+  try {
+    const { bytes, size } = await readDocumentBytes(path);
+    if (sequence !== state.readerSequence || state.docPath !== path || state.kind !== kind) {
+      return;
+    }
+    let reader;
+    if (kind === 'cbz') {
+      reader = await buildCbzReader(bytes);
+    } else if (kind === 'epub') {
+      reader = await buildEpubReader(bytes);
+    } else {
+      reader = await buildPdfReader(bytes);
+    }
+    if (sequence !== state.readerSequence) {
+      destroyReader(reader);
+      return;
+    }
+    reader.fileSize = size;
+    reader.status = 'ready';
+    state.reader = reader;
+    renderReaderDocument();
+    updateStats();
+  } catch (error) {
+    if (sequence !== state.readerSequence) return;
+    state.reader = {
+      kind,
+      status: 'error',
+      path,
+      error: String((error && error.message) || error || 'Could not open the file'),
+    };
+    renderReaderDocument();
+    updateStats();
+  }
+}
+
+function naturalCompareNames(left, right) {
+  const a = String(left || '').replace(/\\/g, '/').toLowerCase();
+  const b = String(right || '').replace(/\\/g, '/').toLowerCase();
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    const ca = a[i];
+    const cb = b[j];
+    if (ca >= '0' && ca <= '9' && cb >= '0' && cb <= '9') {
+      let aStart = i;
+      while (i < a.length && a[i] >= '0' && a[i] <= '9') i++;
+      let bStart = j;
+      while (j < b.length && b[j] >= '0' && b[j] <= '9') j++;
+      let aSig = aStart;
+      while (aSig < i - 1 && a[aSig] === '0') aSig++;
+      let bSig = bStart;
+      while (bSig < j - 1 && b[bSig] === '0') bSig++;
+      const aLen = i - aSig;
+      const bLen = j - bSig;
+      if (aLen !== bLen) return aLen - bLen;
+      for (let k = 0; k < aLen; k++) {
+        const diff = a.charCodeAt(aSig + k) - b.charCodeAt(bSig + k);
+        if (diff) return diff;
+      }
+      continue;
+    }
+    if (ca !== cb) return ca < cb ? -1 : 1;
+    i++;
+    j++;
+  }
+  return a.length - b.length;
+}
+
+function imageMimeFromName(name) {
+  const lower = String(name || '').toLowerCase();
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.bmp')) return 'image/bmp';
+  if (lower.endsWith('.avif')) return 'image/avif';
+  if (lower.endsWith('.svg')) return 'image/svg+xml';
+  return '';
+}
+
+function genericMimeFromName(name) {
+  const lower = String(name || '').toLowerCase();
+  const image = imageMimeFromName(lower);
+  if (image) return image;
+  if (lower.endsWith('.css')) return 'text/css';
+  if (lower.endsWith('.woff2')) return 'font/woff2';
+  if (lower.endsWith('.woff')) return 'font/woff';
+  if (lower.endsWith('.ttf')) return 'font/ttf';
+  if (lower.endsWith('.otf')) return 'font/otf';
+  if (lower.endsWith('.ttc')) return 'font/collection';
+  if (lower.endsWith('.xhtml') || lower.endsWith('.html') || lower.endsWith('.htm')) {
+    return 'application/xhtml+xml';
+  }
+  if (lower.endsWith('.xml')) return 'application/xml';
+  if (lower.endsWith('.ncx')) return 'application/x-dtbncx+xml';
+  if (lower.endsWith('.svg')) return 'image/svg+xml';
+  return 'application/octet-stream';
+}
+
+function isCbzPageName(name) {
+  return !!imageMimeFromName(name);
+}
+
+function isCbzJunkName(name) {
+  const normalized = String(name || '').replace(/\\/g, '/');
+  const lower = normalized.toLowerCase();
+  if (lower.startsWith('__macosx/') || lower.includes('/__macosx/')) return true;
+  const base = lower.slice(lower.lastIndexOf('/') + 1);
+  return base.startsWith('.') || base === 'thumbs.db' || base === 'desktop.ini';
+}
+
+async function buildCbzReader(bytes) {
+  const JSZip = await ensureJSZip();
+  const zip = await JSZip.loadAsync(bytes);
+  const entries = [];
+  zip.forEach((relativePath, entry) => {
+    if (entry.dir) return;
+    const name = String(relativePath || '').replace(/\\/g, '/');
+    if (isCbzJunkName(name) || !isCbzPageName(name)) return;
+    entries.push({ name, entry });
+  });
+  entries.sort((left, right) => naturalCompareNames(left.name, right.name));
+  if (!entries.length) throw new Error('No images found in this CBZ archive');
+  if (entries.length > 2000) throw new Error('The CBZ archive contains too many pages');
+  const pages = [];
+  const objectUrls = [];
+  let total = 0;
+  try {
+    for (const item of entries) {
+      let blob = await item.entry.async('blob');
+      const mime = imageMimeFromName(item.name);
+      if (mime && blob.type !== mime) blob = new Blob([blob], { type: mime });
+      total += blob.size;
+      if (total > 512 * 1024 * 1024) {
+        throw new Error('The CBZ pages are too large to unpack');
+      }
+      const url = URL.createObjectURL(blob);
+      objectUrls.push(url);
+      pages.push({ name: item.name, url });
+    }
+  } catch (error) {
+    for (const url of objectUrls) URL.revokeObjectURL(url);
+    throw error;
+  }
+  return {
+    kind: 'cbz',
+    status: 'ready',
+    pages,
+    objectUrls,
+    currentPage: 0,
+    observer: null,
+  };
+}
+
+function updateCbzPageLabel(reader) {
+  if (!reader) return;
+  const total = reader.pages.length;
+  const current = Math.max(1, Math.min(total, (Number(reader.currentPage) || 0) + 1));
+  if (reader.pageInput && document.activeElement !== reader.pageInput) {
+    reader.pageInput.value = String(current);
+  }
+}
+
+function scrollToCbzPage(reader, index) {
+  if (!reader || !reader.pageElements) return;
+  const target = reader.pageElements[index];
+  if (!target) return;
+  reader.currentPage = index;
+  updateCbzPageLabel(reader);
+  target.scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
+
+function renderCbzViewer(reader) {
+  if (reader.container && reader.container.isConnected) return;
+  const container = document.createElement('div');
+  container.className = 'reader-view cbz-view';
+  const toolbar = document.createElement('div');
+  toolbar.className = 'reader-toolbar';
+  const title = document.createElement('span');
+  title.className = 'reader-toolbar-title';
+  title.textContent = state.docName || 'Comic';
+  const spacer = document.createElement('span');
+  spacer.className = 'reader-toolbar-spacer';
+  const prev = readerButton('‹', 'Previous page', () => {
+    scrollToCbzPage(reader, Math.max(0, (reader.currentPage || 0) - 1));
+  });
+  const pageInput = document.createElement('input');
+  pageInput.type = 'number';
+  pageInput.min = '1';
+  pageInput.max = String(reader.pages.length);
+  pageInput.value = '1';
+  pageInput.className = 'reader-page-input';
+  pageInput.setAttribute('aria-label', 'Page number');
+  const pageLabel = document.createElement('span');
+  pageLabel.className = 'reader-page-label';
+  pageLabel.textContent = '/ ' + reader.pages.length;
+  const next = readerButton('›', 'Next page', () => {
+    scrollToCbzPage(
+      reader,
+      Math.min(reader.pages.length - 1, (reader.currentPage || 0) + 1)
+    );
+  });
+  const jump = () => {
+    const value = Math.max(
+      1,
+      Math.min(reader.pages.length, Number(pageInput.value) || 1)
+    );
+    pageInput.value = String(value);
+    scrollToCbzPage(reader, value - 1);
+  };
+  pageInput.addEventListener('change', jump);
+  pageInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      jump();
+    }
+  });
+  toolbar.append(title, spacer, prev, pageInput, pageLabel, next);
+  reader.pageInput = pageInput;
+  const pagesHost = document.createElement('div');
+  pagesHost.className = 'cbz-pages';
+  const pageElements = [];
+  reader.pages.forEach((page, index) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'cbz-page-wrap';
+    wrap.dataset.page = String(index);
+    const img = document.createElement('img');
+    img.className = 'cbz-page';
+    img.alt = 'Page ' + (index + 1);
+    img.loading = index < 4 ? 'eager' : 'lazy';
+    img.decoding = 'async';
+    img.draggable = false;
+    img.src = page.url;
+    wrap.appendChild(img);
+    pagesHost.appendChild(wrap);
+    pageElements.push(wrap);
+  });
+  container.append(toolbar, pagesHost);
+  dom.preview.replaceChildren(container);
+  reader.container = container;
+  reader.pageElements = pageElements;
+  reader.pageLabel = pageLabel;
+  updateCbzPageLabel(reader);
+  pagesHost.addEventListener('click', (event) => {
+    const img = event.target.closest && event.target.closest('.cbz-page');
+    if (img) openViewer(img);
+  });
+  if ('IntersectionObserver' in window) {
+    try {
+      reader.observer = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            const index = Number(entry.target.dataset.page);
+            if (Number.isFinite(index) && index !== reader.currentPage) {
+              reader.currentPage = index;
+              updateCbzPageLabel(reader);
+            }
+          }
+        },
+        {
+          root: dom.previewPane,
+          rootMargin: '-45% 0px -45% 0px',
+          threshold: 0,
+        }
+      );
+      pageElements.forEach((element) => reader.observer.observe(element));
+    } catch (error) {
+      reader.observer = null;
+    }
+  }
+}
+
+function normalizeZipPath(value) {
+  const parts = [];
+  for (const part of String(value || '').replace(/\\/g, '/').split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      parts.pop();
+      continue;
+    }
+    parts.push(part);
+  }
+  return parts.join('/');
+}
+
+function zipPathDirectory(value) {
+  const normalized = normalizeZipPath(value);
+  const index = normalized.lastIndexOf('/');
+  return index >= 0 ? normalized.slice(0, index) : '';
+}
+
+function normalizeEpubHref(baseDirectory, href) {
+  let raw = String(href || '').trim();
+  if (!raw) return null;
+  raw = raw.split('#')[0].split('?')[0];
+  if (!raw) return null;
+  try {
+    raw = decodeURIComponent(raw);
+  } catch (error) {
+    // Keep the raw path when it is not valid percent encoding.
+  }
+  if (raw.startsWith('/')) return normalizeZipPath(raw.slice(1));
+  const base = normalizeZipPath(baseDirectory);
+  return normalizeZipPath(base ? base + '/' + raw : raw);
+}
+
+function epubElements(root, localName) {
+  if (!root) return [];
+  try {
+    return Array.from(root.getElementsByTagNameNS('*', localName));
+  } catch (error) {
+    return Array.from(root.getElementsByTagName(localName));
+  }
+}
+
+function epubXmlParserError(doc) {
+  if (!doc) return true;
+  try {
+    if (doc.getElementsByTagName('parsererror').length) return true;
+    if (doc.getElementsByTagNameNS('*', 'parsererror').length) return true;
+  } catch (error) {
+    return false;
+  }
+  return false;
+}
+
+function parseEpubXml(text, fallbackHtml) {
+  const parser = new DOMParser();
+  let doc = parser.parseFromString(text, 'application/xml');
+  if (epubXmlParserError(doc) && fallbackHtml) {
+    doc = parser.parseFromString(text, 'text/html');
+  }
+  if (!doc || epubXmlParserError(doc)) {
+    throw new Error('Invalid XML in EPUB');
+  }
+  return doc;
+}
+
+async function buildEpubReader(bytes) {
+  await ensureJSZip();
+  if (!window.DOMPurify) await loadScript(ASSET_BASE + 'vendor/purify.min.js');
+  const JSZip = window.JSZip;
+  const zip = await JSZip.loadAsync(bytes);
+  const files = new Map();
+  zip.forEach((relativePath, entry) => {
+    if (entry.dir) return;
+    files.set(normalizeZipPath(relativePath), entry);
+  });
+  const containerEntry = files.get('META-INF/container.xml');
+  if (!containerEntry) throw new Error('EPUB container.xml was not found');
+  const containerDoc = parseEpubXml(await containerEntry.async('string'), false);
+  const rootfiles = epubElements(containerDoc, 'rootfile');
+  const rootfile = rootfiles[0];
+  if (!rootfile) throw new Error('EPUB package document was not found');
+  const opfPath =
+    rootfile.getAttribute('full-path') ||
+    rootfile.getAttribute('fullpath') ||
+    '';
+  if (!opfPath) throw new Error('EPUB package document has no path');
+  const opfEntry = files.get(normalizeZipPath(opfPath));
+  if (!opfEntry) throw new Error('EPUB package document is missing');
+  const opfDirectory = zipPathDirectory(opfPath);
+  const opfDoc = parseEpubXml(await opfEntry.async('string'), false);
+  const manifest = new Map();
+  for (const item of epubElements(opfDoc, 'item')) {
+    const id = item.getAttribute('id');
+    const href = item.getAttribute('href');
+    if (!id || !href) continue;
+    const path = normalizeEpubHref(opfDirectory, href);
+    if (!path) continue;
+    manifest.set(id, {
+      id,
+      path,
+      mediaType: String(item.getAttribute('media-type') || ''),
+      properties: String(item.getAttribute('properties') || ''),
+    });
+  }
+  const metadata = epubElements(opfDoc, 'metadata')[0] || opfDoc;
+  const titleNode = epubElements(metadata, 'title')[0];
+  const title = titleNode ? String(titleNode.textContent || '').trim() : '';
+  const authors = epubElements(metadata, 'creator')
+    .map((node) => String(node.textContent || '').trim())
+    .filter(Boolean);
+  let coverPath = '';
+  for (const item of manifest.values()) {
+    if (item.properties.split(/\s+/).includes('cover-image')) {
+      coverPath = item.path;
+      break;
+    }
+  }
+  if (!coverPath) {
+    for (const meta of epubElements(metadata, 'meta')) {
+      if (String(meta.getAttribute('name') || '').toLowerCase() === 'cover') {
+        const cover = manifest.get(meta.getAttribute('content') || '');
+        if (cover) coverPath = cover.path;
+      }
+    }
+  }
+  const spineItems = [];
+  for (const itemref of epubElements(opfDoc, 'itemref')) {
+    if (String(itemref.getAttribute('linear') || '').toLowerCase() === 'no') continue;
+    const item = manifest.get(itemref.getAttribute('idref') || '');
+    if (item && files.has(item.path)) spineItems.push(item);
+  }
+  if (!spineItems.length) {
+    for (const item of manifest.values()) {
+      if (
+        /^(application\/xhtml\+xml|text\/html)$/i.test(item.mediaType) &&
+        files.has(item.path)
+      ) {
+        spineItems.push(item);
+      }
+    }
+  }
+  if (!spineItems.length) throw new Error('EPUB has no readable chapters');
+  const spineIndex = new Map();
+  spineItems.forEach((item, index) => spineIndex.set(item.path, index));
+
+  const objectUrls = [];
+  const resourceUrls = new Map();
+  async function resourceUrl(path) {
+    const normalized = normalizeZipPath(path);
+    if (resourceUrls.has(normalized)) return resourceUrls.get(normalized);
+    const entry = files.get(normalized);
+    if (!entry) return '';
+    let blob = await entry.async('blob');
+    const mime = genericMimeFromName(normalized);
+    if (mime && blob.type !== mime) blob = new Blob([blob], { type: mime });
+    const url = URL.createObjectURL(blob);
+    objectUrls.push(url);
+    resourceUrls.set(normalized, url);
+    return url;
+  }
+  async function rewriteCssUrls(css, cssDirectory) {
+    let out = String(css || '');
+    const pattern = /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi;
+    const replacements = new Map();
+    for (const match of out.matchAll(pattern)) {
+      const raw = String(match[2] || '').trim();
+      if (!raw || replacements.has(match[0])) continue;
+      let replacement = null;
+      if (/^data:/i.test(raw) || raw.startsWith('#')) {
+        replacement = null;
+      } else if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(raw)) {
+        replacement = 'data:,';
+      } else {
+        const path = normalizeEpubHref(cssDirectory, raw);
+        replacement = (path && (await resourceUrl(path))) || 'data:,';
+      }
+      if (replacement !== null) replacements.set(match[0], 'url("' + replacement + '")');
+    }
+    for (const [from, to] of replacements) out = out.split(from).join(to);
+    out = out.replace(/@import[^;]+;/gi, '');
+    out = out.replace(/\b(?:expression|behavior)\s*[:(]/gi, '');
+    out = out.replace(/javascript\s*:/gi, '');
+    return out;
+  }
+
+  const cssBlocks = [];
+  for (const item of manifest.values()) {
+    if (item.mediaType.toLowerCase() !== 'text/css') continue;
+    if (!files.has(item.path)) continue;
+    try {
+      const css = await files.get(item.path).async('string');
+      cssBlocks.push(await rewriteCssUrls(css, zipPathDirectory(item.path)));
+    } catch (error) {
+      // Skip unreadable stylesheets.
+    }
+  }
+  if (coverPath) {
+    const coverUrl = await resourceUrl(coverPath);
+    if (coverUrl) cssBlocks.push('.epub-cover{text-align:center;margin:0 0 28px;} .epub-cover img{max-width:100%;height:auto;max-height:80vh;}');
+  }
+
+  const chapterHtml = [];
+  const inlineStyles = [];
+  const chapterToc = [];
+  let chapterCounter = 0;
+  for (const item of spineItems) {
+    const entry = files.get(item.path);
+    if (!entry) continue;
+    const chapterDirectory = zipPathDirectory(item.path);
+    let doc;
+    try {
+      doc = parseEpubXml(await entry.async('string'), true);
+    } catch (error) {
+      continue;
+    }
+    for (const style of epubElements(doc, 'style')) {
+      try {
+        inlineStyles.push(await rewriteCssUrls(style.textContent || '', chapterDirectory));
+      } catch (error) {
+        // Skip malformed inline stylesheet.
+      }
+      style.remove();
+    }
+    const bodyRoot = doc.body || epubElements(doc, 'body')[0] || doc.documentElement;
+    if (!bodyRoot) continue;
+    const rawHtml = bodyRoot.innerHTML || new XMLSerializer().serializeToString(bodyRoot);
+    const sanitized = window.DOMPurify.sanitize(rawHtml, {
+      USE_PROFILES: { html: true, svg: true, svgFilters: true, mathMl: true },
+      FORBID_TAGS: [
+        'script', 'iframe', 'object', 'embed', 'form', 'input', 'button',
+        'select', 'textarea', 'base', 'meta', 'link', 'style', 'audio', 'video',
+      ],
+      FORBID_ATTR: ['srcset', 'ping', 'autofocus', 'contenteditable'],
+    });
+    const template = document.createElement('template');
+    template.innerHTML = sanitized;
+    const body = template.content;
+    const headingNode = body.querySelector('h1, h2, h3, h4, h5, h6');
+    let chapterLabel = headingNode
+      ? codeNavCollapse(headingNode.textContent, 90)
+      : '';
+    if (!chapterLabel) {
+      const chapterTitleNode = epubElements(doc, 'title')[0];
+      chapterLabel = chapterTitleNode
+        ? codeNavCollapse(chapterTitleNode.textContent, 90)
+        : '';
+    }
+    if (!chapterLabel) chapterLabel = 'Chapter ' + (chapterCounter + 1);
+    chapterToc.push({
+      index: spineIndex.get(item.path),
+      label: chapterLabel,
+    });
+    for (const image of Array.from(body.querySelectorAll('img, image'))) {
+      const raw =
+        image.getAttribute('src') ||
+        image.getAttribute('href') ||
+        image.getAttributeNS('http://www.w3.org/1999/xlink', 'href') ||
+        '';
+      let url = '';
+      if (/^data:/i.test(raw)) url = raw;
+      else if (raw && !/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(raw)) {
+        url = await resourceUrl(normalizeEpubHref(chapterDirectory, raw));
+      }
+      if (!url) {
+        image.remove();
+        continue;
+      }
+      if (image.tagName.toLowerCase() === 'image') {
+        image.setAttribute('href', url);
+        image.removeAttribute('xlink:href');
+      } else {
+        image.setAttribute('src', url);
+      }
+      image.setAttribute('loading', 'lazy');
+    }
+    for (const anchor of Array.from(body.querySelectorAll('a[href]'))) {
+      const href = anchor.getAttribute('href') || '';
+      if (!href || href.startsWith('#')) continue;
+      if (/^(?:https?:|mailto:|tel:)/i.test(href)) {
+        anchor.setAttribute('target', '_blank');
+        anchor.setAttribute('rel', 'noopener noreferrer');
+        continue;
+      }
+      const target = normalizeEpubHref(chapterDirectory, href);
+      if (target && spineIndex.has(target)) {
+        anchor.setAttribute('href', '#chapter-' + spineIndex.get(target));
+      } else {
+        anchor.removeAttribute('href');
+      }
+    }
+    for (const element of Array.from(body.querySelectorAll('[style]'))) {
+      const style = element.getAttribute('style') || '';
+      if (/url\s*\(/i.test(style)) {
+        element.setAttribute('style', await rewriteCssUrls(style, chapterDirectory));
+      }
+    }
+    if (title && chapterCounter === 0) {
+      const authorLine = authors.length
+        ? '<p class="epub-authors">' + authors.map(escapeHtml).join(', ') + '</p>'
+        : '';
+      chapterHtml.push(
+        '<header class="epub-title">' +
+          '<p class="epub-book-title">' + escapeHtml(title) + '</p>' +
+          authorLine +
+          '</header>'
+      );
+    }
+    const coverUrl = coverPath ? resourceUrls.get(coverPath) : '';
+    if (coverUrl && chapterCounter === 0) {
+      chapterHtml.push(
+        '<div class="epub-cover"><img src="' + coverUrl + '" alt="Cover"></div>'
+      );
+    }
+    chapterHtml.push(
+      '<section class="epub-chapter" id="chapter-' + spineIndex.get(item.path) + '">' +
+        template.innerHTML +
+        '</section>'
+    );
+    chapterCounter++;
+  }
+  if (!chapterHtml.length) {
+    for (const url of objectUrls) URL.revokeObjectURL(url);
+    throw new Error('EPUB has no readable chapters');
+  }
+  const dark = state.theme === 'dark';
+  const background = dark ? '#14171c' : '#ffffff';
+  const foreground = dark ? '#e6edf3' : '#1f2328';
+  const css = [
+    ':root{color-scheme:' + (dark ? 'dark' : 'light') + '}',
+    'html,body{margin:0;padding:0;background:' + background + ';color:' + foreground + ';}',
+    'body{padding:28px 34px 80px;font-family:Georgia,"Times New Roman",serif;line-height:1.62;font-size:18px;overflow-wrap:break-word;}',
+    '.epub-chapter{max-width:760px;margin:0 auto 2.2em;}',
+    '.epub-title{max-width:760px;margin:0 auto 24px;text-align:center;}',
+    '.epub-book-title{font-size:28px;font-weight:700;margin:0 0 6px;}',
+    '.epub-authors{font-size:14px;opacity:.72;margin:0;}',
+    '.epub-cover{max-width:760px;margin:0 auto 28px;text-align:center;}',
+    '.epub-cover img{max-width:100%;height:auto;max-height:80vh;}',
+    'img,svg{max-width:100%;height:auto;}',
+    'table{max-width:100%;border-collapse:collapse;}',
+    'pre{white-space:pre-wrap;}',
+    'a{color:#2f6feb;}',
+    ...cssBlocks,
+    ...inlineStyles,
+  ].join('\n');
+  const html =
+    '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<style>' + css + '</style></head><body>' +
+    chapterHtml.join('\n') +
+    '</body></html>';
+  return {
+    kind: 'epub',
+    status: 'ready',
+    html,
+    title,
+    authors,
+    chapters: chapterCounter,
+    toc: chapterToc,
+    objectUrls,
+    resourceUrls,
+  };
+}
+
+function epubGoToChapter(reader, index) {
+  try {
+    const doc = reader.frame && reader.frame.contentDocument;
+    const target = doc && doc.getElementById('chapter-' + index);
+    if (target) target.scrollIntoView({ block: 'start' });
+  } catch (error) {
+    // The iframe may not be ready yet.
+  }
+}
+
+function renderEpubViewer(reader) {
+  if (reader.frame && reader.frame.isConnected) return;
+  dom.preview.replaceChildren();
+  const view = document.createElement('div');
+  view.className = 'reader-view epub-view';
+  const toolbar = document.createElement('div');
+  toolbar.className = 'reader-toolbar';
+  const title = document.createElement('span');
+  title.className = 'reader-toolbar-title';
+  title.textContent = reader.title || state.docName || 'EPUB';
+  title.title = title.textContent;
+  toolbar.appendChild(title);
+  if (reader.authors && reader.authors.length) {
+    const authors = document.createElement('span');
+    authors.className = 'reader-toolbar-authors';
+    authors.textContent = reader.authors.join(', ');
+    authors.title = authors.textContent;
+    toolbar.appendChild(authors);
+  }
+  const spacer = document.createElement('span');
+  spacer.className = 'reader-toolbar-spacer';
+  toolbar.appendChild(spacer);
+  if (reader.toc && reader.toc.length) {
+    const toc = document.createElement('select');
+    toc.className = 'reader-epub-toc';
+    toc.setAttribute('aria-label', 'Table of contents');
+    toc.title = 'Table of contents';
+    for (const entry of reader.toc) {
+      const option = document.createElement('option');
+      option.value = String(entry.index);
+      option.textContent = entry.label;
+      toc.appendChild(option);
+    }
+    toc.value = String(reader.toc[0].index);
+    toc.addEventListener('change', () => {
+      epubGoToChapter(reader, Number(toc.value));
+    });
+    toolbar.appendChild(toc);
+    reader.tocSelect = toc;
+  }
+  const frame = document.createElement('iframe');
+  frame.className = 'html-preview epub-preview';
+  frame.setAttribute('sandbox', 'allow-same-origin');
+  frame.setAttribute('title', 'EPUB preview');
+  view.append(toolbar, frame);
+  dom.preview.appendChild(view);
+  reader.frame = frame;
+  try {
+    const doc = frame.contentDocument;
+    if (!doc) throw new Error('No EPUB preview document');
+    doc.open();
+    doc.write(reader.html);
+    doc.close();
+  } catch (error) {
+    frame.srcdoc = reader.html;
+  }
+}
+
+async function buildPdfReader(bytes) {
+  const pdfjsLib = await ensurePdfJs();
+  let doc;
+  try {
+    doc = await pdfjsLib.getDocument({
+      data: bytes,
+      cMapUrl: ASSET_BASE + 'vendor/pdfjs/cmaps/',
+      cMapPacked: true,
+      standardFontDataUrl: ASSET_BASE + 'vendor/pdfjs/standard_fonts/',
+    }).promise;
+  } catch (error) {
+    if (error && error.name === 'PasswordException') {
+      throw new Error('Password-protected PDFs are not supported');
+    }
+    throw error;
+  }
+  const numPages = Number(doc.numPages) || 0;
+  if (!numPages) {
+    try {
+      doc.destroy();
+    } catch (error) {
+      // Ignore cleanup failures.
+    }
+    throw new Error('The PDF has no pages');
+  }
+  const firstPage = await doc.getPage(1);
+  const firstViewport = firstPage.getViewport({ scale: 1 });
+  let outline = [];
+  try {
+    const value = await doc.getOutline();
+    if (Array.isArray(value)) outline = value;
+  } catch (error) {
+    outline = [];
+  }
+  return {
+    kind: 'pdf',
+    status: 'ready',
+    doc,
+    numPages,
+    firstPageViewport: firstViewport,
+    outline,
+    pages: [],
+    scale: pdfFitScaleForWidth(firstViewport.width),
+    fitWidth: true,
+    currentPage: 0,
+    renderedPages: new Set(),
+    renderTasks: new Map(),
+    pageRendering: new Map(),
+    generation: 0,
+    objectUrls: [],
+    observer: null,
+    scrollHandler: null,
+    resizeHandler: null,
+    pageLabel: null,
+    pageInput: null,
+    zoomLabel: null,
+    outlinePanel: null,
+  };
+}
+
+function pdfFitScaleForWidth(pageWidth) {
+  const paneWidth = dom.previewPane ? dom.previewPane.clientWidth : 900;
+  const available = Math.max(240, paneWidth - 48);
+  return Math.max(0.25, Math.min(4, available / Math.max(1, pageWidth)));
+}
+
+function pdfUpdateZoomLabel(reader) {
+  if (reader && reader.zoomLabel) {
+    reader.zoomLabel.textContent = Math.round(reader.scale * 100) + '%';
+  }
+}
+
+function pdfSetScale(reader, scale, fitWidth) {
+  reader.scale = Math.max(0.25, Math.min(5, Number(scale) || 1));
+  reader.fitWidth = !!fitWidth;
+  reader.generation++;
+  for (const task of reader.renderTasks.values()) {
+    try {
+      task.cancel();
+    } catch (error) {
+      // Ignore cancellation failures.
+    }
+  }
+  reader.renderTasks.clear();
+  reader.pageRendering.clear();
+  reader.renderedPages.clear();
+  reader.pages.forEach((wrap) => {
+    const width = Math.floor(reader.firstPageViewport.width * reader.scale);
+    const height = Math.floor(reader.firstPageViewport.height * reader.scale);
+    wrap.style.width = width + 'px';
+    wrap.style.height = height + 'px';
+    const canvas = wrap.querySelector('canvas');
+    if (canvas) {
+      canvas.width = 1;
+      canvas.height = 1;
+    }
+    const textLayer = wrap.querySelector('.textLayer');
+    if (textLayer) textLayer.textContent = '';
+  });
+  pdfUpdateZoomLabel(reader);
+  renderPdfVisiblePages(reader);
+  if (state.reader === reader) updateStats();
+}
+
+async function pdfResolveDestination(reader, destination) {
+  let explicit = destination;
+  try {
+    if (typeof explicit === 'string') explicit = await reader.doc.getDestination(explicit);
+    if (!Array.isArray(explicit)) return 1;
+    const reference = explicit[0];
+    if (reference && typeof reference === 'object' && typeof reader.doc.getPageIndex === 'function') {
+      return (await reader.doc.getPageIndex(reference)) + 1;
+    }
+    if (typeof reference === 'number') return reference + 1;
+  } catch (error) {
+    return 1;
+  }
+  return 1;
+}
+
+function scrollToPdfPage(reader, index) {
+  const target = reader.pages[index];
+  if (!target) return;
+  reader.currentPage = index;
+  if (reader.pageInput) reader.pageInput.value = String(index + 1);
+  target.scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
+
+function pdfUpdateCurrentPage(reader) {
+  if (!reader || !reader.pages || !reader.pages.length) return;
+  const pane = dom.previewPane;
+  const paneRect = pane.getBoundingClientRect();
+  const marker = paneRect.top + 80;
+  let current = 0;
+  for (let index = 0; index < reader.pages.length; index++) {
+    const rect = reader.pages[index].getBoundingClientRect();
+    if (rect.top <= marker) current = index;
+    else break;
+  }
+  if (current !== reader.currentPage) {
+    reader.currentPage = current;
+    if (reader.pageInput && document.activeElement !== reader.pageInput) {
+      reader.pageInput.value = String(current + 1);
+    }
+  }
+}
+
+async function renderPdfPage(reader, index) {
+  if (!reader || reader.kind !== 'pdf') return;
+  if (reader.renderedPages.has(index)) return;
+  if (reader.pageRendering.has(index)) return reader.pageRendering.get(index);
+  const wrap = reader.pages[index];
+  if (!wrap || !wrap.isConnected) return;
+  const generation = reader.generation;
+  const promise = (async () => {
+    let page;
+    try {
+      page = await reader.doc.getPage(index + 1);
+    } catch (error) {
+      return;
+    }
+    if (generation !== reader.generation) return;
+    const viewport = page.getViewport({ scale: reader.scale });
+    const canvas = wrap.querySelector('canvas');
+    if (!canvas) return;
+    const outputScale = Math.min(window.devicePixelRatio || 1, 3);
+    wrap.style.width = Math.floor(viewport.width) + 'px';
+    wrap.style.height = Math.floor(viewport.height) + 'px';
+    canvas.width = Math.max(1, Math.floor(viewport.width * outputScale));
+    canvas.height = Math.max(1, Math.floor(viewport.height * outputScale));
+    canvas.style.width = viewport.width + 'px';
+    canvas.style.height = viewport.height + 'px';
+    const context = canvas.getContext('2d', { alpha: false });
+    if (!context) return;
+    const task = page.render({
+      canvasContext: context,
+      viewport,
+      transform:
+        outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : null,
+    });
+    reader.renderTasks.set(index, task);
+    try {
+      await task.promise;
+    } catch (error) {
+      return;
+    } finally {
+      if (reader.renderTasks.get(index) === task) reader.renderTasks.delete(index);
+    }
+    if (generation !== reader.generation) return;
+    reader.renderedPages.add(index);
+    const textLayer = wrap.querySelector('.textLayer');
+    if (textLayer) {
+      try {
+        const textContent = await page.getTextContent();
+        if (generation !== reader.generation) return;
+        textLayer.textContent = '';
+        textLayer.style.width = viewport.width + 'px';
+        textLayer.style.height = viewport.height + 'px';
+        textLayer.style.setProperty('--scale-factor', String(viewport.scale));
+        const textTask = window.pdfjsLib.renderTextLayer({
+          textContentSource: textContent,
+          container: textLayer,
+          viewport,
+          textDivs: [],
+        });
+        if (textTask && textTask.promise) await textTask.promise;
+      } catch (error) {
+        // Text selection is an enhancement; the rendered page still works.
+      }
+    }
+  })();
+  reader.pageRendering.set(index, promise);
+  try {
+    await promise;
+  } finally {
+    if (reader.pageRendering.get(index) === promise) reader.pageRendering.delete(index);
+  }
+}
+
+function renderPdfVisiblePages(reader) {
+  if (!reader || !dom.previewPane || !reader.pages) return;
+  const paneRect = dom.previewPane.getBoundingClientRect();
+  for (let index = 0; index < reader.pages.length; index++) {
+    const rect = reader.pages[index].getBoundingClientRect();
+    if (rect.bottom >= paneRect.top - 700 && rect.top <= paneRect.bottom + 700) {
+      renderPdfPage(reader, index);
+    }
+  }
+}
+
+function buildPdfOutlineList(reader, items) {
+  const list = document.createElement('ul');
+  list.className = 'pdf-outline-list';
+  for (const item of items || []) {
+    const entry = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = String((item && item.title) || 'Untitled');
+    button.title = button.textContent;
+    if (item && item.url) {
+      button.addEventListener('click', () => {
+        native.send('open-external', { uri: item.url });
+      });
+    } else {
+      button.addEventListener('click', async () => {
+        const page = await pdfResolveDestination(reader, item && item.dest);
+        scrollToPdfPage(reader, Math.max(0, Math.min(reader.numPages - 1, page - 1)));
+      });
+    }
+    entry.appendChild(button);
+    if (item && Array.isArray(item.items) && item.items.length) {
+      entry.appendChild(buildPdfOutlineList(reader, item.items));
+    }
+    list.appendChild(entry);
+  }
+  return list;
+}
+
+function renderPdfViewer(reader) {
+  if (reader.container && reader.container.isConnected) return;
+  const container = document.createElement('div');
+  container.className = 'reader-view pdf-view';
+  const toolbar = document.createElement('div');
+  toolbar.className = 'reader-toolbar pdf-toolbar';
+  const title = document.createElement('span');
+  title.className = 'reader-toolbar-title';
+  title.textContent = state.docName || 'PDF';
+  const spacer = document.createElement('span');
+  spacer.className = 'reader-toolbar-spacer';
+  const prev = readerButton('‹', 'Previous page', () => {
+    scrollToPdfPage(reader, Math.max(0, reader.currentPage - 1));
+  });
+  const pageInput = document.createElement('input');
+  pageInput.type = 'number';
+  pageInput.min = '1';
+  pageInput.max = String(reader.numPages);
+  pageInput.value = '1';
+  pageInput.className = 'reader-page-input';
+  pageInput.setAttribute('aria-label', 'Page number');
+  const pageCount = document.createElement('span');
+  pageCount.className = 'reader-page-label';
+  pageCount.textContent = '/ ' + reader.numPages;
+  const next = readerButton('›', 'Next page', () => {
+    scrollToPdfPage(reader, Math.min(reader.numPages - 1, reader.currentPage + 1));
+  });
+  const zoomOut = readerButton('−', 'Zoom out', () => {
+    pdfSetScale(reader, reader.scale / 1.2, false);
+  });
+  const zoomLabel = document.createElement('span');
+  zoomLabel.className = 'reader-page-label';
+  const zoomIn = readerButton('+', 'Zoom in', () => {
+    pdfSetScale(reader, reader.scale * 1.2, false);
+  });
+  const fit = readerButton('Fit width', 'Fit page width', () => {
+    pdfSetScale(reader, pdfFitScaleForWidth(reader.firstPageViewport.width), true);
+  });
+  toolbar.append(title, spacer, prev, pageInput, pageCount, next, zoomOut, zoomLabel, zoomIn, fit);
+  let outlinePanel = null;
+  if (reader.outline.length) {
+    const outlineButton = readerButton('Contents', 'Table of contents', () => {
+      if (outlinePanel) outlinePanel.hidden = !outlinePanel.hidden;
+    });
+    toolbar.appendChild(outlineButton);
+    outlinePanel = document.createElement('div');
+    outlinePanel.className = 'pdf-outline';
+    outlinePanel.hidden = true;
+    outlinePanel.appendChild(buildPdfOutlineList(reader, reader.outline));
+  }
+  const pagesHost = document.createElement('div');
+  pagesHost.className = 'pdf-pages';
+  reader.pages = [];
+  for (let index = 0; index < reader.numPages; index++) {
+    const wrap = document.createElement('div');
+    wrap.className = 'pdf-page-wrap';
+    wrap.dataset.page = String(index + 1);
+    wrap.style.width = Math.floor(reader.firstPageViewport.width * reader.scale) + 'px';
+    wrap.style.height = Math.floor(reader.firstPageViewport.height * reader.scale) + 'px';
+    const canvas = document.createElement('canvas');
+    canvas.className = 'pdf-page-canvas';
+    const textLayer = document.createElement('div');
+    textLayer.className = 'textLayer';
+    wrap.append(canvas, textLayer);
+    pagesHost.appendChild(wrap);
+    reader.pages.push(wrap);
+  }
+  container.append(toolbar);
+  if (outlinePanel) container.appendChild(outlinePanel);
+  container.appendChild(pagesHost);
+  dom.preview.replaceChildren(container);
+  reader.container = container;
+  reader.pageInput = pageInput;
+  reader.pageLabel = pageCount;
+  reader.zoomLabel = zoomLabel;
+  reader.outlinePanel = outlinePanel;
+  pdfUpdateZoomLabel(reader);
+  const syncPage = () => {
+    const value = Math.max(1, Math.min(reader.numPages, Number(pageInput.value) || 1));
+    pageInput.value = String(value);
+    scrollToPdfPage(reader, value - 1);
+  };
+  pageInput.addEventListener('change', syncPage);
+  pageInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      syncPage();
+    }
+  });
+  let scrollFrame = 0;
+  reader.scrollHandler = () => {
+    if (scrollFrame) return;
+    scrollFrame = window.requestAnimationFrame(() => {
+      scrollFrame = 0;
+      if (state.reader !== reader) return;
+      pdfUpdateCurrentPage(reader);
+      renderPdfVisiblePages(reader);
+    });
+  };
+  dom.previewPane.addEventListener('scroll', reader.scrollHandler, { passive: true });
+  reader.resizeHandler = () => {
+    if (state.reader !== reader || !reader.fitWidth) return;
+    const nextScale = pdfFitScaleForWidth(reader.firstPageViewport.width);
+    if (Math.abs(nextScale - reader.scale) > 0.01) {
+      pdfSetScale(reader, nextScale, true);
+    }
+  };
+  window.addEventListener('resize', reader.resizeHandler);
+  renderPdfVisiblePages(reader);
+}
+
+/* ------------------------------------------------------------------ *
  * In-preview search
  * ------------------------------------------------------------------ */
 const PREVIEW_SEARCH_BLOCK_SELECTOR =
@@ -10738,6 +11991,33 @@ function updateStatsBase() {
     }
     return;
   }
+  if (isReaderKind(state.kind)) {
+    const reader = state.reader;
+    const label =
+      state.kind === 'pdf' ? 'PDF' : state.kind === 'epub' ? 'EPUB' : 'CBZ';
+    dom.statusRead.textContent = label;
+    if (!reader || reader.status === 'loading') {
+      dom.statusStats.textContent = 'Loading…';
+    } else if (reader.status === 'error') {
+      dom.statusStats.textContent = 'Could not open';
+    } else if (state.kind === 'pdf') {
+      dom.statusStats.textContent =
+        formatCount(reader.numPages) +
+        (reader.numPages === 1 ? ' page' : ' pages') +
+        ' · ' +
+        Math.round(reader.scale * 100) +
+        '%';
+    } else if (state.kind === 'epub') {
+      dom.statusStats.textContent =
+        formatCount(reader.chapters || 0) +
+        ((reader.chapters || 0) === 1 ? ' chapter' : ' chapters');
+    } else {
+      dom.statusStats.textContent =
+        formatCount(reader.pages.length) +
+        (reader.pages.length === 1 ? ' page' : ' pages');
+    }
+    return;
+  }
   if (state.kind === 'html') {
     const text = currentText();
     const trimmed = text.trim();
@@ -10859,6 +12139,7 @@ const HLJS_LANGUAGES = {
   'application/x-httpd-php': 'php',
   'text/x-ruby': 'ruby',
   'text/x-lua': 'lua',
+  'text/x-objectivec': 'objectivec',
   'text/x-sh': 'bash',
   'text/x-sql': 'sql',
   'text/x-yaml': 'yaml',
@@ -11208,6 +12489,12 @@ function handleCodeKeydown(event) {
   const input = event.target;
   if (!input || input !== dom.codeInput) return;
 
+  if (event.key === 'F12') {
+    event.preventDefault();
+    codeNavGoToDefinitionAtCaret();
+    return;
+  }
+
   if (event.key === 'Tab') {
     event.preventDefault();
     const start = input.selectionStart;
@@ -11279,6 +12566,7 @@ function updateCodeControls() {
     dom.codeWhitespace.classList.toggle('is-active', !!state.codeWhitespace);
   }
   if (dom.codeSep) dom.codeSep.hidden = !isCodeView;
+  codeNavSyncUI();
 }
 
 function syncCodeLanguageMenu() {
@@ -11330,7 +12618,3406 @@ function setCodeLanguage(language) {
   if (state.kind === 'code') setDocumentKind('code');
   syncCodeLanguageMenu();
   updateStats();
+  if (state.codePanelOpen) scheduleCodeNavRefresh(true);
 }
+
+/* ------------------------------------------------------------------ *
+ * Code navigation: outline, imports and go to definition
+ *
+ * Parsing is done locally with the vendored tree-sitter WASM grammars. The
+ * grammars are loaded lazily for the language of the open code file and only
+ * the declarations needed by the sidebar are extracted from the syntax tree.
+ * ------------------------------------------------------------------ */
+const CODE_NAV_MAX_CHARS = 700 * 1024;
+const CODE_NAV_FILE_MAX = 768 * 1024;
+const CODE_NAV_SCAN_FILES = 180;
+const CODE_NAV_SCAN_DIRS = 90;
+const CODE_NAV_ID_TYPES = new Set([
+  'identifier',
+  'property_identifier',
+  'type_identifier',
+  'field_identifier',
+  'simple_identifier',
+  'name',
+  'constant',
+  'variable_name',
+  'word',
+  'bare_key',
+  'dotted_key',
+  'quoted_key',
+]);
+const CODE_NAV_SKIP_DIRS = new Set([
+  'node_modules',
+  '.git',
+  '.hg',
+  '.svn',
+  '.next',
+  '.nuxt',
+  '.cache',
+  '.idea',
+  '.vscode',
+  'dist',
+  'build',
+  'out',
+  'target',
+  'vendor',
+  'coverage',
+  '__pycache__',
+  'venv',
+  '.venv',
+  'Pods',
+  'bin',
+  'obj',
+  '.gradle',
+  'tmp',
+]);
+
+const CODE_NAV_JS_SYMBOLS = {
+  function_declaration: { kind: 'function' },
+  generator_function_declaration: { kind: 'function' },
+  function_expression: { kind: 'function' },
+  class_declaration: { kind: 'class' },
+  class: { kind: 'class' },
+  method_definition: { kind: 'method' },
+  field_definition: { kind: 'field', nameField: 'property' },
+  public_field_definition: { kind: 'field', nameField: 'property' },
+  variable_declarator: { kind: 'variable', special: 'js-variable' },
+  formal_parameters: { kind: 'param', special: 'js-params', noOutline: true },
+};
+const CODE_NAV_TS_SYMBOLS = Object.assign({}, CODE_NAV_JS_SYMBOLS, {
+  interface_declaration: { kind: 'interface' },
+  type_alias_declaration: { kind: 'type' },
+  enum_declaration: { kind: 'enum' },
+  abstract_class_declaration: { kind: 'class' },
+  namespace_declaration: { kind: 'namespace' },
+  module: { kind: 'namespace' },
+  property_signature: { kind: 'field' },
+  method_signature: { kind: 'method' },
+  public_field_definition: { kind: 'field', nameField: 'name' },
+});
+
+const CODE_NAV_CONFIGS = {
+  javascript: {
+    label: 'JavaScript',
+    grammar: 'javascript',
+    extensions: ['js', 'mjs', 'cjs', 'jsx'],
+    symbols: CODE_NAV_JS_SYMBOLS,
+    imports: 'js',
+    functionContainers: [
+      'function_declaration',
+      'function_expression',
+      'arrow_function',
+      'generator_function_declaration',
+      'method_definition',
+    ],
+    fallback: true,
+  },
+  typescript: {
+    label: 'TypeScript',
+    grammar: 'typescript',
+    extensions: ['ts', 'mts', 'cts'],
+    symbols: CODE_NAV_TS_SYMBOLS,
+    imports: 'js',
+    functionContainers: CODE_NAV_CONFIGS_JS_FUNCTION_CONTAINERS(),
+    fallback: true,
+  },
+  tsx: {
+    label: 'TypeScript JSX',
+    grammar: 'tsx',
+    extensions: ['tsx'],
+    symbols: CODE_NAV_TS_SYMBOLS,
+    imports: 'js',
+    functionContainers: CODE_NAV_CONFIGS_JS_FUNCTION_CONTAINERS(),
+    fallback: true,
+  },
+  python: {
+    label: 'Python',
+    grammar: 'python',
+    extensions: ['py', 'pyw', 'pyi', 'pyx', 'cython'],
+    symbols: {
+      function_definition: { kind: 'function' },
+      class_definition: { kind: 'class' },
+      assignment: { kind: 'variable', special: 'python-assignment' },
+      parameters: { kind: 'param', special: 'python-params', noOutline: true },
+    },
+    imports: 'python',
+    functionContainers: ['function_definition', 'lambda'],
+    fallback: true,
+  },
+  rust: {
+    label: 'Rust',
+    grammar: 'rust',
+    extensions: ['rs'],
+    symbols: {
+      function_item: { kind: 'function' },
+      function_signature_item: { kind: 'function' },
+      struct_item: { kind: 'struct' },
+      enum_item: { kind: 'enum' },
+      trait_item: { kind: 'trait' },
+      union_item: { kind: 'union' },
+      type_item: { kind: 'type' },
+      const_item: { kind: 'const' },
+      static_item: { kind: 'const' },
+      mod_item: { kind: 'module' },
+      macro_definition: { kind: 'macro' },
+      impl_item: {
+        kind: 'impl',
+        nameField: 'type',
+        nameMode: 'lastSegment',
+        stripGenerics: true,
+      },
+      field_declaration: { kind: 'field' },
+      enum_variant: { kind: 'variant' },
+      let_declaration: { kind: 'variable', special: 'rust-let' },
+      parameters: { kind: 'param', special: 'rust-params', noOutline: true },
+    },
+    imports: 'rust',
+    functionContainers: [
+      'function_item',
+      'function_signature_item',
+      'closure_expression',
+    ],
+    fallback: true,
+  },
+  go: {
+    label: 'Go',
+    grammar: 'go',
+    extensions: ['go'],
+    symbols: {
+      function_declaration: { kind: 'function' },
+      method_declaration: { kind: 'method' },
+      type_spec: { kind: 'type', special: 'go-type' },
+      field_declaration: { kind: 'field' },
+      method_spec: { kind: 'method' },
+      var_spec: { kind: 'variable' },
+      const_spec: { kind: 'const' },
+      parameter_declaration: { kind: 'param', noOutline: true },
+      short_var_declaration: { kind: 'variable', special: 'go-short' },
+    },
+    imports: 'go',
+    functionContainers: [
+      'function_declaration',
+      'method_declaration',
+      'func_literal',
+    ],
+    fallback: 'directory',
+  },
+  java: {
+    label: 'Java',
+    grammar: 'java',
+    extensions: ['java'],
+    symbols: {
+      class_declaration: { kind: 'class' },
+      interface_declaration: { kind: 'interface' },
+      enum_declaration: { kind: 'enum' },
+      record_declaration: { kind: 'record' },
+      annotation_type_declaration: { kind: 'annotation' },
+      method_declaration: { kind: 'method' },
+      constructor_declaration: { kind: 'constructor' },
+      compact_constructor_declaration: { kind: 'constructor' },
+      variable_declarator: { kind: 'variable', special: 'java-variable' },
+      enum_constant: { kind: 'enum-member' },
+      formal_parameter: { kind: 'param', noOutline: true },
+    },
+    imports: 'java',
+    functionContainers: [
+      'method_declaration',
+      'constructor_declaration',
+      'compact_constructor_declaration',
+      'lambda_expression',
+    ],
+    fallback: true,
+  },
+  c: {
+    label: 'C',
+    grammar: 'c',
+    extensions: ['c', 'h'],
+    symbols: {
+      struct_specifier: { kind: 'struct' },
+      union_specifier: { kind: 'union' },
+      enum_specifier: { kind: 'enum' },
+      enumerator: { kind: 'enum-member' },
+      function_definition: { kind: 'function', special: 'c-function' },
+      field_declaration: { kind: 'field', special: 'c-field' },
+      type_definition: { kind: 'type', special: 'c-typedef' },
+      preproc_def: { kind: 'macro' },
+      preproc_function_def: { kind: 'macro' },
+      declaration: { kind: 'variable', special: 'c-declaration' },
+      parameter_list: { kind: 'param', special: 'c-params', noOutline: true },
+    },
+    imports: 'include',
+    functionContainers: ['function_definition', 'lambda_expression'],
+    fallback: 'directory',
+  },
+  cpp: {
+    label: 'C++',
+    grammar: 'cpp',
+    extensions: ['cpp', 'cc', 'cxx', 'c++', 'hpp', 'hh', 'hxx', 'h++', 'h'],
+    symbols: {
+      struct_specifier: { kind: 'struct' },
+      union_specifier: { kind: 'union' },
+      class_specifier: { kind: 'class' },
+      enum_specifier: { kind: 'enum' },
+      enumerator: { kind: 'enum-member' },
+      namespace_definition: { kind: 'namespace' },
+      function_definition: { kind: 'function', special: 'c-function' },
+      field_declaration: { kind: 'field', special: 'c-field' },
+      type_definition: { kind: 'type', special: 'c-typedef' },
+      preproc_def: { kind: 'macro' },
+      preproc_function_def: { kind: 'macro' },
+      declaration: { kind: 'variable', special: 'c-declaration' },
+      parameter_list: { kind: 'param', special: 'c-params', noOutline: true },
+      alias_declaration: { kind: 'type', nameTypes: ['type_identifier'] },
+    },
+    imports: 'include',
+    functionContainers: ['function_definition', 'lambda_expression'],
+    fallback: 'directory',
+  },
+  c_sharp: {
+    label: 'C#',
+    grammar: 'c_sharp',
+    extensions: ['cs'],
+    symbols: {
+      namespace_declaration: { kind: 'namespace' },
+      class_declaration: { kind: 'class' },
+      interface_declaration: { kind: 'interface' },
+      struct_declaration: { kind: 'struct' },
+      enum_declaration: { kind: 'enum' },
+      record_declaration: { kind: 'record' },
+      delegate_declaration: { kind: 'delegate' },
+      method_declaration: { kind: 'method' },
+      constructor_declaration: { kind: 'constructor' },
+      destructor_declaration: { kind: 'destructor' },
+      property_declaration: { kind: 'property' },
+      variable_declarator: { kind: 'variable', special: 'csharp-variable' },
+      enum_member_declaration: { kind: 'enum-member' },
+      parameter: { kind: 'param', noOutline: true },
+    },
+    imports: 'csharp',
+    functionContainers: [
+      'method_declaration',
+      'constructor_declaration',
+      'destructor_declaration',
+      'local_function_statement',
+      'lambda_expression',
+    ],
+    fallback: true,
+  },
+  objectivec: {
+    label: 'Objective-C',
+    grammar: 'objc',
+    extensions: ['m', 'mm', 'h'],
+    symbols: {
+      class_interface: { kind: 'class', nameTypes: ['identifier'] },
+      class_implementation: { kind: 'class', nameTypes: ['identifier'] },
+      method_declaration: { kind: 'method', nameTypes: ['identifier'] },
+      method_definition: { kind: 'method', nameTypes: ['identifier'] },
+      struct_declarator: { kind: 'field', nameTypes: ['identifier'] },
+      function_definition: { kind: 'function', special: 'c-function' },
+      declaration: { kind: 'variable', special: 'c-declaration' },
+      struct_specifier: { kind: 'struct' },
+      union_specifier: { kind: 'union' },
+      enum_specifier: { kind: 'enum' },
+      preproc_def: { kind: 'macro' },
+      parameter_list: { kind: 'param', special: 'c-params', noOutline: true },
+    },
+    imports: 'include',
+    functionContainers: [
+      'method_definition',
+      'method_declaration',
+      'function_definition',
+      'block_literal_expression',
+    ],
+    fallback: 'directory',
+  },
+  kotlin: {
+    label: 'Kotlin',
+    grammar: 'kotlin',
+    extensions: ['kt', 'kts'],
+    symbols: {
+      class_declaration: { kind: 'class', nameTypes: ['type_identifier'] },
+      object_declaration: { kind: 'object', nameTypes: ['type_identifier'] },
+      type_alias: { kind: 'type', nameTypes: ['type_identifier'] },
+      function_declaration: {
+        kind: 'function',
+        nameTypes: ['simple_identifier'],
+      },
+      property_declaration: { kind: 'field', special: 'kotlin-property' },
+      enum_entry: { kind: 'enum-member', nameTypes: ['simple_identifier'] },
+      parameter: { kind: 'param', nameTypes: ['simple_identifier'], noOutline: true },
+    },
+    imports: 'kotlin',
+    functionContainers: [
+      'function_declaration',
+      'anonymous_function',
+      'lambda_literal',
+    ],
+    fallback: true,
+  },
+  swift: {
+    label: 'Swift',
+    grammar: 'swift',
+    extensions: ['swift'],
+    symbols: {
+      class_declaration: { kind: 'class', special: 'swift-class' },
+      protocol_declaration: { kind: 'protocol' },
+      function_declaration: { kind: 'function' },
+      protocol_function_declaration: { kind: 'method' },
+      property_declaration: { kind: 'field' },
+      enum_entry: { kind: 'enum-member' },
+      typealias_declaration: { kind: 'type' },
+      parameter: { kind: 'param', noOutline: true },
+    },
+    imports: 'swift',
+    functionContainers: [
+      'function_declaration',
+      'init_declaration',
+      'deinit_declaration',
+      'closure_expression',
+    ],
+    fallback: true,
+  },
+  php: {
+    label: 'PHP',
+    grammar: 'php',
+    extensions: ['php', 'phtml', 'php3', 'php4', 'php5', 'phps'],
+    symbols: {
+      namespace_definition: { kind: 'namespace' },
+      class_declaration: { kind: 'class' },
+      interface_declaration: { kind: 'interface' },
+      trait_declaration: { kind: 'trait' },
+      enum_declaration: { kind: 'enum' },
+      method_declaration: { kind: 'method' },
+      function_definition: { kind: 'function' },
+      property_element: { kind: 'field', special: 'php-field', stripDollar: true },
+      const_element: { kind: 'const' },
+      enum_case: { kind: 'enum-member' },
+    },
+    imports: 'php',
+    functionContainers: [
+      'function_definition',
+      'method_declaration',
+      'anonymous_function',
+      'arrow_function',
+    ],
+    fallback: true,
+  },
+  ruby: {
+    label: 'Ruby',
+    grammar: 'ruby',
+    extensions: ['rb', 'rake', 'gemspec'],
+    symbols: {
+      module: { kind: 'module' },
+      class: { kind: 'class' },
+      method: { kind: 'method' },
+      singleton_method: { kind: 'method' },
+      assignment: { kind: 'variable', special: 'ruby-assignment' },
+    },
+    imports: 'ruby',
+    functionContainers: ['method', 'singleton_method'],
+    fallback: true,
+  },
+  bash: {
+    label: 'Shell',
+    grammar: 'bash',
+    extensions: ['sh', 'bash', 'zsh', 'fish', 'ksh'],
+    symbols: {
+      function_definition: { kind: 'function' },
+      variable_assignment: { kind: 'variable' },
+    },
+    imports: 'bash',
+    functionContainers: ['function_definition'],
+    fallback: true,
+  },
+  lua: {
+    label: 'Lua',
+    grammar: 'lua',
+    extensions: ['lua'],
+    symbols: {
+      function_declaration: { kind: 'function', nameMode: 'lastSegment' },
+      assignment_statement: { kind: 'variable', special: 'lua-assignment' },
+    },
+    imports: 'lua',
+    functionContainers: ['function_declaration'],
+    fallback: true,
+  },
+  json: {
+    label: 'JSON',
+    grammar: 'json',
+    extensions: ['json', 'jsonc', 'json5'],
+    symbols: { pair: { kind: 'key', nameField: 'key' } },
+    imports: null,
+    functionContainers: [],
+    fallback: false,
+  },
+  css: {
+    label: 'CSS',
+    grammar: 'css',
+    extensions: ['css', 'scss', 'sass', 'less'],
+    symbols: {
+      rule_set: { kind: 'selector', special: 'css-selector' },
+      keyframes_statement: { kind: 'keyframes', special: 'css-keyframes' },
+      media_statement: { kind: 'media', special: 'css-media' },
+    },
+    imports: 'css',
+    functionContainers: [],
+    fallback: false,
+  },
+  html: {
+    label: 'HTML',
+    grammar: 'html',
+    extensions: [
+      'html',
+      'htm',
+      'xhtml',
+      'xml',
+      'svg',
+      'xsd',
+      'xsl',
+      'xslt',
+      'plist',
+      'vue',
+      'svelte',
+    ],
+    symbols: {
+      element: { kind: 'element', special: 'html-element' },
+    },
+    imports: 'html',
+    functionContainers: [],
+    fallback: false,
+  },
+  toml: {
+    label: 'TOML',
+    grammar: 'toml',
+    extensions: ['toml'],
+    symbols: {
+      pair: { kind: 'key', nameField: null, nameTypes: ['bare_key', 'dotted_key', 'quoted_key'] },
+      table: { kind: 'table', nameField: null, nameTypes: ['bare_key', 'dotted_key', 'quoted_key'] },
+      table_array_element: {
+        kind: 'table',
+        nameField: null,
+        nameTypes: ['bare_key', 'dotted_key', 'quoted_key'],
+      },
+    },
+    imports: null,
+    functionContainers: [],
+    fallback: false,
+  },
+  yaml: {
+    label: 'YAML',
+    grammar: 'yaml',
+    extensions: ['yaml', 'yml'],
+    symbols: {
+      block_mapping_pair: { kind: 'key', nameField: 'key' },
+      flow_pair: { kind: 'key', nameField: 'key' },
+    },
+    imports: null,
+    functionContainers: [],
+    fallback: false,
+  },
+  scala: {
+    label: 'Scala',
+    grammar: 'scala',
+    extensions: ['scala', 'sc'],
+    symbols: {
+      class_definition: { kind: 'class' },
+      object_definition: { kind: 'object' },
+      trait_definition: { kind: 'trait' },
+      enum_definition: { kind: 'enum' },
+      function_definition: { kind: 'function' },
+      function_declaration: { kind: 'function' },
+      val_definition: { kind: 'field', nameField: 'pattern' },
+      var_definition: { kind: 'field', nameField: 'pattern' },
+      type_definition: { kind: 'type' },
+    },
+    imports: 'scala',
+    functionContainers: [
+      'function_definition',
+      'function_declaration',
+      'lambda_expression',
+    ],
+    fallback: true,
+  },
+};
+
+function CODE_NAV_CONFIGS_JS_FUNCTION_CONTAINERS() {
+  return [
+    'function_declaration',
+    'function_expression',
+    'arrow_function',
+    'generator_function_declaration',
+    'method_definition',
+  ];
+}
+
+const CODE_NAV_MIME_TO_LANGUAGE = {
+  'application/json': 'json',
+  'text/javascript': 'javascript',
+  'text/jsx': 'javascript',
+  'application/typescript': 'typescript',
+  'text/html': 'html',
+  'application/xml': 'html',
+  'text/css': 'css',
+  'text/x-python': 'python',
+  'text/x-rustsrc': 'rust',
+  'text/x-go': 'go',
+  'text/x-csrc': 'c',
+  'text/x-c++src': 'cpp',
+  'text/x-csharp': 'c_sharp',
+  'text/x-java': 'java',
+  'text/x-kotlin': 'kotlin',
+  'text/x-scala': 'scala',
+  'text/x-swift': 'swift',
+  'application/x-httpd-php': 'php',
+  'text/x-ruby': 'ruby',
+  'text/x-lua': 'lua',
+  'text/x-sh': 'bash',
+  'text/x-toml': 'toml',
+  'text/x-yaml': 'yaml',
+};
+
+const CODE_NAV_EXT_TO_LANGUAGE = (() => {
+  const map = {};
+  for (const [language, config] of Object.entries(CODE_NAV_CONFIGS)) {
+    for (const extension of config.extensions) {
+      if (extension === 'h') continue;
+      map[extension] = language;
+    }
+  }
+  map.h = 'c';
+  return map;
+})();
+
+function codeNavNormalizePath(value) {
+  const parts = [];
+  const input = String(value || '').replace(/\\/g, '/');
+  const absolute = input.startsWith('/');
+  for (const part of input.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      parts.pop();
+      continue;
+    }
+    parts.push(part);
+  }
+  return (absolute ? '/' : '') + parts.join('/');
+}
+
+function codeNavDirname(path) {
+  const normalized = codeNavNormalizePath(path);
+  const index = normalized.lastIndexOf('/');
+  if (index <= 0) return index === 0 ? '/' : '';
+  return normalized.slice(0, index);
+}
+
+function codeNavBasename(path) {
+  const normalized = codeNavNormalizePath(path);
+  const index = normalized.lastIndexOf('/');
+  return index >= 0 ? normalized.slice(index + 1) : normalized;
+}
+
+function codeNavExtension(path) {
+  const name = codeNavBasename(path);
+  const index = name.lastIndexOf('.');
+  return index >= 0 ? name.slice(index + 1).toLowerCase() : '';
+}
+
+function codeNavJoin(base, relative) {
+  const relativePath = String(relative || '').replace(/\\/g, '/');
+  if (relativePath.startsWith('/')) return codeNavNormalizePath(relativePath);
+  return codeNavNormalizePath(String(base || '') + '/' + relativePath);
+}
+
+function codeNavSamePath(left, right) {
+  return codeNavNormalizePath(left) === codeNavNormalizePath(right);
+}
+
+function codeNavLineCount(text) {
+  return (String(text || '').match(/\n/g) || []).length;
+}
+
+function codeNavHash(text) {
+  let hash = 5381;
+  for (let index = 0; index < text.length; index++) {
+    hash = ((hash << 5) + hash + text.charCodeAt(index)) | 0;
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function codeNavCollapse(text, limit) {
+  const value = String(text || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (limit && value.length > limit) return value.slice(0, limit - 1) + '…';
+  return value;
+}
+
+function codeNavLanguageForFile(path, hint) {
+  const hintLanguage = CODE_NAV_CONFIGS[hint]
+    ? hint
+    : CODE_NAV_MIME_TO_LANGUAGE[hint] || null;
+  const extension = codeNavExtension(path);
+  if (hintLanguage && CODE_NAV_CONFIGS[hintLanguage]) {
+    if (!extension || CODE_NAV_CONFIGS[hintLanguage].extensions.includes(extension)) {
+      return hintLanguage;
+    }
+  }
+  if (extension && CODE_NAV_EXT_TO_LANGUAGE[extension]) {
+    const language = CODE_NAV_EXT_TO_LANGUAGE[extension];
+    if (CODE_NAV_CONFIGS[language]) return language;
+  }
+  return hintLanguage || null;
+}
+
+function codeNavLanguageForCurrent() {
+  const language = state.docPath
+    ? codeNavLanguageForFile(state.docPath, state.codeLanguage)
+    : CODE_NAV_MIME_TO_LANGUAGE[state.codeLanguage] || null;
+  return language && CODE_NAV_CONFIGS[language] ? language : null;
+}
+
+let codeNavRuntimePromise = null;
+const codeNavGrammarCache = new Map();
+const codeNavFileCache = new Map();
+const codeNavDirCache = new Map();
+const codeNavCargoRootCache = new Map();
+
+async function codeNavEnsureRuntime() {
+  if (!codeNavRuntimePromise) {
+    codeNavRuntimePromise = (async () => {
+      if (!window.TreeSitter) {
+        await loadScript(ASSET_BASE + 'vendor/treesitter/tree-sitter.js');
+      }
+      if (!window.TreeSitter) throw new Error('tree-sitter could not be loaded');
+      const wasm = await nativeRequest(
+        'read-asset',
+        { path: 'vendor/treesitter/tree-sitter.wasm' },
+        60000
+      );
+      await window.TreeSitter.Parser.init({
+        wasmBinary: base64ToBytes(wasm.data),
+        locateFile: (file) =>
+          ASSET_BASE + 'vendor/treesitter/' + String(file || ''),
+      });
+      return window.TreeSitter;
+    })().catch((error) => {
+      codeNavRuntimePromise = null;
+      throw error;
+    });
+  }
+  return codeNavRuntimePromise;
+}
+
+async function codeNavParserFor(grammar) {
+  let promise = codeNavGrammarCache.get(grammar);
+  if (promise) return promise;
+  promise = (async () => {
+    const TreeSitter = await codeNavEnsureRuntime();
+    const asset = await nativeRequest(
+      'read-asset',
+      { path: 'vendor/treesitter/grammars/tree-sitter-' + grammar + '.wasm' },
+      60000
+    );
+    const language = await TreeSitter.Language.load(base64ToBytes(asset.data));
+    return { language, parser: null };
+  })();
+  codeNavGrammarCache.set(grammar, promise);
+  try {
+    return await promise;
+  } catch (error) {
+    codeNavGrammarCache.delete(grammar);
+    throw error;
+  }
+}
+
+function codeNavCleanName(raw, descriptor) {
+  let name = String(raw == null ? '' : raw).trim();
+  if (!name) return '';
+  if (name.length > 1) {
+    const first = name[0];
+    const last = name[name.length - 1];
+    if ((first === '"' || first === "'" || first === '`') && first === last) {
+      name = name.slice(1, -1);
+    }
+  }
+  if (descriptor && descriptor.stripDollar) name = name.replace(/^\$/, '');
+  if (descriptor && descriptor.nameMode === 'lastSegment') {
+    name = name.split(/\s+as\s+|::|\.|\\/).pop() || name;
+  }
+  if (descriptor && descriptor.stripGenerics) {
+    name = name
+      .replace(/<.*$/, '')
+      .replace(/^&(?:mut\s+)?/, '')
+      .replace(/^dyn\s+/, '');
+  }
+  return name.trim();
+}
+
+function codeNavNameNode(node, descriptor) {
+  const field = descriptor.nameField === undefined ? 'name' : descriptor.nameField;
+  let target = field ? node.childForFieldName(field) : null;
+  if (!target && descriptor.nameTypes) {
+    target = node.namedChildren.find((child) =>
+      descriptor.nameTypes.includes(child.type)
+    );
+  }
+  if (!target && descriptor.nameField === undefined) {
+    for (const child of node.namedChildren) {
+      if (CODE_NAV_ID_TYPES.has(child.type)) {
+        target = child;
+        break;
+      }
+    }
+  }
+  return target || null;
+}
+
+function codeNavSnippet(source, node) {
+  const start = node.startIndex || 0;
+  const slice = String(source).slice(start, start + 180);
+  return codeNavCollapse(slice.split('\n')[0], 150);
+}
+
+function codeNavFirstDescendant(node, types, skip) {
+  if (!node) return null;
+  const wanted = types instanceof Set ? types : new Set(types);
+  const stack = [];
+  for (let index = node.namedChildren.length - 1; index >= 0; index--) {
+    stack.push(node.namedChildren[index]);
+  }
+  while (stack.length) {
+    const current = stack.pop();
+    if (current.type && wanted.has(current.type)) return current;
+    if (skip && skip.has(current.type)) continue;
+    for (let index = current.namedChildren.length - 1; index >= 0; index--) {
+      stack.push(current.namedChildren[index]);
+    }
+  }
+  return null;
+}
+
+function codeNavContainsType(node, type) {
+  if (!node) return false;
+  if (node.type === type) return true;
+  for (const child of node.namedChildren) {
+    if (codeNavContainsType(child, type)) return true;
+  }
+  return false;
+}
+
+function codeNavCDeclaratorName(node) {
+  if (!node) return null;
+  const visit = (current) => {
+    if (!current) return null;
+    if (
+      current.type === 'identifier' ||
+      current.type === 'field_identifier' ||
+      current.type === 'type_identifier'
+    ) {
+      return current;
+    }
+    if (
+      current.type === 'function_declarator' ||
+      current.type === 'init_declarator' ||
+      current.type === 'pointer_declarator' ||
+      current.type === 'reference_declarator' ||
+      current.type === 'array_declarator' ||
+      current.type === 'parenthesized_declarator' ||
+      current.type === 'attributed_declarator'
+    ) {
+      const inner = visit(current.childForFieldName('declarator'));
+      if (inner) return inner;
+    }
+    if (current.type === 'qualified_identifier') {
+      const inner = visit(current.childForFieldName('name'));
+      if (inner) return inner;
+    }
+    return codeNavFirstDescendant(current, [
+      'identifier',
+      'field_identifier',
+    ]);
+  };
+  return visit(node);
+}
+
+function codeNavHtmlText(node) {
+  const parts = [];
+  const visit = (current) => {
+    if (!current) return;
+    if (current.type === 'script_element' || current.type === 'style_element') return;
+    if (current.type === 'text') {
+      parts.push(current.text);
+      return;
+    }
+    for (const child of current.namedChildren) visit(child);
+  };
+  visit(node);
+  return codeNavCollapse(parts.join(' '), 100);
+}
+
+function codeNavHtmlAttribute(startTag, name) {
+  if (!startTag) return null;
+  for (const child of startTag.namedChildren) {
+    if (child.type !== 'attribute') continue;
+    const match = String(child.text).match(/^\s*([^\s=]+)\s*=\s*([\s\S]*)$/);
+    if (!match || match[1].toLowerCase() !== name.toLowerCase()) continue;
+    return codeNavCleanName(match[2], null);
+  }
+  return null;
+}
+
+function codeNavScopeRange(ancestors, config, lineCount) {
+  const scopeKinds = new Set([
+    'class',
+    'struct',
+    'interface',
+    'trait',
+    'impl',
+    'enum',
+    'namespace',
+    'module',
+    'object',
+    'record',
+    'extension',
+    'protocol',
+    'union',
+  ]);
+  for (let index = ancestors.length - 1; index >= 0; index--) {
+    const ancestor = ancestors[index];
+    if (config.functionContainers.includes(ancestor.type)) {
+      return {
+        start: ancestor.startPosition.row,
+        end: ancestor.endPosition.row,
+      };
+    }
+    const descriptor = config.symbols[ancestor.type];
+    if (descriptor && scopeKinds.has(descriptor.kind)) {
+      return {
+        start: ancestor.startPosition.row,
+        end: ancestor.endPosition.row,
+      };
+    }
+  }
+  return { start: 0, end: lineCount };
+}
+
+function codeNavMakeSymbol(ctx, nameNode, kind, node, descriptor, ancestors, nameOverride) {
+  const name =
+    nameOverride !== undefined
+      ? String(nameOverride || '').trim()
+      : codeNavCleanName(nameNode ? nameNode.text : '', descriptor);
+  if (!name) return null;
+  const insideFunction = ancestors.some((ancestor) =>
+    ctx.config.functionContainers.includes(ancestor.type)
+  );
+  let outline = !descriptor.noOutline;
+  if (kind === 'param') outline = false;
+  else if (kind === 'variable' || kind === 'field' || kind === 'const') {
+    outline = !insideFunction;
+  }
+  const scope = codeNavScopeRange(ancestors, ctx.config, ctx.lineCount);
+  const start = node.startPosition;
+  const end = node.endPosition;
+  const nameStart = nameNode ? nameNode.startPosition : start;
+  return {
+    name,
+    kind,
+    line: start.row,
+    column: start.column,
+    endLine: end.row,
+    nameLine: nameStart.row,
+    nameColumn: nameStart.column,
+    detail: codeNavSnippet(ctx.source, node),
+    outline,
+    scopeStartLine: scope.start,
+    scopeEndLine: scope.end,
+  };
+}
+
+function codeNavSpecialSymbols(ctx, node, ancestors, descriptor) {
+  const language = ctx.language;
+  const config = ctx.config;
+  const symbols = [];
+  const add = (nameNode, kind, targetNode, nameOverride) => {
+    const symbol = codeNavMakeSymbol(
+      ctx,
+      nameNode,
+      kind,
+      targetNode || node,
+      descriptor,
+      ancestors,
+      nameOverride
+    );
+    if (symbol) symbols.push(symbol);
+  };
+
+  switch (descriptor.special) {
+    case 'js-variable': {
+      const nameNode = node.childForFieldName('name');
+      if (!nameNode) break;
+      let kind = 'variable';
+      const value = node.childForFieldName('value');
+      if (value) {
+        if (
+          value.type === 'arrow_function' ||
+          value.type === 'function_expression' ||
+          value.type === 'function' ||
+          value.type === 'generator_function'
+        ) {
+          kind = 'function';
+        } else if (value.type === 'class' || value.type === 'class_expression') {
+          kind = 'class';
+        }
+      }
+      add(nameNode, kind, node);
+      break;
+    }
+    case 'js-params': {
+      for (const child of node.namedChildren) {
+        let target = null;
+        if (child.type === 'identifier') target = child;
+        else if (
+          child.type === 'required_parameter' ||
+          child.type === 'optional_parameter'
+        ) {
+          target =
+            child.childForFieldName('pattern') ||
+            codeNavFirstDescendant(child, ['identifier']);
+        } else if (
+          child.type === 'assignment_pattern' ||
+          child.type === 'rest_pattern' ||
+          child.type === 'object_pattern' ||
+          child.type === 'array_pattern'
+        ) {
+          target =
+            child.childForFieldName('left') ||
+            child.childForFieldName('pattern') ||
+            codeNavFirstDescendant(child, ['identifier']);
+        } else {
+          target = codeNavFirstDescendant(child, ['identifier']);
+        }
+        if (target) add(target, 'param', child);
+      }
+      break;
+    }
+    case 'python-assignment': {
+      const left = node.childForFieldName('left');
+      if (!left || left.type !== 'identifier') break;
+      const value = node.childForFieldName('value');
+      const kind = value && value.type === 'lambda' ? 'function' : 'variable';
+      add(left, kind, node);
+      break;
+    }
+    case 'python-params': {
+      for (const child of node.namedChildren) {
+        const target =
+          child.childForFieldName('name') ||
+          child.childForFieldName('pattern') ||
+          child.childForFieldName('left') ||
+          (child.type === 'identifier'
+            ? child
+            : codeNavFirstDescendant(child, ['identifier']));
+        if (target) add(target, 'param', child);
+      }
+      break;
+    }
+    case 'rust-let': {
+      const pattern = node.childForFieldName('pattern');
+      if (pattern && pattern.type === 'identifier') add(pattern, 'variable', node);
+      break;
+    }
+    case 'rust-params': {
+      for (const child of node.namedChildren) {
+        if (child.type === 'self_parameter') continue;
+        const target =
+          child.childForFieldName('pattern') ||
+          (child.type === 'identifier'
+            ? child
+            : codeNavFirstDescendant(child, ['identifier']));
+        if (target) add(target, 'param', child);
+      }
+      break;
+    }
+    case 'go-type': {
+      const nameNode = node.childForFieldName('name');
+      if (!nameNode) break;
+      const typeNode = node.childForFieldName('type');
+      const typeText = typeNode ? typeNode.text.trim() : '';
+      let kind = 'type';
+      if (/^struct\b/.test(typeText)) kind = 'struct';
+      else if (/^interface\b/.test(typeText)) kind = 'interface';
+      add(nameNode, kind, node);
+      break;
+    }
+    case 'go-short': {
+      const left = node.childForFieldName('left');
+      if (!left) break;
+      const targets =
+        left.type === 'identifier'
+          ? [left]
+          : left.namedChildren.filter((child) => child.type === 'identifier');
+      for (const target of targets) add(target, 'variable', node);
+      break;
+    }
+    case 'java-variable': {
+      const nameNode =
+        node.childForFieldName('name') ||
+        codeNavFirstDescendant(node, ['identifier']);
+      if (!nameNode) break;
+      const kind = ancestors.some((ancestor) => ancestor.type === 'field_declaration')
+        ? 'field'
+        : 'variable';
+      add(nameNode, kind, node);
+      break;
+    }
+    case 'c-function': {
+      const nameNode = codeNavCDeclaratorName(node.childForFieldName('declarator'));
+      if (!nameNode) break;
+      const kind = ancestors.some(
+        (ancestor) =>
+          ancestor.type === 'class_specifier' ||
+          ancestor.type === 'struct_specifier' ||
+          ancestor.type === 'union_specifier'
+      )
+        ? 'method'
+        : 'function';
+      add(nameNode, kind, node);
+      break;
+    }
+    case 'c-field': {
+      const declarator = node.childForFieldName('declarator');
+      const nameNode = codeNavCDeclaratorName(declarator);
+      if (!nameNode) break;
+      const kind = codeNavContainsType(declarator, 'function_declarator')
+        ? 'method'
+        : 'field';
+      add(nameNode, kind, node);
+      break;
+    }
+    case 'c-typedef': {
+      const nameNode = codeNavCDeclaratorName(node.childForFieldName('declarator'));
+      if (nameNode) add(nameNode, 'type', node);
+      break;
+    }
+    case 'c-declaration': {
+      let declarators = [];
+      const field = node.childForFieldName('declarator');
+      if (field) declarators = [field];
+      else {
+        const declaratorTypes = new Set([
+          'init_declarator',
+          'identifier',
+          'pointer_declarator',
+          'array_declarator',
+          'function_declarator',
+          'parenthesized_declarator',
+          'reference_declarator',
+          'field_identifier',
+        ]);
+        declarators = node.namedChildren.filter((child) =>
+          declaratorTypes.has(child.type)
+        );
+      }
+      for (const declarator of declarators) {
+        const nameNode = codeNavCDeclaratorName(declarator);
+        if (!nameNode) continue;
+        let kind = 'variable';
+        if (codeNavContainsType(declarator, 'function_declarator')) {
+          kind = 'function';
+        } else if (
+          ancestors.some(
+            (ancestor) =>
+              ancestor.type === 'class_specifier' ||
+              ancestor.type === 'struct_specifier' ||
+              ancestor.type === 'union_specifier'
+          )
+        ) {
+          kind = 'field';
+        }
+        add(nameNode, kind, node);
+      }
+      break;
+    }
+    case 'c-params': {
+      for (const child of node.namedChildren) {
+        if (
+          child.type !== 'parameter_declaration' &&
+          child.type !== 'variadic_parameter' &&
+          child.type !== 'optional_parameter_declaration'
+        ) {
+          continue;
+        }
+        const declarator = child.childForFieldName('declarator');
+        const nameNode = codeNavCDeclaratorName(declarator);
+        if (nameNode) add(nameNode, 'param', child);
+      }
+      break;
+    }
+    case 'csharp-variable': {
+      const nameNode =
+        node.namedChildren.find((child) => child.type === 'identifier') ||
+        codeNavFirstDescendant(node, ['identifier']);
+      if (!nameNode) break;
+      const kind = ancestors.some(
+        (ancestor) =>
+          ancestor.type === 'field_declaration' ||
+          ancestor.type === 'event_field_declaration'
+      )
+        ? 'field'
+        : 'variable';
+      add(nameNode, kind, node);
+      break;
+    }
+    case 'kotlin-property': {
+      const declaration = node.namedChildren.find(
+        (child) => child.type === 'variable_declaration'
+      );
+      const nameNode =
+        (declaration &&
+          (declaration.childForFieldName('name') ||
+            codeNavFirstDescendant(declaration, ['simple_identifier']))) ||
+        codeNavFirstDescendant(node, ['simple_identifier']);
+      if (!nameNode) break;
+      const inFunction = ancestors.some((ancestor) =>
+        config.functionContainers.includes(ancestor.type)
+      );
+      add(nameNode, inFunction ? 'variable' : 'field', node);
+      break;
+    }
+    case 'swift-class': {
+      let nameNode = node.childForFieldName('name');
+      let nameOverride;
+      const kindMatch = String(node.text)
+        .trim()
+        .match(/^(?:@\w+\s+)*(class|struct|enum|extension|actor)\b/);
+      let kind = kindMatch ? kindMatch[1] : 'class';
+      if (!nameNode) {
+        nameNode =
+          node.namedChildren.find(
+            (child) =>
+              child.type === 'user_type' ||
+              child.type === 'type_identifier' ||
+              child.type === 'simple_identifier'
+          ) || null;
+        if (nameNode) nameOverride = codeNavCleanName(nameNode.text, { nameMode: 'lastSegment' });
+      }
+      if (nameNode) add(nameNode, kind, node, nameOverride);
+      break;
+    }
+    case 'php-field': {
+      const nameNode = codeNavFirstDescendant(node, ['variable_name']);
+      if (nameNode) add(nameNode, 'field', node);
+      break;
+    }
+    case 'ruby-assignment': {
+      const left = node.childForFieldName('left');
+      if (!left) break;
+      if (left.type === 'constant') add(left, 'constant', node);
+      else if (left.type === 'identifier') add(left, 'variable', node);
+      break;
+    }
+    case 'lua-assignment': {
+      const list =
+        node.namedChildren.find((child) => child.type === 'variable_list') ||
+        node.childForFieldName('left');
+      if (!list) break;
+      if (list.type === 'identifier') {
+        add(list, 'variable', node);
+        break;
+      }
+      const seen = new Set();
+      for (const child of list.namedChildren) {
+        if (child.type !== 'identifier') continue;
+        if (seen.has(child.startIndex)) continue;
+        seen.add(child.startIndex);
+        add(child, 'variable', node);
+      }
+      break;
+    }
+    case 'css-selector': {
+      const selector = node.namedChildren.find(
+        (child) => child.type === 'selectors'
+      );
+      if (selector) {
+        add(selector, 'selector', node, codeNavCollapse(selector.text, 100));
+      }
+      break;
+    }
+    case 'css-keyframes': {
+      const nameNode = node.namedChildren.find(
+        (child) => child.type === 'keyframes_name'
+      );
+      if (nameNode) add(nameNode, 'keyframes', node);
+      break;
+    }
+    case 'css-media': {
+      const feature = node.namedChildren.find(
+        (child) => child.type === 'feature_query'
+      );
+      const label = codeNavCollapse(feature ? feature.text : '@media', 90);
+      add(feature || node, 'media', node, '@media ' + label);
+      break;
+    }
+    case 'html-element': {
+      const startTag = node.namedChildren.find(
+        (child) => child.type === 'start_tag'
+      );
+      if (!startTag) break;
+      const tagNode = startTag.namedChildren.find(
+        (child) => child.type === 'tag_name'
+      );
+      if (!tagNode) break;
+      const tag = tagNode.text.toLowerCase();
+      if (/^h[1-6]$/.test(tag)) {
+        const text = codeNavHtmlText(node) || tag;
+        add(tagNode, 'heading', node, text);
+      } else if (tag === 'title') {
+        add(tagNode, 'title', node, codeNavHtmlText(node) || 'title');
+      } else {
+        const id = codeNavHtmlAttribute(startTag, 'id');
+        if (id) add(tagNode, 'anchor', node, '#' + id);
+      }
+      break;
+    }
+    default:
+      break;
+  }
+  return symbols;
+}
+
+function codeNavSymbolsForNode(ctx, node, ancestors) {
+  if (
+    (ctx.language === 'c' ||
+      ctx.language === 'cpp' ||
+      ctx.language === 'objectivec') &&
+    (node.type === 'struct_specifier' ||
+      node.type === 'union_specifier' ||
+      node.type === 'class_specifier' ||
+      node.type === 'enum_specifier') &&
+    !String(node.text).includes('{')
+  ) {
+    // Forward declarations and type references such as `struct Node *next`
+    // are not definitions.
+    return [];
+  }
+  if (
+    (ctx.language === 'javascript' ||
+      ctx.language === 'typescript' ||
+      ctx.language === 'tsx') &&
+    node.type === 'export_statement' &&
+    !node.childForFieldName('source') &&
+    /^\s*export\s+default\b/.test(node.text)
+  ) {
+    const declaration =
+      node.childForFieldName('declaration') ||
+      node.namedChildren.find((child) =>
+        [
+          'function_declaration',
+          'generator_function_declaration',
+          'class_declaration',
+          'abstract_class_declaration',
+          'function_expression',
+          'class',
+          'class_expression',
+        ].includes(child.type)
+      );
+    if (declaration) {
+      const nameNode =
+        declaration.childForFieldName('name') ||
+        codeNavFirstDescendant(declaration, [
+          'identifier',
+          'type_identifier',
+        ]);
+      const declarationDescriptor = ctx.config.symbols[declaration.type];
+      const kind = declarationDescriptor
+        ? declarationDescriptor.kind
+        : 'function';
+      const symbol = codeNavMakeSymbol(
+        ctx,
+        nameNode || declaration,
+        kind === 'class' ? 'class' : 'function',
+        declaration,
+        { kind, noOutline: true },
+        ancestors,
+        'default'
+      );
+      return symbol ? [symbol] : [];
+    }
+  }
+  const descriptor = ctx.config.symbols[node.type];
+  if (!descriptor) return [];
+  if (descriptor.special) {
+    return codeNavSpecialSymbols(ctx, node, ancestors, descriptor);
+  }
+  const nameNode = codeNavNameNode(node, descriptor);
+  if (!nameNode) return [];
+  let kind = descriptor.kind;
+  if (ctx.language === 'kotlin') {
+    if (node.type === 'class_declaration') {
+      if (/^\s*interface\b/.test(node.text)) kind = 'interface';
+      else if (/^\s*enum\s+class\b/.test(node.text)) kind = 'enum';
+    } else if (
+      kind === 'function' &&
+      ancestors.some(
+        (ancestor) =>
+          ancestor.type === 'class_declaration' ||
+          ancestor.type === 'object_declaration'
+      )
+    ) {
+      kind = 'method';
+    }
+  } else if (
+    (ctx.language === 'python' ||
+      ctx.language === 'rust' ||
+      ctx.language === 'swift' ||
+      ctx.language === 'scala') &&
+    kind === 'function' &&
+    ancestors.some(
+      (ancestor) =>
+        ancestor.type === 'class_definition' ||
+        ancestor.type === 'class_declaration' ||
+        ancestor.type === 'impl_item' ||
+        ancestor.type === 'trait_item' ||
+        ancestor.type === 'object_definition' ||
+        ancestor.type === 'trait_definition'
+    )
+  ) {
+    kind = 'method';
+  }
+  const symbol = codeNavMakeSymbol(
+    ctx,
+    nameNode,
+    kind,
+    node,
+    descriptor,
+    ancestors
+  );
+  return symbol ? [symbol] : [];
+}
+
+function codeNavStringValue(node) {
+  if (!node) return '';
+  return codeNavCleanName(node.text, null);
+}
+
+function codeNavPushImport(list, node, data) {
+  if (!data || typeof data.source !== 'string') return;
+  const entry = {
+    name: String(data.name || ''),
+    original:
+      data.original === undefined ? String(data.name || '') : String(data.original || ''),
+    source: data.source,
+    kind: data.kind || 'import',
+    line: node.startPosition.row,
+    column: node.startPosition.column,
+    system: !!data.system,
+    relativeToDir: !!data.relativeToDir,
+    fileHint: data.fileHint || '',
+  };
+  list.push(entry);
+}
+
+function codeNavDescendants(node, type) {
+  const found = [];
+  const visit = (current) => {
+    for (const child of current.namedChildren) {
+      if (child.type === type) found.push(child);
+      visit(child);
+    }
+  };
+  visit(node);
+  return found;
+}
+
+function codeNavJsImports(ctx, node, ancestors) {
+  const out = [];
+  if (node.type === 'import_statement') {
+    const sourceNode = node.childForFieldName('source');
+    if (!sourceNode) return out;
+    const source = codeNavStringValue(sourceNode);
+    const clause = node.namedChildren.find(
+      (child) => child.type === 'import_clause'
+    );
+    const names = [];
+    if (clause) {
+      for (const child of clause.namedChildren) {
+        if (child.type === 'identifier') {
+          names.push({ name: child.text, original: 'default', node: child });
+        } else if (child.type === 'namespace_import') {
+          const target = child.namedChildren.find(
+            (part) => part.type === 'identifier'
+          );
+          if (target) names.push({ name: target.text, original: '*', node: target });
+        } else if (child.type === 'named_imports') {
+          for (const spec of child.namedChildren) {
+            if (spec.type !== 'import_specifier') continue;
+            const imported = spec.childForFieldName('name');
+            const alias = spec.childForFieldName('alias');
+            const target =
+              imported ||
+              spec.namedChildren.find((part) => part.type === 'identifier');
+            if (!target) continue;
+            names.push({
+              name: (alias || target).text,
+              original: target.text,
+              node: alias || target,
+            });
+          }
+        }
+      }
+    }
+    if (!names.length) {
+      codeNavPushImport(out, node, { name: '', source, kind: 'js' });
+    } else {
+      for (const name of names) {
+        codeNavPushImport(out, node, {
+          name: name.name,
+          original: name.original,
+          source,
+          kind: 'js',
+        });
+      }
+    }
+    return out;
+  }
+  if (node.type === 'export_statement') {
+    const sourceNode = node.childForFieldName('source');
+    if (!sourceNode) return out;
+    const source = codeNavStringValue(sourceNode);
+    const specs = codeNavDescendants(node, 'export_specifier');
+    if (!specs.length) {
+      codeNavPushImport(out, node, { name: '', source, kind: 'js-reexport' });
+    } else {
+      for (const spec of specs) {
+        const imported = spec.childForFieldName('name');
+        const alias = spec.childForFieldName('alias');
+        const target =
+          imported ||
+          spec.namedChildren.find((part) => part.type === 'identifier');
+        if (!target) continue;
+        codeNavPushImport(out, node, {
+          name: (alias || target).text,
+          original: target.text,
+          source,
+          kind: 'js-reexport',
+        });
+      }
+    }
+    return out;
+  }
+  if (node.type === 'call_expression') {
+    const functionNode = node.childForFieldName('function');
+    if (!functionNode || functionNode.text !== 'require') return out;
+    const argument = codeNavFirstDescendant(node, ['string']);
+    if (!argument) return out;
+    codeNavPushImport(out, node, {
+      name: '',
+      source: codeNavStringValue(argument),
+      kind: 'require',
+    });
+  }
+  return out;
+}
+
+function codeNavPythonImports(ctx, node, ancestors) {
+  const out = [];
+  if (node.type === 'import_statement') {
+    for (const child of node.namedChildren) {
+      if (child.type === 'aliased_import') {
+        const nameNode = child.childForFieldName('name');
+        const alias = child.childForFieldName('alias');
+        if (!nameNode) continue;
+        codeNavPushImport(out, node, {
+          name: (alias || nameNode).text,
+          original: '',
+          source: nameNode.text,
+          kind: 'python',
+        });
+      } else if (child.type === 'dotted_name') {
+        const segments = child.text.split('.');
+        codeNavPushImport(out, node, {
+          name: segments[0],
+          original: '',
+          source: child.text,
+          kind: 'python',
+        });
+      }
+    }
+    return out;
+  }
+  if (node.type === 'import_from_statement') {
+    const moduleNode = node.childForFieldName('module_name');
+    const source = moduleNode ? moduleNode.text : '';
+    for (const child of node.namedChildren) {
+      if (
+        moduleNode &&
+        child.startIndex === moduleNode.startIndex &&
+        child.endIndex === moduleNode.endIndex
+      ) {
+        continue;
+      }
+      if (child.type === 'aliased_import') {
+        const nameNode = child.childForFieldName('name');
+        const alias = child.childForFieldName('alias');
+        if (!nameNode) continue;
+        codeNavPushImport(out, node, {
+          name: (alias || nameNode).text,
+          original: nameNode.text,
+          source,
+          kind: 'python',
+        });
+      } else if (child.type === 'dotted_name') {
+        const segments = child.text.split('.');
+        codeNavPushImport(out, node, {
+          name: segments[segments.length - 1],
+          original: segments[segments.length - 1],
+          source,
+          kind: 'python',
+        });
+      } else if (child.type === 'wildcard_import') {
+        codeNavPushImport(out, node, {
+          name: '*',
+          original: '*',
+          source,
+          kind: 'python',
+        });
+      }
+    }
+    return out;
+  }
+  return out;
+}
+
+function codeNavRustUseEntries(node, out) {
+  const walk = (current, base) => {
+    if (!current) return;
+    if (current.type === 'scoped_use_list') {
+      const path = current.childForFieldName('path');
+      const full = base
+        ? base + '::' + (path ? path.text : '')
+        : path
+          ? path.text
+          : '';
+      const list = current.namedChildren.find(
+        (child) => child.type === 'use_list'
+      );
+      walk(list, full);
+      return;
+    }
+    if (current.type === 'use_list') {
+      for (const child of current.namedChildren) walk(child, base);
+      return;
+    }
+    if (current.type === 'use_as_clause') {
+      const path = current.childForFieldName('path');
+      const alias = current.childForFieldName('alias');
+      const pathText = path ? path.text : '';
+      const full = base ? base + '::' + pathText : pathText;
+      const parts = full.split('::');
+      const last = parts.pop() || '';
+      out.push({
+        name: alias ? alias.text : last,
+        original: last,
+        source: parts.join('::'),
+        kind: 'rust',
+      });
+      return;
+    }
+    if (current.type === 'identifier') {
+      const full = base ? base + '::' + current.text : current.text;
+      const parts = full.split('::');
+      const last = parts.pop() || '';
+      out.push({
+        name: last,
+        original: last,
+        source: parts.join('::'),
+        kind: 'rust',
+      });
+      return;
+    }
+    if (current.type === 'scoped_identifier') {
+      const parts = current.text.split('::');
+      const last = parts.pop() || '';
+      out.push({
+        name: last,
+        original: last,
+        source: parts.join('::'),
+        kind: 'rust',
+      });
+      return;
+    }
+    if (
+      current.type === 'wildcard_import' ||
+      current.type === 'use_wildcard'
+    ) {
+      out.push({ name: '*', original: '*', source: base || '', kind: 'rust' });
+      return;
+    }
+    for (const child of current.namedChildren) walk(child, base);
+  };
+  const argument = node.namedChildren[0];
+  walk(argument, '');
+}
+
+function codeNavRustImports(ctx, node, ancestors) {
+  const out = [];
+  if (node.type === 'use_declaration') {
+    const entries = [];
+    codeNavRustUseEntries(node, entries);
+    for (const entry of entries) {
+      codeNavPushImport(out, node, entry);
+    }
+  } else if (node.type === 'mod_item') {
+    const nameNode = node.childForFieldName('name');
+    if (nameNode) {
+      codeNavPushImport(out, node, {
+        name: nameNode.text,
+        original: '',
+        source: '',
+        kind: 'rust-mod',
+        fileHint: nameNode.text,
+      });
+    }
+  }
+  return out;
+}
+
+function codeNavGoImports(ctx, node, ancestors) {
+  const out = [];
+  if (node.type !== 'import_spec') return out;
+  const pathNode = node.childForFieldName('path');
+  if (!pathNode) return out;
+  const source = codeNavStringValue(pathNode);
+  const alias = node.childForFieldName('name');
+  const parts = source.split('/');
+  const local = alias ? alias.text : parts[parts.length - 1];
+  codeNavPushImport(out, node, {
+    name: local,
+    original: '',
+    source,
+    kind: 'go',
+  });
+  return out;
+}
+
+function codeNavCIncludes(ctx, node, ancestors) {
+  const out = [];
+  if (node.type !== 'preproc_include') return out;
+  const pathNode = node.childForFieldName('path');
+  if (!pathNode) return out;
+  const raw = pathNode.text.trim();
+  const system = raw.startsWith('<');
+  codeNavPushImport(out, node, {
+    name: '',
+    source: raw.replace(/^[<"]|[>"]$/g, ''),
+    kind: 'include',
+    system,
+    relativeToDir: !system,
+  });
+  return out;
+}
+
+function codeNavJavaImports(ctx, node, ancestors) {
+  const out = [];
+  if (node.type !== 'import_declaration') return out;
+  let text = node.text.replace(/^import\s+/, '').replace(/;\s*$/, '').trim();
+  const isStatic = /^static\s+/.test(text);
+  if (isStatic) text = text.replace(/^static\s+/, '');
+  let name = '';
+  let source = text;
+  if (!text.endsWith('.*')) {
+    const parts = text.split('.');
+    name = parts.pop() || '';
+    source = parts.join('.');
+  } else {
+    source = text.slice(0, -2);
+  }
+  codeNavPushImport(out, node, {
+    name,
+    original: name,
+    source,
+    kind: isStatic ? 'java-static' : 'java',
+  });
+  return out;
+}
+
+function codeNavCSharpImports(ctx, node, ancestors) {
+  const out = [];
+  if (node.type !== 'using_directive') return out;
+  let text = node.text.replace(/;\s*$/, '').trim();
+  text = text.replace(/^(?:global\s+)?using\s+(?:static\s+)?/, '');
+  let name = '';
+  let source = text;
+  if (text.includes('=')) {
+    const parts = text.split('=');
+    name = parts.shift().trim();
+    source = parts.join('=').trim();
+  } else {
+    const parts = text.split('.');
+    name = parts.pop() || '';
+    source = parts.join('.');
+  }
+  codeNavPushImport(out, node, {
+    name,
+    original: '',
+    source,
+    kind: 'csharp',
+  });
+  return out;
+}
+
+function codeNavKotlinImports(ctx, node, ancestors) {
+  const out = [];
+  if (node.type !== 'import_header') return out;
+  let text = node.text.replace(/^import\s+/, '').replace(/;\s*$/, '').trim();
+  let name = '';
+  let original = '';
+  const aliasMatch = text.match(/\s+as\s+([A-Za-z_][\w]*)$/);
+  if (aliasMatch) {
+    name = aliasMatch[1];
+    text = text.slice(0, aliasMatch.index).trim();
+    original = text.split('.').pop() || '';
+  }
+  let source = text;
+  if (!text.endsWith('.*') && !name) {
+    const parts = text.split('.');
+    name = parts.pop() || '';
+    source = parts.join('.');
+  } else if (text.endsWith('.*')) {
+    source = text.slice(0, -2);
+  }
+  if (!original) original = text.split('.').pop() || '';
+  codeNavPushImport(out, node, {
+    name,
+    original,
+    source,
+    kind: 'kotlin',
+  });
+  return out;
+}
+
+function codeNavSwiftImports(ctx, node, ancestors) {
+  const out = [];
+  if (node.type !== 'import_declaration') return out;
+  let text = node.text.replace(/^import\s+/, '').trim();
+  text = text.replace(
+    /^(?:class|struct|enum|protocol|func|var|let|typealias|actor)\s+/,
+    ''
+  );
+  const parts = text.split('.');
+  let name = parts.pop() || '';
+  let source = parts.join('.');
+  if (!source) source = name;
+  codeNavPushImport(out, node, {
+    name,
+    original: '',
+    source,
+    kind: 'swift',
+  });
+  return out;
+}
+
+function codeNavPhpImports(ctx, node, ancestors) {
+  const out = [];
+  if (node.type === 'namespace_use_declaration') {
+    const clauses = codeNavDescendants(node, 'namespace_use_clause');
+    for (const clause of clauses) {
+      let text = clause.text.replace(/;\s*$/, '').trim();
+      text = text.replace(/^(?:function|const)\s+/, '');
+      const parts = text.split(/\s+as\s+/);
+      const source = parts[0].trim();
+      const alias = parts.length > 1 ? parts[parts.length - 1].trim() : '';
+      const segments = source.split('\\');
+      const original = segments[segments.length - 1];
+      codeNavPushImport(out, node, {
+        name: alias || original,
+        original,
+        source: segments.slice(0, -1).join('\\'),
+        kind: 'php',
+      });
+    }
+    return out;
+  }
+  if (
+    node.type === 'require_expression' ||
+    node.type === 'require_once_expression' ||
+    node.type === 'include_expression' ||
+    node.type === 'include_once_expression'
+  ) {
+    const stringNode = codeNavFirstDescendant(node, ['string']);
+    if (!stringNode) return out;
+    const source = codeNavStringValue(stringNode);
+    codeNavPushImport(out, node, {
+      name: '',
+      source,
+      kind: 'include',
+      relativeToDir: node.text.includes('__DIR__'),
+    });
+  }
+  return out;
+}
+
+function codeNavRubyImports(ctx, node, ancestors) {
+  const out = [];
+  if (node.type !== 'call') return out;
+  const nameNode =
+    node.childForFieldName('method') ||
+    node.childForFieldName('name') ||
+    node.namedChildren.find((child) => child.type === 'identifier');
+  const functionName = nameNode ? nameNode.text : '';
+  if (functionName !== 'require' && functionName !== 'require_relative') {
+    return out;
+  }
+  const stringNode = codeNavFirstDescendant(node, ['string']);
+  if (!stringNode) return out;
+  codeNavPushImport(out, node, {
+    name: '',
+    source: codeNavStringValue(stringNode),
+    kind: functionName === 'require_relative' ? 'ruby-relative' : 'ruby',
+    relativeToDir: functionName === 'require_relative',
+  });
+  return out;
+}
+
+function codeNavBashImports(ctx, node, ancestors) {
+  const out = [];
+  if (node.type !== 'command') return out;
+  const nameNode = node.childForFieldName('name');
+  const command = nameNode ? nameNode.text : '';
+  if (command !== 'source' && command !== '.') return out;
+  const word = node.namedChildren.find((child) => child.type === 'word');
+  if (!word) return out;
+  codeNavPushImport(out, node, {
+    name: '',
+    source: codeNavCleanName(word.text, null),
+    kind: 'bash',
+    relativeToDir: true,
+  });
+  return out;
+}
+
+function codeNavLuaRequireSource(node) {
+  let source = '';
+  const visit = (current) => {
+    if (source) return;
+    if (
+      current.type === 'call' ||
+      current.type === 'function_call'
+    ) {
+      const functionNode =
+        current.childForFieldName('name') || current.namedChildren[0];
+      if (functionNode && functionNode.text === 'require') {
+        const stringNode = codeNavFirstDescendant(current, ['string']);
+        if (stringNode) {
+          source = codeNavStringValue(stringNode);
+          return;
+        }
+      }
+    }
+    for (const child of current.namedChildren) visit(child);
+  };
+  visit(node);
+  return source;
+}
+
+function codeNavLuaImports(ctx, node, ancestors) {
+  const out = [];
+  if (node.type === 'assignment_statement') {
+    const list =
+      node.namedChildren.find((child) => child.type === 'variable_list') ||
+      node.childForFieldName('left');
+    const nameNode =
+      list &&
+      (list.childForFieldName('name') ||
+        codeNavFirstDescendant(list, ['identifier']));
+    const source = codeNavLuaRequireSource(node);
+    if (nameNode && source) {
+      codeNavPushImport(out, node, {
+        name: nameNode.text,
+        original: '',
+        source,
+        kind: 'lua',
+      });
+    }
+    return out;
+  }
+  if (node.type === 'call' || node.type === 'function_call') {
+    if (
+      ancestors.some(
+        (ancestor) => ancestor.type === 'assignment_statement'
+      )
+    ) {
+      return out;
+    }
+    const functionNode =
+      node.childForFieldName('name') || node.namedChildren[0];
+    if (!functionNode || functionNode.text !== 'require') return out;
+    const stringNode = codeNavFirstDescendant(node, ['string']);
+    if (stringNode) {
+      codeNavPushImport(out, node, {
+        name: '',
+        source: codeNavStringValue(stringNode),
+        kind: 'lua',
+      });
+    }
+  }
+  return out;
+}
+
+function codeNavScalaImports(ctx, node, ancestors) {
+  const out = [];
+  if (node.type !== 'import_declaration') return out;
+  const pathNodes = node.namedChildren.filter(
+    (child) => child.type === 'identifier'
+  );
+  const base = pathNodes.map((child) => child.text).join('.');
+  const selectors = node.namedChildren.find(
+    (child) => child.type === 'namespace_selectors'
+  );
+  const renamed = node.namedChildren.find(
+    (child) => child.type === 'as_renamed_identifier'
+  );
+  const wildcard = node.namedChildren.find(
+    (child) => child.type === 'namespace_wildcard'
+  );
+  if (selectors) {
+    for (const child of selectors.namedChildren) {
+      if (child.type !== 'identifier') continue;
+      codeNavPushImport(out, node, {
+        name: child.text,
+        original: child.text,
+        source: base,
+        kind: 'scala',
+      });
+    }
+    return out;
+  }
+  if (renamed) {
+    const nameNode = renamed.childForFieldName('name');
+    const alias = renamed.childForFieldName('alias');
+    if (nameNode) {
+      codeNavPushImport(out, node, {
+        name: (alias || nameNode).text,
+        original: nameNode.text,
+        source: [base, nameNode.text].filter(Boolean).join('.'),
+        kind: 'scala',
+      });
+    }
+    return out;
+  }
+  if (wildcard) {
+    codeNavPushImport(out, node, {
+      name: '*',
+      original: '*',
+      source: base,
+      kind: 'scala',
+    });
+    return out;
+  }
+  if (pathNodes.length) {
+    const last = pathNodes[pathNodes.length - 1];
+    codeNavPushImport(out, node, {
+      name: last.text,
+      original: last.text,
+      source: pathNodes
+        .slice(0, -1)
+        .map((child) => child.text)
+        .join('.'),
+      kind: 'scala',
+    });
+  }
+  return out;
+}
+
+function codeNavCssImports(ctx, node, ancestors) {
+  const out = [];
+  if (node.type !== 'import_statement') return out;
+  const sourceNode = codeNavFirstDescendant(node, ['string_value']);
+  if (!sourceNode) return out;
+  codeNavPushImport(out, node, {
+    name: '',
+    source: codeNavStringValue(sourceNode),
+    kind: 'css',
+    relativeToDir: true,
+  });
+  return out;
+}
+
+function codeNavHtmlImports(ctx, node, ancestors) {
+  const out = [];
+  if (node.type !== 'element' && node.type !== 'script_element') return out;
+  const startTag = node.namedChildren.find(
+    (child) => child.type === 'start_tag'
+  );
+  if (!startTag) return out;
+  const tagNode = startTag.namedChildren.find(
+    (child) => child.type === 'tag_name'
+  );
+  if (!tagNode) return out;
+  const tag = tagNode.text.toLowerCase();
+  if (tag === 'link') {
+    const rel = codeNavHtmlAttribute(startTag, 'rel') || '';
+    if (!rel.toLowerCase().includes('stylesheet')) return out;
+    const href = codeNavHtmlAttribute(startTag, 'href');
+    if (href) {
+      codeNavPushImport(out, node, {
+        name: '',
+        source: href,
+        kind: 'stylesheet',
+        relativeToDir: true,
+      });
+    }
+  } else if (tag === 'script') {
+    const src = codeNavHtmlAttribute(startTag, 'src');
+    if (src) {
+      codeNavPushImport(out, node, {
+        name: '',
+        source: src,
+        kind: 'script',
+        relativeToDir: true,
+      });
+    }
+  }
+  return out;
+}
+
+function codeNavImportsForNode(ctx, node, ancestors) {
+  switch (ctx.config.imports) {
+    case 'js':
+      return codeNavJsImports(ctx, node, ancestors);
+    case 'python':
+      return codeNavPythonImports(ctx, node, ancestors);
+    case 'rust':
+      return codeNavRustImports(ctx, node, ancestors);
+    case 'go':
+      return codeNavGoImports(ctx, node, ancestors);
+    case 'include':
+      return codeNavCIncludes(ctx, node, ancestors);
+    case 'java':
+      return codeNavJavaImports(ctx, node, ancestors);
+    case 'csharp':
+      return codeNavCSharpImports(ctx, node, ancestors);
+    case 'kotlin':
+      return codeNavKotlinImports(ctx, node, ancestors);
+    case 'swift':
+      return codeNavSwiftImports(ctx, node, ancestors);
+    case 'php':
+      return codeNavPhpImports(ctx, node, ancestors);
+    case 'ruby':
+      return codeNavRubyImports(ctx, node, ancestors);
+    case 'bash':
+      return codeNavBashImports(ctx, node, ancestors);
+    case 'lua':
+      return codeNavLuaImports(ctx, node, ancestors);
+    case 'scala':
+      return codeNavScalaImports(ctx, node, ancestors);
+    case 'css':
+      return codeNavCssImports(ctx, node, ancestors);
+    case 'html':
+      return codeNavHtmlImports(ctx, node, ancestors);
+    default:
+      return [];
+  }
+}
+
+function codeNavWalkTree(ctx, root) {
+  const symbols = [];
+  const imports = [];
+  let symbolDepth = 0;
+  const visit = (node, ancestors) => {
+    const created = codeNavSymbolsForNode(ctx, node, ancestors);
+    for (const symbol of created) {
+      symbol.depth = symbolDepth;
+      symbol.index = symbols.length;
+      symbols.push(symbol);
+    }
+    const hasOutline = created.some((symbol) => symbol.outline);
+    if (hasOutline) symbolDepth++;
+    const importEntries = codeNavImportsForNode(ctx, node, ancestors);
+    for (const entry of importEntries) imports.push(entry);
+    for (const child of node.namedChildren) {
+      ancestors.push(node);
+      visit(child, ancestors);
+      ancestors.pop();
+    }
+    if (hasOutline) symbolDepth--;
+  };
+  visit(root, []);
+  imports.sort(
+    (left, right) =>
+      left.line - right.line || left.column - right.column
+  );
+  imports.forEach((entry, index) => {
+    entry.index = index;
+  });
+  return {
+    symbols,
+    imports,
+    outline: symbols.filter((symbol) => symbol.outline),
+  };
+}
+
+async function codeNavBuildIndex(language, source) {
+  const config = CODE_NAV_CONFIGS[language];
+  if (!config) throw new Error('No navigation grammar for this language');
+  if (source.length > CODE_NAV_MAX_CHARS) {
+    throw new Error('This file is too large for the outline');
+  }
+  const runtime = await codeNavParserFor(config.grammar);
+  if (!runtime.parser) {
+    runtime.parser = new window.TreeSitter.Parser();
+    runtime.parser.setLanguage(runtime.language);
+  }
+  let tree;
+  try {
+    tree = runtime.parser.parse(source);
+  } catch (error) {
+    throw new Error('This language could not be parsed');
+  }
+  if (!tree || !tree.rootNode) throw new Error('The syntax tree is empty');
+  try {
+    const ctx = {
+      language,
+      config,
+      source,
+      lineCount: codeNavLineCount(source),
+    };
+    return codeNavWalkTree(ctx, tree.rootNode);
+  } finally {
+    try {
+      tree.delete();
+    } catch (error) {
+      // Cleaning up a tree is best effort.
+    }
+  }
+}
+
+async function codeNavReadTextFile(path, maxBytes) {
+  const result = await nativeRequest(
+    'read-text-file',
+    { path, max: maxBytes || CODE_NAV_FILE_MAX },
+    15000
+  );
+  return String(result.text == null ? '' : result.text);
+}
+
+async function codeNavCachedIndex(path, language, text) {
+  const key = language + ':' + text.length + ':' + codeNavHash(text);
+  const cached = codeNavFileCache.get(path);
+  if (cached && cached.key === key) return cached.index;
+  const index = await codeNavBuildIndex(language, text);
+  codeNavFileCache.set(path, { key, language, index });
+  if (codeNavFileCache.size > 160) {
+    const oldest = codeNavFileCache.keys().next().value;
+    if (oldest !== undefined) codeNavFileCache.delete(oldest);
+  }
+  return index;
+}
+
+async function codeNavListDirectory(path) {
+  if (!path) return [];
+  if (codeNavDirCache.has(path)) return codeNavDirCache.get(path);
+  const entries = await new Promise((resolve) => {
+    const id = ++state.projectSeq;
+    let finished = false;
+    const finish = (value) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = setTimeout(() => {
+      if (!finished) state.projectDirRequests.delete(id);
+      finish([]);
+    }, 5000);
+    state.projectDirRequests.set(id, (list) => {
+      finish(Array.isArray(list) ? list : []);
+    });
+    native.send('list-dir', { id, path });
+  });
+  codeNavDirCache.set(path, entries);
+  return entries;
+}
+
+function codeNavProjectRoot() {
+  return codeNavNormalizePath(
+    (state.project && state.project.root) || state.docProjectRoot || ''
+  );
+}
+
+function codeNavUnique(values) {
+  const seen = new Set();
+  const out = [];
+  for (const value of values) {
+    if (!value) continue;
+    const normalized = codeNavNormalizePath(value);
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+  }
+  return out;
+}
+
+function codeNavJsCandidates(entry, currentPath) {
+  const source = String(entry.source || '').trim();
+  if (!source) return [];
+  const relative =
+    source.startsWith('./') ||
+    source.startsWith('../') ||
+    source.startsWith('.\\') ||
+    source.startsWith('..\\') ||
+    source.startsWith('/');
+  const base = relative
+    ? source.startsWith('/')
+      ? codeNavNormalizePath(source)
+      : codeNavJoin(codeNavDirname(currentPath), source)
+    : codeNavJoin(codeNavProjectRoot() || codeNavDirname(currentPath), source);
+  const extensions = ['js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'mts', 'cts', 'json'];
+  const out = [];
+  if (/\.[A-Za-z0-9]+$/.test(base)) out.push(base);
+  out.push(base);
+  for (const extension of extensions) out.push(base + '.' + extension);
+  const withoutExtension = base.replace(
+    /\.(?:js|jsx|mjs|cjs|ts|tsx|mts|cts)$/i,
+    ''
+  );
+  if (withoutExtension !== base) {
+    out.push(withoutExtension);
+    for (const extension of extensions) {
+      out.push(withoutExtension + '.' + extension);
+    }
+  }
+  for (const extension of extensions) out.push(base + '/index.' + extension);
+  return codeNavUnique(out);
+}
+
+function codeNavPythonCandidates(entry, currentPath) {
+  const source = String(entry.source || '').trim();
+  if (!source) return [];
+  const dots = (source.match(/^\.+/) || [''])[0].length;
+  const rest = source.slice(dots);
+  let baseDirectory = codeNavDirname(currentPath);
+  const directories = [];
+  if (dots) {
+    for (let index = 1; index < dots; index++) {
+      baseDirectory = codeNavDirname(baseDirectory);
+    }
+    directories.push(baseDirectory);
+  } else {
+    directories.push(codeNavDirname(currentPath));
+    const root = codeNavProjectRoot();
+    if (root) directories.push(root);
+  }
+  const out = [];
+  for (const directory of directories) {
+    if (!rest) {
+      out.push(codeNavJoin(directory, '__init__.py'));
+      continue;
+    }
+    const base = codeNavJoin(directory, rest.replace(/\./g, '/'));
+    out.push(base + '.py', base + '/__init__.py', base + '.pyi', base + '/__init__.pyi');
+  }
+  return codeNavUnique(out);
+}
+
+function codeNavRustModuleDirs(currentPath) {
+  const directory = codeNavDirname(currentPath);
+  const name = codeNavBasename(currentPath);
+  if (name === 'mod.rs' || name === 'lib.rs' || name === 'main.rs') {
+    return { selfDir: directory, parentDir: codeNavDirname(directory) };
+  }
+  const stem = name.replace(/\.rs$/i, '');
+  return {
+    selfDir: codeNavJoin(directory, stem),
+    parentDir: directory,
+  };
+}
+
+async function codeNavCargoRoot(startDirectory) {
+  let directory = codeNavNormalizePath(startDirectory);
+  for (let index = 0; index < 9; index++) {
+    if (codeNavCargoRootCache.has(directory)) {
+      const cached = codeNavCargoRootCache.get(directory);
+      if (cached) return cached;
+    } else {
+      let found = null;
+      try {
+        await codeNavReadTextFile(codeNavJoin(directory, 'Cargo.toml'), 64 * 1024);
+        found = directory;
+      } catch (error) {
+        found = null;
+      }
+      codeNavCargoRootCache.set(directory, found);
+      if (found) return found;
+    }
+    const parent = codeNavDirname(directory);
+    if (!parent || parent === directory) break;
+    directory = parent;
+  }
+  return null;
+}
+
+async function codeNavRustCandidates(entry, currentPath) {
+  const out = [];
+  if (entry.kind === 'rust-mod') {
+    const { selfDir } = codeNavRustModuleDirs(currentPath);
+    const name = entry.fileHint || entry.name;
+    if (!name) return out;
+    out.push(codeNavJoin(selfDir, name + '.rs'));
+    out.push(codeNavJoin(selfDir, name + '/mod.rs'));
+    return codeNavUnique(out);
+  }
+  const source = String(entry.source || '').trim();
+  if (!source) return out;
+  const segments = source.split('::').filter(Boolean);
+  if (!segments.length) return out;
+  let baseDirectory = '';
+  let index = 0;
+  if (segments[0] === 'crate') {
+    const root =
+      (await codeNavCargoRoot(codeNavDirname(currentPath))) ||
+      codeNavProjectRoot();
+    if (!root) return out;
+    baseDirectory = codeNavJoin(root, 'src');
+    index = 1;
+  } else {
+    const dirs = codeNavRustModuleDirs(currentPath);
+    if (segments[0] === 'self') {
+      baseDirectory = dirs.selfDir;
+      index = 1;
+    } else if (segments[0] === 'super') {
+      baseDirectory = dirs.parentDir;
+      index = 1;
+      while (segments[index] === 'super') {
+        baseDirectory = codeNavDirname(baseDirectory);
+        index++;
+      }
+    } else {
+      return out;
+    }
+  }
+  const rest = segments.slice(index);
+  if (!rest.length) {
+    out.push(baseDirectory + '/lib.rs', baseDirectory + '/main.rs');
+    return codeNavUnique(out);
+  }
+  const base = codeNavJoin(baseDirectory, rest.join('/'));
+  out.push(base + '.rs', base + '/mod.rs');
+  return codeNavUnique(out);
+}
+
+function codeNavWebAssetCandidates(entry, currentPath) {
+  const out = [];
+  let source = String(entry.source || '').trim();
+  source = source.split('#')[0].split('?')[0].trim();
+  if (!source) return out;
+  if (
+    /^[a-z][a-z0-9+.-]*:/i.test(source) ||
+    source.startsWith('//')
+  ) {
+    return out;
+  }
+  const directory = codeNavDirname(currentPath);
+  const root = codeNavProjectRoot();
+  if (source.startsWith('/')) {
+    const relative = source.replace(/^\/+/, '');
+    if (root) out.push(codeNavJoin(root, relative));
+    out.push(codeNavJoin(directory, relative));
+  } else {
+    out.push(codeNavJoin(directory, source));
+    if (root && entry.relativeToDir !== true) out.push(codeNavJoin(root, source));
+  }
+  return codeNavUnique(out);
+}
+
+function codeNavLuaCandidates(entry, currentPath) {
+  const source = String(entry.source || '').trim();
+  if (!source) return [];
+  const directories = [codeNavDirname(currentPath)];
+  const root = codeNavProjectRoot();
+  if (root) directories.push(root);
+  const out = [];
+  const explicitLua = /\.lua$/i.test(source);
+  const modulePath = explicitLua ? source : source.replace(/\./g, '/');
+  for (const directory of directories) {
+    if (explicitLua) {
+      out.push(codeNavJoin(directory, modulePath));
+    } else {
+      out.push(codeNavJoin(directory, modulePath + '.lua'));
+      out.push(codeNavJoin(directory, modulePath + '/init.lua'));
+    }
+  }
+  return codeNavUnique(out);
+}
+
+async function codeNavModuleCandidates(entry, language, currentPath) {
+  if (!entry) return [];
+  const directory = codeNavDirname(currentPath);
+  const root = codeNavProjectRoot();
+  const out = [];
+  const source = String(entry.source || '').trim();
+  switch (language) {
+    case 'javascript':
+    case 'typescript':
+    case 'tsx':
+      return codeNavJsCandidates(entry, currentPath);
+    case 'python':
+      return codeNavPythonCandidates(entry, currentPath);
+    case 'rust':
+      return codeNavRustCandidates(entry, currentPath);
+    case 'c':
+    case 'cpp':
+    case 'objectivec': {
+      if (!source || entry.system) return [];
+      if (entry.relativeToDir) {
+        out.push(codeNavJoin(directory, source.replace(/^\/+/, '')));
+      } else if (source.startsWith('/')) {
+        out.push(codeNavNormalizePath(source));
+      } else {
+        out.push(codeNavJoin(directory, source));
+        if (root) out.push(codeNavJoin(root, source));
+      }
+      return codeNavUnique(out);
+    }
+    case 'php': {
+      if (entry.kind !== 'include' || !source) return [];
+      if (entry.relativeToDir) {
+        out.push(codeNavJoin(directory, source.replace(/^\/+/, '')));
+      } else if (source.startsWith('/')) {
+        out.push(codeNavNormalizePath(source));
+      } else {
+        out.push(codeNavJoin(directory, source));
+        if (root) out.push(codeNavJoin(root, source));
+      }
+      return codeNavUnique(out);
+    }
+    case 'ruby': {
+      if (!source) return [];
+      const directories = entry.relativeToDir ? [directory] : [directory];
+      if (!entry.relativeToDir && root) directories.push(root);
+      for (const dir of directories) {
+        const base = codeNavJoin(dir, source);
+        out.push(base);
+        if (!/\.[A-Za-z0-9]+$/.test(base)) out.push(base + '.rb');
+      }
+      return codeNavUnique(out);
+    }
+    case 'bash': {
+      if (!source || source.includes('$')) return [];
+      const directories = [directory];
+      if (root) directories.push(root);
+      for (const dir of directories) {
+        out.push(codeNavJoin(dir, source));
+        if (!/\.[A-Za-z0-9]+$/.test(source)) out.push(codeNavJoin(dir, source + '.sh'));
+      }
+      return codeNavUnique(out);
+    }
+    case 'lua':
+      return codeNavLuaCandidates(entry, currentPath);
+    case 'css':
+    case 'html':
+      return codeNavWebAssetCandidates(entry, currentPath);
+    default:
+      return [];
+  }
+}
+
+function codeNavDefinitionVisible(symbol, line) {
+  if (
+    symbol.kind === 'variable' ||
+    symbol.kind === 'param' ||
+    symbol.kind === 'field'
+  ) {
+    return (
+      line >= symbol.scopeStartLine && line <= symbol.scopeEndLine
+    );
+  }
+  return true;
+}
+
+function codeNavSortByLine(left, right) {
+  return left.line - right.line || left.column - right.column;
+}
+
+function codeNavFindDefinition(index, word, options) {
+  const settings = options || {};
+  let candidates = index.symbols.filter((symbol) => symbol.name === word);
+  if (!candidates.length) return null;
+  if (settings.topLevel) {
+    const outline = candidates.filter((symbol) => symbol.outline);
+    if (outline.length) candidates = outline;
+    const structural = candidates.filter(
+      (symbol) =>
+        symbol.kind !== 'variable' &&
+        symbol.kind !== 'param' &&
+        symbol.kind !== 'field'
+    );
+    if (structural.length) candidates = structural;
+  }
+  candidates.sort(codeNavSortByLine);
+  return candidates[0] || null;
+}
+
+function codeNavPickLocal(index, word, caret) {
+  let candidates = index.symbols.filter((symbol) => symbol.name === word);
+  if (!candidates.length) return null;
+  if (caret && Number.isFinite(Number(caret.line))) {
+    const line = Number(caret.line);
+    const visible = candidates.filter((symbol) =>
+      codeNavDefinitionVisible(symbol, line)
+    );
+    if (visible.length) candidates = visible;
+    const column = Number(caret.ch) || 0;
+    const before = candidates.filter(
+      (symbol) =>
+        symbol.line < line ||
+        (symbol.line === line && symbol.column <= column)
+    );
+    if (before.length) {
+      before.sort(
+        (left, right) =>
+          right.line - left.line || right.column - left.column
+      );
+      return before[0];
+    }
+    candidates.sort(codeNavSortByLine);
+    return candidates[0] || null;
+  }
+  const outline = candidates.filter((symbol) => symbol.outline);
+  if (outline.length) candidates = outline;
+  const structural = candidates.filter(
+    (symbol) =>
+      symbol.kind !== 'variable' &&
+      symbol.kind !== 'param' &&
+      symbol.kind !== 'field'
+  );
+  if (structural.length) candidates = structural;
+  candidates.sort(codeNavSortByLine);
+  return candidates[0] || null;
+}
+
+function codeNavShouldScanForImport(entry, language) {
+  if (!entry || !entry.source) return true;
+  const source = entry.source;
+  if (
+    language === 'javascript' ||
+    language === 'typescript' ||
+    language === 'tsx' ||
+    language === 'python' ||
+    language === 'rust'
+  ) {
+    if (language === 'rust') {
+      return (
+        source.startsWith('crate::') ||
+        source.startsWith('self::') ||
+        source.startsWith('super::')
+      );
+    }
+    if (language === 'python') return false;
+    return source.startsWith('.') || source.startsWith('/');
+  }
+  if (language === 'go') return false;
+  return true;
+}
+
+async function codeNavScanProject(word, language, options) {
+  const settings = options || {};
+  const config = CODE_NAV_CONFIGS[language];
+  if (!config || !config.fallback) return null;
+  const currentPath = state.docPath || '';
+  if (!currentPath) return null;
+  const currentDir = codeNavDirname(currentPath);
+  const root = codeNavProjectRoot();
+  const directoryScan = config.fallback === 'directory';
+  const base = directoryScan ? currentDir : root || currentDir;
+  const maxDepth =
+    settings.maxDepth === undefined
+      ? directoryScan
+        ? language === 'go'
+          ? 0
+          : 2
+        : 4
+      : settings.maxDepth;
+  const queue = [{ directory: base, depth: 0 }];
+  const seenDirs = new Set();
+  const candidateFiles = [];
+  let directoryCount = 0;
+  while (
+    queue.length &&
+    directoryCount < CODE_NAV_SCAN_DIRS &&
+    candidateFiles.length < CODE_NAV_SCAN_FILES
+  ) {
+    const item = queue.shift();
+    if (seenDirs.has(item.directory)) continue;
+    seenDirs.add(item.directory);
+    directoryCount++;
+    let entries = [];
+    try {
+      entries = await codeNavListDirectory(item.directory);
+    } catch (error) {
+      continue;
+    }
+    for (const entry of entries) {
+      const path = codeNavNormalizePath(
+        entry.path || codeNavJoin(item.directory, entry.name || '')
+      );
+      if (entry.dir) {
+        const name = String(entry.name || codeNavBasename(path)).toLowerCase();
+        if (
+          item.depth >= maxDepth ||
+          name.startsWith('.') ||
+          CODE_NAV_SKIP_DIRS.has(name)
+        ) {
+          continue;
+        }
+        queue.push({ directory: path, depth: item.depth + 1 });
+      } else {
+        if (!CODE_NAV_CONFIGS[codeNavLanguageForFile(path, language) || '']) continue;
+        candidateFiles.push(path);
+      }
+    }
+  }
+  if (!candidateFiles.length) return null;
+  const lowerWord = word.toLowerCase();
+  candidateFiles.sort((left, right) => {
+    const leftName = codeNavBasename(left).toLowerCase();
+    const rightName = codeNavBasename(right).toLowerCase();
+    const leftMatch = leftName.includes(lowerWord) ? 0 : 1;
+    const rightMatch = rightName.includes(lowerWord) ? 0 : 1;
+    return leftMatch - rightMatch;
+  });
+  for (const file of candidateFiles.slice(0, CODE_NAV_SCAN_FILES)) {
+    if (codeNavSamePath(file, currentPath)) continue;
+    try {
+      const text = await codeNavReadTextFile(file, CODE_NAV_FILE_MAX);
+      const fileLanguage = codeNavLanguageForFile(file, language);
+      if (!fileLanguage || !CODE_NAV_CONFIGS[fileLanguage]) continue;
+      const index = await codeNavCachedIndex(file, fileLanguage, text);
+      const definition = codeNavFindDefinition(index, word, { topLevel: true });
+      if (definition) {
+        return {
+          path: file,
+          line: definition.nameLine,
+          column: definition.nameColumn,
+          kind: definition.kind,
+        };
+      }
+    } catch (error) {
+      // Unreadable or unsupported files are simply skipped.
+    }
+  }
+  return null;
+}
+
+async function codeNavResolveImportEntry(entry, language, currentPath) {
+  if (!entry) return null;
+  const candidates = await codeNavModuleCandidates(entry, language, currentPath);
+  let firstExisting = '';
+  const lookup = entry.original || entry.name || '';
+  const moduleOnly =
+    !lookup ||
+    lookup === '*' ||
+    entry.original === '*' ||
+    entry.name === '*';
+  for (const candidate of candidates) {
+    let text;
+    try {
+      text = await codeNavReadTextFile(candidate, CODE_NAV_FILE_MAX);
+    } catch (error) {
+      continue;
+    }
+    if (!firstExisting) firstExisting = candidate;
+    if (moduleOnly) {
+      return { path: candidate, line: 0, column: 0 };
+    }
+    try {
+      const fileLanguage = codeNavLanguageForFile(candidate, language);
+      if (!fileLanguage) continue;
+      const index = await codeNavCachedIndex(candidate, fileLanguage, text);
+      let definition = codeNavFindDefinition(index, lookup, { topLevel: true });
+      if (!definition && entry.name && entry.name !== lookup) {
+        definition = codeNavFindDefinition(index, entry.name, { topLevel: true });
+      }
+      if (definition) {
+        return {
+          path: candidate,
+          line: definition.nameLine,
+          column: definition.nameColumn,
+          kind: definition.kind,
+        };
+      }
+    } catch (error) {
+      // A module that parses badly can still be opened by its path below.
+    }
+  }
+  if (
+    lookup &&
+    lookup !== '*' &&
+    codeNavShouldScanForImport(entry, language)
+  ) {
+    const found = await codeNavScanProject(lookup, language);
+    if (found) return found;
+  }
+  if (firstExisting) return { path: firstExisting, line: 0, column: 0 };
+  return null;
+}
+
+function codeNavIsWordChar(character) {
+  if (!character) return false;
+  if (/[A-Za-z0-9_$]/.test(character)) return true;
+  return character.charCodeAt(0) > 127;
+}
+
+function codeNavWordAtText(text, offset) {
+  const source = String(text || '');
+  let position = Math.max(0, Math.min(source.length, Number(offset) || 0));
+  if (
+    !codeNavIsWordChar(source[position] || '') &&
+    codeNavIsWordChar(source[position - 1] || '')
+  ) {
+    position--;
+  }
+  if (!codeNavIsWordChar(source[position] || '')) return null;
+  let start = position;
+  let end = position + 1;
+  while (start > 0 && codeNavIsWordChar(source[start - 1])) start--;
+  while (end < source.length && codeNavIsWordChar(source[end])) end++;
+  const word = source.slice(start, end);
+  return word ? { word, start, end } : null;
+}
+
+function codeNavOffsetForPosition(text, line, column) {
+  const source = String(text || '');
+  const lines = source.split('\n');
+  const targetLine = Math.max(0, Math.min(lines.length - 1, Number(line) || 0));
+  let offset = 0;
+  for (let index = 0; index < targetLine; index++) {
+    offset += lines[index].length + 1;
+  }
+  const targetColumn = Math.max(
+    0,
+    Math.min(lines[targetLine].length, Number(column) || 0)
+  );
+  return offset + targetColumn;
+}
+
+function codeNavJumpToLocation(target) {
+  if (!target) return;
+  if (
+    state.kind === 'html' &&
+    state.mode === 'preview' &&
+    !isCodeViewKind(state.kind)
+  ) {
+    applyMode('edit', { persist: false, notify: false });
+  }
+  const line = Math.max(0, Number(target.line) || 0);
+  const column = Math.max(0, Number(target.column) || 0);
+  if (isCodeViewKind(state.kind) && dom.codeInput) {
+    const offset = codeNavOffsetForPosition(dom.codeInput.value, line, column);
+    dom.codeInput.focus({ preventScroll: true });
+    dom.codeInput.setSelectionRange(offset, offset);
+    const style = getComputedStyle(dom.codeInput);
+    const lineHeight =
+      parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.62;
+    const paddingTop = parseFloat(style.paddingTop) || 0;
+    if (dom.codeScroll) {
+      dom.codeScroll.scrollTop = Math.max(
+        0,
+        paddingTop + line * lineHeight - dom.codeScroll.clientHeight * 0.3
+      );
+    }
+    updateCursor();
+    scheduleRevealCodeCaret();
+    return;
+  }
+  if (editor) {
+    const cursor = { line, ch: column };
+    editor.focus();
+    editor.setCursor(cursor);
+    editor.scrollIntoView(cursor, 100);
+    updateCursor();
+  }
+}
+
+async function codeNavNavigate(target) {
+  if (!target) return;
+  const targetPath = target.path ? codeNavNormalizePath(target.path) : '';
+  if (targetPath && !codeNavSamePath(targetPath, state.docPath || '')) {
+    const pending = {
+      path: targetPath,
+      line: Math.max(0, Number(target.line) || 0),
+      column: Math.max(0, Number(target.column) || 0),
+    };
+    state.pendingCodeReveal = pending;
+    setTimeout(() => {
+      if (state.pendingCodeReveal === pending) state.pendingCodeReveal = null;
+    }, 15000);
+    native.send('open-path', {
+      path: targetPath,
+      preview: false,
+      text: currentText(),
+    });
+    showToast('Opening ' + codeNavBasename(targetPath), '', 1400);
+    return;
+  }
+  codeNavJumpToLocation(target);
+}
+
+async function codeNavCurrentIndex() {
+  const language = codeNavLanguageForCurrent();
+  if (!language) return null;
+  const source = currentText();
+  if (source.length > CODE_NAV_MAX_CHARS) return null;
+  const key = language + ':' + source.length + ':' + codeNavHash(source);
+  if (
+    state.codeNavIndex &&
+    state.codeNavKey === key &&
+    state.codeNavLanguage === language
+  ) {
+    return state.codeNavIndex;
+  }
+  const index = await codeNavBuildIndex(language, source);
+  state.codeNavIndex = index;
+  state.codeNavKey = key;
+  state.codeNavLanguage = language;
+  state.codeNavError = '';
+  if (state.codePanelOpen) renderCodePanel();
+  return index;
+}
+
+function codeNavCaretFromEditor() {
+  if (!editor) return null;
+  const cursor = editor.getCursor();
+  return { line: cursor.line, ch: cursor.ch };
+}
+
+function codeNavWordFromEditor() {
+  if (!editor) return null;
+  const cursor = editor.getCursor();
+  return codeNavWordAtText(
+    editor.getValue(),
+    editor.indexFromPos(cursor)
+  );
+}
+
+function codeNavWordFromInput() {
+  if (!dom.codeInput) return null;
+  return codeNavWordAtText(
+    dom.codeInput.value,
+    dom.codeInput.selectionStart
+  );
+}
+
+async function codeNavGoToDefinitionFromWord(wordInfo, options) {
+  const settings = options || {};
+  if (!wordInfo || !wordInfo.word) {
+    showToast('Place the cursor on a symbol', '', 1600);
+    return;
+  }
+  if (state.codeNavResolving) return;
+  const language = codeNavLanguageForCurrent();
+  if (!language) {
+    showToast('No code navigation for this language', '', 1800);
+    return;
+  }
+  let word = wordInfo.word;
+  if (language === 'php' && word.startsWith('$')) word = word.slice(1);
+  state.codeNavResolving = true;
+  try {
+    let index;
+    try {
+      index = await codeNavCurrentIndex();
+    } catch (error) {
+      showToast(
+        'Code navigation is unavailable for this file: ' +
+          (error && error.message ? error.message : 'parse error'),
+        'error'
+      );
+      return;
+    }
+    if (!index) {
+      showToast('This file is too large for code navigation', '', 1800);
+      return;
+    }
+    const caret =
+      settings.caret ||
+      (isCodeViewKind(state.kind) && dom.codeInput
+        ? codeCursorFromInput()
+        : codeNavCaretFromEditor());
+    const currentPath = state.docPath || '';
+    const imports = index.imports.filter((entry) => entry.name === word);
+    for (const entry of imports) {
+      const resolved = await codeNavResolveImportEntry(entry, language, currentPath);
+      if (resolved) {
+        await codeNavNavigate(resolved);
+        return;
+      }
+    }
+    const local = codeNavPickLocal(index, word, caret);
+    if (local) {
+      await codeNavNavigate({
+        line: local.nameLine,
+        column: local.nameColumn,
+      });
+      return;
+    }
+    const shouldScan =
+      !imports.length ||
+      imports.some((entry) => codeNavShouldScanForImport(entry, language));
+    const scanned = shouldScan
+      ? await codeNavScanProject(word, language)
+      : null;
+    if (scanned) {
+      await codeNavNavigate(scanned);
+      return;
+    }
+    if (imports.length) {
+      showToast(
+        'Definition not found for “' + word + '”; the import is external',
+        'error'
+      );
+    } else {
+      showToast('Definition not found for “' + word + '”', 'error');
+    }
+  } finally {
+    state.codeNavResolving = false;
+  }
+}
+
+function codeNavGoToDefinitionAtCaret() {
+  const wordInfo =
+    isCodeViewKind(state.kind) && dom.codeInput
+      ? codeNavWordFromInput()
+      : codeNavWordFromEditor();
+  codeNavGoToDefinitionFromWord(wordInfo, {
+    caret:
+      isCodeViewKind(state.kind) && dom.codeInput
+        ? codeCursorFromInput()
+        : codeNavCaretFromEditor(),
+  });
+}
+
+function codeNavGoToDefinitionFromEditor(cm) {
+  if (!cm) return;
+  const cursor = cm.getCursor();
+  const wordInfo = codeNavWordAtText(
+    cm.getValue(),
+    cm.indexFromPos(cursor)
+  );
+  codeNavGoToDefinitionFromWord(wordInfo, {
+    caret: { line: cursor.line, ch: cursor.ch },
+  });
+}
+
+async function codeNavFollowImport(entry) {
+  if (!entry) return;
+  const language = codeNavLanguageForCurrent();
+  if (!language) return;
+  const currentPath = state.docPath || '';
+  if (entry.name && entry.name !== '*') {
+    const resolved = await codeNavResolveImportEntry(entry, language, currentPath);
+    if (resolved) {
+      await codeNavNavigate(resolved);
+      return;
+    }
+    showToast(
+      'Definition not found for “' + entry.name + '”' +
+        (entry.source ? ' in ' + entry.source : ''),
+      'error'
+    );
+    return;
+  }
+  const candidates = await codeNavModuleCandidates(entry, language, currentPath);
+  for (const candidate of candidates) {
+    try {
+      await codeNavReadTextFile(candidate, CODE_NAV_FILE_MAX);
+      await codeNavNavigate({ path: candidate, line: 0, column: 0 });
+      return;
+    } catch (error) {
+      // Try the next path.
+    }
+  }
+  showToast(
+    'Could not open ' + (entry.source || 'the imported file'),
+    'error'
+  );
+}
+
+let codeNavRefreshTimer = null;
+
+function codeNavSupported() {
+  return (
+    !!state.hasDoc &&
+    (isCodeViewKind(state.kind) || state.kind === 'html') &&
+    !!codeNavLanguageForCurrent()
+  );
+}
+
+function codeNavSyncUI() {
+  const available = codeNavSupported();
+  if (dom.codeNavBtn) {
+    dom.codeNavBtn.hidden = !available;
+    dom.codeNavBtn.setAttribute(
+      'aria-pressed',
+      String(!!state.codePanelOpen && available)
+    );
+    dom.codeNavBtn.classList.toggle(
+      'is-active',
+      !!(state.codePanelOpen && available)
+    );
+  }
+  if (dom.codePanel) {
+    dom.codePanel.hidden = !(state.codePanelOpen && available);
+  }
+}
+
+const CODE_NAV_KIND_GLYPHS = {
+  function: 'ƒ',
+  method: 'ƒ',
+  constructor: 'ƒ',
+  destructor: '~',
+  class: 'C',
+  interface: 'I',
+  type: 'T',
+  enum: 'E',
+  'enum-member': 'E',
+  struct: 'S',
+  union: 'U',
+  trait: 'T',
+  impl: 'I',
+  module: 'M',
+  namespace: 'N',
+  macro: 'm',
+  const: 'c',
+  constant: 'c',
+  variable: 'v',
+  field: 'f',
+  property: 'p',
+  param: 'p',
+  variant: 'V',
+  record: 'R',
+  object: 'O',
+  extension: 'E',
+  protocol: 'P',
+  annotation: 'A',
+  delegate: 'D',
+  selector: '#',
+  media: '@',
+  keyframes: '@',
+  key: 'k',
+  table: 't',
+  heading: 'H',
+  title: 'T',
+  anchor: 'a',
+  element: 'E',
+  import: '↗',
+};
+
+function codeNavKindGlyph(kind) {
+  return CODE_NAV_KIND_GLYPHS[kind] || '·';
+}
+
+function codeNavAppendRow(list, text, source, glyph, meta, className) {
+  const row = document.createElement('button');
+  row.type = 'button';
+  row.className = 'code-nav-row' + (className ? ' ' + className : '');
+  const glyphNode = document.createElement('span');
+  glyphNode.className = 'code-nav-glyph';
+  glyphNode.setAttribute('aria-hidden', 'true');
+  glyphNode.textContent = glyph;
+  const textNode = document.createElement('span');
+  textNode.className = 'code-nav-text';
+  const nameNode = document.createElement('span');
+  nameNode.className = 'code-nav-name';
+  nameNode.textContent = text;
+  textNode.appendChild(nameNode);
+  if (source) {
+    const sourceNode = document.createElement('span');
+    sourceNode.className = 'code-nav-source';
+    sourceNode.textContent = source;
+    textNode.appendChild(sourceNode);
+  }
+  const metaNode = document.createElement('span');
+  metaNode.className = 'code-nav-meta';
+  metaNode.textContent = meta || '';
+  row.appendChild(glyphNode);
+  row.appendChild(textNode);
+  if (meta) row.appendChild(metaNode);
+  list.appendChild(row);
+  return row;
+}
+
+function renderCodePanel() {
+  if (!dom.codePanel) return;
+  const available = codeNavSupported();
+  dom.codePanel.hidden = !(state.codePanelOpen && available);
+  codeNavSyncUI();
+  if (!state.codePanelOpen || !available) return;
+  const index = state.codeNavIndex;
+  const outline = index ? index.outline : [];
+  const imports = index ? index.imports : [];
+  if (dom.codePanelTabOutline) {
+    dom.codePanelTabOutline.setAttribute(
+      'aria-selected',
+      String(state.codePanelTab === 'outline')
+    );
+  }
+  if (dom.codePanelTabImports) {
+    dom.codePanelTabImports.setAttribute(
+      'aria-selected',
+      String(state.codePanelTab === 'imports')
+    );
+  }
+  if (dom.codePanelCount) {
+    if (state.codeNavLoading && !index) dom.codePanelCount.textContent = 'Analyzing…';
+    else if (state.codeNavError) dom.codePanelCount.textContent = 'Unavailable';
+    else if (index) {
+      dom.codePanelCount.textContent =
+        outline.length +
+        (outline.length === 1 ? ' symbol' : ' symbols') +
+        ' · ' +
+        imports.length +
+        (imports.length === 1 ? ' import' : ' imports');
+    } else {
+      dom.codePanelCount.textContent = '';
+    }
+  }
+  if (!dom.codePanelList) return;
+  const list = dom.codePanelList;
+  list.textContent = '';
+  const empty = (message) => {
+    const node = document.createElement('div');
+    node.className = 'code-nav-empty';
+    node.textContent = message;
+    list.appendChild(node);
+  };
+  if (state.codeNavError) {
+    empty(state.codeNavError);
+    return;
+  }
+  if (state.codeNavLoading && !index) {
+    empty('Analyzing symbols…');
+    return;
+  }
+  if (!index) {
+    empty('Open a code file to see its outline.');
+    return;
+  }
+  const query = state.codePanelFilter.trim().toLowerCase();
+  if (state.codePanelTab === 'imports') {
+    const visible = imports.filter((entry) => {
+      if (!query) return true;
+      return (
+        entry.name.toLowerCase().includes(query) ||
+        entry.source.toLowerCase().includes(query) ||
+        entry.kind.toLowerCase().includes(query)
+      );
+    });
+    if (!visible.length) {
+      empty(query ? 'No matching imports.' : 'No imports found.');
+      return;
+    }
+    for (const entry of visible) {
+      const named = entry.name && entry.name !== '*';
+      const text = named ? entry.name : entry.source || entry.kind;
+      const source = named
+        ? entry.source || entry.kind
+        : entry.kind + (entry.system ? ' · system' : '');
+      const row = codeNavAppendRow(
+        list,
+        text,
+        source,
+        '↗',
+        'L' + (entry.line + 1),
+        'code-nav-import'
+      );
+      row.dataset.importIndex = String(entry.index);
+      row.title =
+        entry.kind +
+        (entry.source ? ' · ' + entry.source : '') +
+        ' · line ' +
+        (entry.line + 1);
+    }
+    return;
+  }
+  const visible = outline.filter(
+    (symbol) =>
+      !query ||
+      symbol.name.toLowerCase().includes(query) ||
+      symbol.kind.toLowerCase().includes(query)
+  );
+  if (!visible.length) {
+    empty(query ? 'No matching symbols.' : 'No symbols found.');
+    return;
+  }
+  for (const symbol of visible) {
+    const row = codeNavAppendRow(
+      list,
+      symbol.name,
+      '',
+      codeNavKindGlyph(symbol.kind),
+      'L' + (symbol.line + 1),
+      'code-nav-symbol'
+    );
+    row.dataset.symbolIndex = String(symbol.index);
+    row.style.paddingLeft = 8 + Math.min(6, symbol.depth || 0) * 12 + 'px';
+    row.title = symbol.kind + ' · ' + symbol.detail;
+  }
+}
+
+async function codeNavRefresh(force) {
+  if (!codeNavSupported()) {
+    state.codeNavLoading = false;
+    codeNavSyncUI();
+    return;
+  }
+  const language = codeNavLanguageForCurrent();
+  if (!language) return;
+  const source = currentText();
+  const key = language + ':' + source.length + ':' + codeNavHash(source);
+  if (
+    !force &&
+    state.codeNavIndex &&
+    state.codeNavKey === key &&
+    state.codeNavLanguage === language
+  ) {
+    renderCodePanel();
+    return;
+  }
+  const token = ++state.codeNavSeq;
+  state.codeNavLanguage = language;
+  state.codeNavLoading = true;
+  state.codeNavError = '';
+  if (state.codePanelOpen) renderCodePanel();
+  try {
+    const index = await codeNavBuildIndex(language, source);
+    if (token !== state.codeNavSeq) return;
+    state.codeNavIndex = index;
+    state.codeNavKey = key;
+    state.codeNavLanguage = language;
+    state.codeNavLoading = false;
+    state.codeNavError = '';
+  } catch (error) {
+    if (token !== state.codeNavSeq) return;
+    state.codeNavIndex = null;
+    state.codeNavKey = key;
+    state.codeNavLanguage = language;
+    state.codeNavLoading = false;
+    state.codeNavError =
+      error && error.message ? error.message : 'Outline unavailable';
+  }
+  if (token === state.codeNavSeq && state.codePanelOpen) renderCodePanel();
+}
+
+function scheduleCodeNavRefresh(force) {
+  if (!state.codePanelOpen) return;
+  clearTimeout(codeNavRefreshTimer);
+  codeNavRefreshTimer = null;
+  if (force) {
+    codeNavRefresh(true);
+    return;
+  }
+  codeNavRefreshTimer = setTimeout(() => {
+    codeNavRefreshTimer = null;
+    codeNavRefresh(false);
+  }, 260);
+}
+
+function setCodePanelOpen(open) {
+  const next = !!open && codeNavSupported();
+  state.codePanelOpen = next;
+  if (next && state.footnotePanelOpen) {
+    state.footnotePanelOpen = false;
+    renderFootnotesPanel();
+  }
+  if (next && dom.codePanelFilter) {
+    dom.codePanelFilter.value = state.codePanelFilter;
+  }
+  codeNavSyncUI();
+  if (next) codeNavRefresh(false);
+  else renderCodePanel();
+}
+
+function codeNavTakePendingReveal(path) {
+  const pending = state.pendingCodeReveal;
+  if (!pending) return null;
+  if (!path) return null;
+  if (!codeNavSamePath(pending.path, path)) return null;
+  state.pendingCodeReveal = null;
+  return pending;
+}
+
+function codeNavResetDocumentState() {
+  state.codeNavIndex = null;
+  state.codeNavKey = '';
+  state.codeNavError = '';
+  state.codeNavLoading = false;
+  state.codeNavSeq++;
+  clearTimeout(codeNavRefreshTimer);
+  codeNavRefreshTimer = null;
+}
+
+function setupCodeNavPanel() {
+  if (!dom.codeNavBtn) return;
+  dom.codeNavBtn.addEventListener('click', () => {
+    setCodePanelOpen(!state.codePanelOpen);
+  });
+  if (dom.codePanelClose) {
+    dom.codePanelClose.addEventListener('click', () => {
+      setCodePanelOpen(false);
+      if (isCodeViewKind(state.kind) && dom.codeInput) dom.codeInput.focus();
+      else if (editor) editor.focus();
+    });
+  }
+  if (dom.codePanelTabOutline) {
+    dom.codePanelTabOutline.addEventListener('click', () => {
+      state.codePanelTab = 'outline';
+      renderCodePanel();
+    });
+  }
+  if (dom.codePanelTabImports) {
+    dom.codePanelTabImports.addEventListener('click', () => {
+      state.codePanelTab = 'imports';
+      renderCodePanel();
+    });
+  }
+  if (dom.codePanelFilter) {
+    dom.codePanelFilter.addEventListener('input', () => {
+      state.codePanelFilter = dom.codePanelFilter.value;
+      renderCodePanel();
+    });
+  }
+  if (dom.codePanelList) {
+    dom.codePanelList.addEventListener('click', (event) => {
+      const row = event.target.closest('.code-nav-row');
+      if (!row || !state.codeNavIndex) return;
+      if (row.dataset.symbolIndex !== undefined) {
+        const symbol = state.codeNavIndex.symbols[Number(row.dataset.symbolIndex)];
+        if (symbol) {
+          codeNavJumpToLocation({
+            line: symbol.nameLine,
+            column: symbol.nameColumn,
+          });
+        }
+        return;
+      }
+      if (row.dataset.importIndex !== undefined) {
+        const entry = state.codeNavIndex.imports[Number(row.dataset.importIndex)];
+        if (entry) codeNavFollowImport(entry);
+      }
+    });
+  }
+  if (dom.codePanel) {
+    dom.codePanel.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || !state.codePanelOpen) return;
+      event.preventDefault();
+      setCodePanelOpen(false);
+      if (isCodeViewKind(state.kind) && dom.codeInput) dom.codeInput.focus();
+      else if (editor) editor.focus();
+    });
+  }
+}
+
 
 const DOC_TYPE_OPTIONS = ['markdown', 'text', 'html', 'csv', 'todo', 'dot'];
 
@@ -11474,7 +16161,13 @@ function setDocumentKind(kind) {
                 ? 'binary'
                 : kind === 'html'
                   ? 'html'
-                  : 'markdown';
+                  : kind === 'pdf'
+                    ? 'pdf'
+                    : kind === 'epub'
+                      ? 'epub'
+                      : kind === 'cbz'
+                        ? 'cbz'
+                        : 'markdown';
   state.kind = next;
   invalidatePreviewSourceAnchors();
   if (next !== 'markdown') {
@@ -11490,11 +16183,12 @@ function setDocumentKind(kind) {
   const isCodeView = isCode || isText;
   const isBinary = next === 'binary';
   const isHtml = next === 'html';
+  const isReader = isReaderKind(next);
   if (!isHtml) state.runScripts = false;
   if (next !== 'markdown' && state.previewSearch && state.previewSearch.open) {
     closePreviewSearch();
   }
-  if ((isCodeView || isBinary) && state.editorSearch && state.editorSearch.open) {
+  if ((isCodeView || isBinary || isReader) && state.editorSearch && state.editorSearch.open) {
     closeEditorSearch();
   }
   if (next !== 'binary' && dom.byteEditor && !dom.byteEditor.hidden) {
@@ -11525,6 +16219,9 @@ function setDocumentKind(kind) {
   document.body.classList.toggle('document-binary', isBinary);
   document.body.classList.toggle('document-image', !!state.image);
   document.body.classList.toggle('document-html', isHtml);
+  document.body.classList.toggle('document-pdf', next === 'pdf');
+  document.body.classList.toggle('document-epub', next === 'epub');
+  document.body.classList.toggle('document-cbz', next === 'cbz');
   if (dom.binaryControls) dom.binaryControls.hidden = !isBinary;
   if (isBinary && dom.binaryOffsetInput) {
     dom.binaryOffsetInput.value = String(state.binary ? state.binary.offset : 0);
@@ -11851,6 +16548,7 @@ const DOT_EXTRA_KEYS = {
 const HTML_EXTRA_KEYS = {
   Tab: (cm) => cm.execCommand('indentMore'),
   'Shift-Tab': (cm) => cm.execCommand('indentLess'),
+  F12: (cm) => codeNavGoToDefinitionFromEditor(cm),
 };
 
 function createEditor() {
@@ -11871,6 +16569,24 @@ function createEditor() {
     extraKeys: MARKDOWN_EXTRA_KEYS,
   });
 
+  editor.on('mousedown', (cm, event) => {
+    if (!(event.ctrlKey || event.metaKey)) return;
+    if (!codeNavLanguageForCurrent()) return;
+    const pos = cm.coordsChar(
+      { left: event.clientX, top: event.clientY },
+      'window'
+    );
+    const word = codeNavWordAtText(
+      cm.getValue(),
+      cm.indexFromPos(pos)
+    );
+    if (!word) return;
+    event.preventDefault();
+    codeNavGoToDefinitionFromWord(word, {
+      caret: { line: pos.line, ch: pos.ch },
+    });
+  });
+
   editor.on('change', (cm, change) => {
     state.rev++;
     scheduleDirtyCheck();
@@ -11884,6 +16600,9 @@ function createEditor() {
         if (change && change.origin === 'setValue') hideEditorCompletion();
         else scheduleEditorCompletionUpdate();
       }
+    }
+    if (state.codePanelOpen && codeNavSupported()) {
+      scheduleCodeNavRefresh(false);
     }
   });
   editor.on('cursorActivity', () => {
@@ -12640,7 +17359,7 @@ function applyMode(mode, opts) {
   if (!['edit', 'split', 'preview'].includes(mode)) mode = 'split';
   if (!state.image) {
     if (isCodeViewKind(state.kind)) mode = 'edit';
-    else if (state.kind === 'binary') mode = 'preview';
+    else if (state.kind === 'binary' || isReaderKind(state.kind)) mode = 'preview';
   }
   if (mode === 'edit' && state.previewSearch && state.previewSearch.open) {
     closePreviewSearch();
@@ -14546,12 +19265,26 @@ function setupCodeControls() {
       statsTimer = setTimeout(updateStats, 120);
       scheduleCodeHighlight();
       scheduleRevealCodeCaret();
+      if (state.codePanelOpen) scheduleCodeNavRefresh(false);
     });
     const codeCaretActivity = () => {
       updateCursor();
       scheduleRevealCodeCaret();
     };
     dom.codeInput.addEventListener('click', codeCaretActivity);
+    dom.codeInput.addEventListener('click', (event) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      if (!codeNavLanguageForCurrent()) return;
+      const word = codeNavWordAtText(
+        dom.codeInput.value,
+        dom.codeInput.selectionStart
+      );
+      if (!word) return;
+      event.preventDefault();
+      codeNavGoToDefinitionFromWord(word, {
+        caret: codeCursorFromInput(),
+      });
+    });
     dom.codeInput.addEventListener('keyup', codeCaretActivity);
     dom.codeInput.addEventListener('select', codeCaretActivity);
     dom.codeInput.addEventListener('keydown', handleCodeKeydown);
@@ -15378,6 +20111,11 @@ function showWelcomeScreen() {
   }
   document.body.classList.remove('booting');
   document.body.classList.add('empty');
+  resetReaderViewer();
+  state.codePanelOpen = false;
+  state.pendingCodeReveal = null;
+  codeNavResetDocumentState();
+  codeNavSyncUI();
   closeFootnoteEditor();
   closeFootnotePopup();
   state.footnotes = [];
@@ -15667,6 +20405,8 @@ window.mdtool = {
     }
     if (!dom.lightbox.hidden) closeOverlays();
     closeJqPanel();
+    resetReaderViewer();
+    codeNavResetDocumentState();
     const load = showDocumentLoading();
     const preserve = data.preserve === true;
     const oldCursor = editor ? editor.getCursor() : null;
@@ -15702,7 +20442,13 @@ window.mdtool = {
                   ? 'binary'
                   : data.kind === 'html'
                     ? 'html'
-                    : 'markdown';
+                    : data.kind === 'pdf'
+                      ? 'pdf'
+                      : data.kind === 'epub'
+                        ? 'epub'
+                        : data.kind === 'cbz'
+                          ? 'cbz'
+                          : 'markdown';
     state.codeLanguage = data.language || 'text';
     state.codeEncoding = data.encoding || 'utf-8';
     const previousImage = state.image;
@@ -15744,6 +20490,9 @@ window.mdtool = {
       state.todoDom = null;
     }
     setDocumentKind(kind);
+    if (isReaderKind(kind)) {
+      loadReaderDocument(kind);
+    }
     if (state.image) {
       state.modeBeforeCode = null;
       const openedAsText = previousKind === 'binary' && isCodeViewKind(kind);
@@ -15756,6 +20505,9 @@ window.mdtool = {
     } else if (isCodeViewKind(kind)) {
       applyMode('edit', { persist: false, notify: false });
     } else if (kind === 'binary') {
+      state.modeBeforeCode = null;
+      applyMode('preview', { persist: false, notify: false });
+    } else if (isReaderKind(kind)) {
       state.modeBeforeCode = null;
       applyMode('preview', { persist: false, notify: false });
     } else if (isCodeViewKind(previousKind) && state.modeBeforeCode) {
@@ -15822,6 +20574,23 @@ window.mdtool = {
     }
 
     updateCursor();
+    codeNavSyncUI();
+    const pendingReveal = codeNavTakePendingReveal(state.docPath);
+    if (state.codePanelOpen) scheduleCodeNavRefresh(true);
+    if (
+      pendingReveal &&
+      kind !== 'binary' &&
+      !isReaderKind(kind)
+    ) {
+      window.requestAnimationFrame(() => {
+        setTimeout(() => {
+          codeNavJumpToLocation({
+            line: pendingReveal.line,
+            column: pendingReveal.column,
+          });
+        }, 40);
+      });
+    }
     renderBreadcrumbs();
     if ((state.image || !isCodeViewKind(kind)) && state.mode !== 'edit') scheduleRender(true);
 
@@ -15845,6 +20614,10 @@ window.mdtool = {
         } else {
           dom.previewPane.focus();
         }
+        window.requestAnimationFrame(() => hideDocumentLoading(load));
+        return;
+      }
+      if (isReaderKind(kind)) {
         window.requestAnimationFrame(() => hideDocumentLoading(load));
         return;
       }
@@ -16468,6 +21241,14 @@ function cacheDom() {
   dom.footnotesImport = document.getElementById('footnotes-import');
   dom.footnotesExport = document.getElementById('footnotes-export');
   dom.footnotesList = document.getElementById('footnotes-list');
+  dom.codeNavBtn = document.getElementById('code-nav-btn');
+  dom.codePanel = document.getElementById('code-panel');
+  dom.codePanelCount = document.getElementById('code-panel-count');
+  dom.codePanelClose = document.getElementById('code-panel-close');
+  dom.codePanelTabOutline = document.getElementById('code-panel-tab-outline');
+  dom.codePanelTabImports = document.getElementById('code-panel-tab-imports');
+  dom.codePanelFilter = document.getElementById('code-panel-filter');
+  dom.codePanelList = document.getElementById('code-panel-list');
   dom.footnoteOverlay = document.getElementById('footnote-overlay');
   dom.footnoteTitle = document.getElementById('footnote-title');
   dom.footnoteQuoteInput = document.getElementById('footnote-quote-input');
@@ -16666,6 +21447,7 @@ function boot() {
   setupChrome();
   setupCsvSettings();
   setupCodeControls();
+  setupCodeNavPanel();
   setupDocTypeControl();
   setupFootnotes();
   setupCompanion();
@@ -16742,6 +21524,12 @@ function boot() {
     applyTheme,
     applyMode,
     openViewer,
+    codeNavLanguageForCurrent,
+    codeNavGoToDefinitionAtCaret,
+    codeNavGoToDefinitionFromWord,
+    codeNavRefresh,
+    codeNavJumpToLocation,
+    codeNavWordAtText,
     openPreviewSearch,
     openEditorSearch,
     closePreviewSearch,

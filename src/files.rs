@@ -4,6 +4,8 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+use base64::Engine as _;
+
 #[cfg(target_os = "linux")]
 use gtk::gio;
 #[cfg(target_os = "linux")]
@@ -52,6 +54,23 @@ pub fn is_htmlish(path: &Path) -> bool {
     HTML_EXTENSIONS.iter().any(|ext| name.ends_with(ext))
 }
 
+pub fn is_pdfish(path: &Path) -> bool {
+    path.to_string_lossy().to_lowercase().ends_with(".pdf")
+}
+
+pub fn is_epubish(path: &Path) -> bool {
+    path.to_string_lossy().to_lowercase().ends_with(".epub")
+}
+
+pub fn is_cbzish(path: &Path) -> bool {
+    path.to_string_lossy().to_lowercase().ends_with(".cbz")
+}
+
+/// Read-only formats rendered by a dedicated viewer in the web UI.
+pub fn is_document_viewer(path: &Path) -> bool {
+    is_pdfish(path) || is_epubish(path) || is_cbzish(path)
+}
+
 /// Plain text documents. `todo.txt`/`done.txt` and `*.todo.txt` are handled by
 /// `is_todoish` first, so they keep their dedicated task view.
 pub fn is_textish(path: &Path) -> bool {
@@ -86,6 +105,7 @@ pub fn is_supported(path: &Path) -> bool {
         || is_todoish(path)
         || is_dotish(path)
         || is_htmlish(path)
+        || is_document_viewer(path)
 }
 
 /// Markdown source files proper. `.txt` is deliberately excluded: plain-text
@@ -451,6 +471,76 @@ pub fn file_signature(path: &Path) -> Option<String> {
     Some(format!("{}:{modified}", metadata.len()))
 }
 
+/// Largest file the built-in PDF/EPUB/CBZ viewers will load through the bridge.
+pub const MAX_VIEWER_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Read a file for a read-only viewer and return its base64 payload and size.
+pub fn read_base64_file(path: &Path, max_bytes: u64) -> Result<(String, u64), String> {
+    let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
+    if !metadata.is_file() {
+        return Err("The path is not a file".to_string());
+    }
+    let size = metadata.len();
+    if size > max_bytes {
+        return Err(format!(
+            "The file is too large for the built-in viewer ({} MB limit)",
+            max_bytes / (1024 * 1024)
+        ));
+    }
+    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    Ok((
+        base64::engine::general_purpose::STANDARD.encode(&bytes),
+        bytes.len() as u64,
+    ))
+}
+
+/// Read a UTF-8 source file for code navigation without going through base64.
+/// The size limit protects the UI from accidentally loading a huge file while
+/// resolving a definition.
+pub fn read_text_file_limited(path: &Path, max_bytes: u64) -> Result<(String, u64), String> {
+    let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
+    if !metadata.is_file() {
+        return Err("The path is not a file".to_string());
+    }
+    let size = metadata.len();
+    if size > max_bytes {
+        return Err(format!(
+            "The file is too large ({} KB limit)",
+            max_bytes / 1024
+        ));
+    }
+    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    let text = String::from_utf8(bytes).map_err(|_| "The file is not valid UTF-8".to_string())?;
+    Ok((text, size))
+}
+
+/// Largest bundled web asset the code-navigation runtime will read. The
+/// biggest tree-sitter grammar is a few megabytes.
+pub const MAX_ASSET_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Read an asset shipped with the application. Only relative paths without a
+/// parent-directory component are accepted.
+pub fn read_asset_base64(
+    assets: &Path,
+    relative: &str,
+    max_bytes: u64,
+) -> Result<(String, u64), String> {
+    let path = Path::new(relative);
+    if path.is_absolute()
+        || path.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return Err("Invalid asset path".to_string());
+    }
+    read_base64_file(&assets.join(path), max_bytes)
+}
+
 pub fn is_probably_text_file(path: &Path) -> bool {
     if !looks_like_text_name(path) {
         return false;
@@ -502,6 +592,9 @@ pub fn document_kind(path: Option<&Path>) -> &'static str {
         Some(path) if is_dotish(path) => "dot",
         Some(path) if is_csvish(path) => "csv",
         Some(path) if is_htmlish(path) => "html",
+        Some(path) if is_pdfish(path) => "pdf",
+        Some(path) if is_epubish(path) => "epub",
+        Some(path) if is_cbzish(path) => "cbz",
         Some(path) if is_textish(path) => "text",
         _ => "markdown",
     }
@@ -1277,5 +1370,91 @@ mod tests {
         std::fs::write(&binary, [0u8, 1, 2, 3, 0, 4]).unwrap();
         assert!(is_probably_text_file(&text));
         assert!(!is_probably_text_file(&binary));
+    }
+
+    #[test]
+    fn document_viewers_are_classified() {
+        for (name, kind) in [
+            ("/tmp/book.pdf", "pdf"),
+            ("/tmp/book.epub", "epub"),
+            ("/tmp/book.cbz", "cbz"),
+        ] {
+            let path = Path::new(name);
+            assert!(is_document_viewer(path));
+            assert!(is_supported(path));
+            assert_eq!(document_kind(Some(path)), kind);
+        }
+        assert!(!is_document_viewer(Path::new("/tmp/book.txt")));
+    }
+
+    #[test]
+    fn base64_and_text_readers_enforce_limits() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sample.txt");
+        let content = "hello — text\n";
+        std::fs::write(&path, content.as_bytes()).unwrap();
+        let (encoded, size) = read_base64_file(&path, 1024).unwrap();
+        assert_eq!(size, content.len() as u64);
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .unwrap(),
+            content.as_bytes()
+        );
+        assert!(read_base64_file(&path, 4).is_err());
+        let (text, text_size) = read_text_file_limited(&path, 1024).unwrap();
+        assert_eq!(text, content);
+        assert_eq!(text_size, content.len() as u64);
+        assert!(read_text_file_limited(&path, 4).is_err());
+
+        let binary = directory.path().join("binary.txt");
+        std::fs::write(&binary, [0xff, 0xfe, 0xfd]).unwrap();
+        assert!(read_text_file_limited(&binary, 1024).is_err());
+    }
+
+    #[test]
+    fn asset_reads_stay_inside_the_assets_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let nested = directory.path().join("vendor");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("asset.bin"), [1u8, 2, 3]).unwrap();
+        let (encoded, size) =
+            read_asset_base64(directory.path(), "vendor/asset.bin", 1024).unwrap();
+        assert_eq!(size, 3);
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .unwrap(),
+            vec![1, 2, 3]
+        );
+        assert!(read_asset_base64(directory.path(), "../outside", 1024).is_err());
+        assert!(read_asset_base64(directory.path(), "/etc/passwd", 1024).is_err());
+    }
+
+    #[test]
+    fn vendored_viewer_and_navigation_assets_are_present() {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        for relative in [
+            "vendor/pdfjs/pdf.min.js",
+            "vendor/pdfjs/pdf.worker.min.js",
+            "vendor/jszip/jszip.min.js",
+            "vendor/treesitter/tree-sitter.js",
+            "vendor/treesitter/tree-sitter.wasm",
+            "vendor/treesitter/grammars/tree-sitter-javascript.wasm",
+            "vendor/treesitter/grammars/tree-sitter-python.wasm",
+            "vendor/treesitter/grammars/tree-sitter-yaml.wasm",
+        ] {
+            assert!(
+                assets.join(relative).is_file(),
+                "missing bundled asset: {relative}"
+            );
+        }
+        let (_, size) = read_asset_base64(
+            &assets,
+            "vendor/treesitter/grammars/tree-sitter-javascript.wasm",
+            MAX_ASSET_BYTES,
+        )
+        .unwrap();
+        assert!(size > 100_000);
     }
 }

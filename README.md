@@ -2,10 +2,11 @@
 
 A small, fast, **native** Markdown, **plain text**, CSV, **todo.txt**, **HTML**
 and **Graphviz DOT** reader and editor for **Linux, macOS and Windows**, written
-in **Rust**. The window is GTK 3 + WebKit2GTK on Linux, AppKit + WKWebView on macOS, and
-Win32 + WebView2 on Windows. Rendering is powered by bundled Mermaid,
-Graphviz/Vis.js, KaTeX, marked and CodeMirror — no Electron, no Node runtime, no
-network access required.
+in **Rust**, with built-in read-only **PDF**, **EPUB** and **CBZ** viewers and
+code navigation for source files. The window is GTK 3 + WebKit2GTK on Linux,
+AppKit + WKWebView on macOS, and Win32 + WebView2 on Windows. Rendering is
+powered by bundled Mermaid, Graphviz/Vis.js, KaTeX, marked, CodeMirror, PDF.js
+and tree-sitter — no Electron, no Node runtime, no network access required.
 
 ![ESP in split view](docs/screenshot.png)
 
@@ -52,6 +53,25 @@ network access required.
   and search for a node or edge to focus it. The `layout=` attribute selects
   the Graphviz engine used by the Graphviz layout. Invalid DOT shows the
   Graphviz error and the source.
+- **PDF** files render locally with PDF.js: lazy page rendering, selectable text
+  layers, zoom and fit-to-width, page navigation and the document's contents
+  outline when the PDF contains one.
+- **EPUB** books are read directly from the ZIP container: the package spine is
+  followed in order, XHTML is sanitized, CSS and images are rewritten to local
+  blob URLs, internal chapter links work, and the table of contents and book
+  metadata are shown in the toolbar.
+- **CBZ** comic archives open as a vertically scrolling sequence of images in
+  natural filename order, with page navigation, a jump-to-page field and the
+  same zoomable lightbox as other images.
+- **Code navigation** for source files: the **Outline** button opens a sidebar
+  with the nested symbol outline and the file's imports (including JavaScript
+  and Python import bindings, Rust `use` declarations, Go import specs, C/C++
+  includes and the other grammar's module syntax). Click a symbol to jump to
+  it; click an import to follow it. <kbd>F12</kbd> or
+  <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+click on an identifier jumps to its definition.
+  Local declarations are resolved first, then relative/package imports and
+  finally a bounded project scan (same package, headers, classes). The sidebar
+  filters as you type and updates after edits.
 - Light and dark reading themes, 60–300 % zoom.
 
 **Editing**
@@ -132,7 +152,8 @@ network access required.
   reload when local edits would be lost.
 - Recent files, drag and drop, single-instance handling and opening files from
   the file manager. Markdown, plain text, CSV, TSV, todo.txt, HTML and
-  Graphviz DOT files are supported.
+  Graphviz DOT files are supported. PDF, EPUB and CBZ files open in their
+  read-only viewers.
   A file named `todo.txt`, `done.txt`, `*.todo.txt`, `*.todotxt` or `*.todo`
   opens in the todo view; every other `.txt` file opens as plain text.
   `.dot` and `.gv` files open in the Graphviz view; `.html`, `.htm` and
@@ -164,19 +185,26 @@ network access required.
   click opens a file in a reusable preview tab; double-clicking opens a
   persistent tab. Project tabs can be dragged to reorder and pinned/unpinned
   from their context menu just like document tabs.
-- Markdown, CSV, todo.txt, HTML and Graphviz DOT files keep their rich views.
+- Markdown, CSV, todo.txt, HTML and Graphviz DOT files keep their rich views;
+  PDF, EPUB and CBZ files open in their read-only viewers.
   Plain `.txt` files and every other readable text or source file open in a
   plain code view with local syntax highlighting, line numbers and no split
   preview. Choose the encoding, syntax type, toggle visible whitespace and wrap
   long lines from the status bar. Picking the type by hand is useful for
   extension-less files. Common
   languages (JavaScript/TypeScript/JSX, HTML, CSS, JSON, XML, Python, Rust,
-  Go, C/C++, C#, Java, Kotlin, Swift, PHP, Ruby, Lua, Shell, SQL, YAML, TOML,
-  Diff, Dockerfile, CMake and R) are highlighted by the bundled highlight.js
-  build — no network access or external highlighter is used. When the type is
+  Go, C/C++, Objective-C, C#, Java, Kotlin, Swift, PHP, Ruby, Lua, Shell, SQL,
+  YAML, TOML, Diff, Dockerfile, CMake and R) are highlighted by the bundled
+  highlight.js build — no network access or external highlighter is used. When the type is
   JSON, the **jq** button runs a filter locally through the `jq` executable
   without modifying the document; if `jq` is missing, the panel shows the
   install command for the current platform.
+- Code outline, imports and go-to-definition use bundled tree-sitter WASM
+  grammars for JavaScript/TypeScript/JSX, Python, Rust, Go, Java, C/C++,
+  Objective-C, C#, Kotlin, Swift, Scala, PHP, Ruby, Lua, Shell, HTML, CSS,
+  JSON, TOML and YAML.
+  The grammars load lazily for the current language; no network access or
+  external language server is required.
 - HTML pages open in the normal editor with a live visual preview in split or
   preview mode. The preview is sandboxed and does not execute scripts; a
   `<base>` for the page directory is added so relative images and stylesheets
@@ -800,7 +828,8 @@ assets/
   windows/
     app.rc         icon + manifest resources compiled by build.rs
     app.manifest   common controls v6, per-monitor DPI, long paths
-  vendor/          marked, DOMPurify, Mermaid, Graphviz/Viz.js, Vis.js, KaTeX, CodeMirror, highlight.js
+  vendor/          marked, DOMPurify, Mermaid, Graphviz/Viz.js, Vis.js, KaTeX, CodeMirror,
+                   highlight.js, PDF.js, JSZip and tree-sitter WASM grammars
 examples/
   demo.md          Markdown feature tour
   people.csv       CSV table demo
@@ -871,6 +900,9 @@ theme so typing elsewhere in a diagram-heavy document stays responsive.
 Rendering is debounced, and the preview is skipped entirely in editor-only
 mode. CSV rendering is a small built-in RFC-4180-style parser; it needs no
 third-party library and uses the same document, save and undo pipeline.
+PDF.js, JSZip and the tree-sitter runtime are also loaded on demand. Code
+navigation loads only the WASM grammar for the current language, and grammar
+and parsed-file caches keep repeated definition lookups cheap.
 
 ## Limitations
 
@@ -900,7 +932,13 @@ third-party library and uses the same document, save and undo pipeline.
   a floating find bar with exact and fuzzy matching; the editor bar also accepts
   regular expressions (`/pattern/flags`, `re:pattern`, or the `.*` toggle).
   <kbd>Ctrl</kbd> <kbd>F</kbd> follows the focused pane in split view.
-- Export is HTML; there is no PDF/print pipeline.
+- Export is HTML; there is no PDF/print pipeline. PDF, EPUB and CBZ viewing is
+  read-only: there is no annotation editor, OCR for scanned PDFs, EPUB DRM
+  support or EPUB reflow settings. Password-protected PDFs are not supported.
+- PDF/EPUB/CBZ viewers load files up to 512 MB and CBZ archives up to 2,000
+  pages. Code navigation skips files over 700 KB and limits project-wide scans
+  to 180 candidate files; cross-file resolution follows static imports and
+  declarations, not runtime values, macros or external libraries.
 - Remote images are loaded by the web view and remain remote in exports.
 - Very large documents are still re-rendered after edits (debounced), so
   multi-megabyte files may feel heavier than small notes.
