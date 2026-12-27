@@ -23,12 +23,9 @@
 <body class="empty booting">
 <div id="app" class="mode-split">
 
-  <!-- Windows chrome: title-less header drawn by the page so document content
-       can scroll underneath a translucent header. Hidden on macOS and Linux. -->
+  <!-- Unified header drawn by the page on every platform so document content
+       can scroll underneath a translucent header. -->
   <header id="chrome" hidden>
-    <div id="chrome-tabbar" class="chrome-row chrome-tabbar" hidden>
-      <div id="chrome-tabs" class="chrome-tabs" role="tablist" aria-label="Open documents"></div>
-    </div>
     <div id="chrome-titlebar" class="chrome-row chrome-titlebar">
       <div class="chrome-actions">
         <button class="chrome-btn" type="button" data-command="23" title="New tab (Ctrl+T)" aria-label="New tab">
@@ -71,6 +68,9 @@
   </header>
 
   <div id="app-body">
+    <aside id="tabs-panel" class="tabs-panel" hidden aria-label="Open documents">
+      <div id="chrome-tabs" class="chrome-tabs" role="tablist" aria-label="Open documents"></div>
+    </aside>
     <aside id="project-sidebar" class="project-sidebar" hidden aria-label="Project files">
       <div class="project-sidebar-head">
         <button id="project-collapse" class="project-icon-btn" type="button"
@@ -230,9 +230,18 @@
     </div>
   </main>
     <div id="breadcrumbs" class="breadcrumbs" aria-label="File path" hidden></div>
+  <div id="breadcrumb-menu" class="breadcrumb-menu" role="menu" hidden></div>
+
+    </div>
+  </div>
+
     <footer id="statusbar">
-      <span id="status-pos">Ln 1, Col 1</span>
+      <button class="status-btn status-tabs-toggle" id="chrome-tabs-toggle" type="button" title="Hide tabs" aria-label="Hide tabs" aria-pressed="true">
+        <svg viewBox="0 0 12 12" aria-hidden="true"><rect x="1.5" y="2.2" width="9" height="7.6" rx="1.4"/><path d="M4.7 2.2v7.6"/></svg>
+      </button>
+      <button id="status-doc-name" class="status-doc-name" type="button" title="Recent files" aria-label="Recent files" aria-haspopup="dialog" hidden></button>
       <span id="status-dirty" class="status-dirty" hidden>Unsaved</span>
+      <span id="status-pos">Ln 1, Col 1</span>
       <span class="status-spacer"></span>
       <span id="binary-controls" class="binary-status-controls" hidden>
         <span class="binary-status-label">Offset</span>
@@ -348,10 +357,6 @@
         <span class="status-gear" aria-hidden="true">⚙</span> CSV settings
       </button>
     </footer>
-  <div id="breadcrumb-menu" class="breadcrumb-menu" role="menu" hidden></div>
-
-    </div>
-  </div>
 
   <div id="toast-host" class="toast-host" aria-live="polite"></div>
 
@@ -515,6 +520,15 @@
     </div>
   </div>
 
+  <div id="recent-overlay" class="overlay" hidden>
+    <div class="recent-card" role="dialog" aria-modal="true" aria-labelledby="recent-title">
+      <button class="overlay-close" type="button" aria-label="Close">&times;</button>
+      <h2 id="recent-title">Recent files</h2>
+      <ul id="recent-dialog-list" class="recent-dialog-list"></ul>
+      <p id="recent-empty" class="recent-empty" hidden>No recent files yet.</p>
+    </div>
+  </div>
+
   <div id="lightbox" class="overlay viewer" hidden role="dialog" aria-modal="true" aria-label="Media viewer">
     <div class="viewer-toolbar" role="toolbar" aria-label="Zoom and pan controls">
       <button id="viewer-zoom-out" class="viewer-btn" type="button" title="Zoom out (−)" aria-label="Zoom out">−</button>
@@ -623,6 +637,7 @@
             <div><dt><kbd>Ctrl</kbd> <kbd>N</kbd></dt><dd>New document…</dd></div>
             <div><dt><kbd>Ctrl</kbd> <kbd>T</kbd></dt><dd>New tab</dd></div>
             <div><dt><kbd>Ctrl</kbd> <kbd>O</kbd></dt><dd>Open file</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>E</kbd></dt><dd>Recent files</dd></div>
             <div><dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>O</kbd></dt><dd>Open folder</dd></div>
             <div><dt><kbd>Ctrl</kbd> <kbd>S</kbd></dt><dd>Save</dd></div>
             <div><dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>S</kbd></dt><dd>Save as…</dd></div>

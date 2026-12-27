@@ -757,6 +757,9 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
     // scrolls underneath the fading title bar.
     [self.root addSubview:self.tabBar];
     [self.root addSubview:self.header];
+    // The shared web UI draws the header and tabs on every platform.
+    self.header.hidden = YES;
+    self.tabBar.hidden = YES;
 
     self.addTabButton = [self makeIconButton:@"plus"
                                     tooltip:@"New tab (⌘T)"
@@ -927,10 +930,6 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
 }
 
 - (void)tabCloseClicked:(NSButton *)sender {
-    MDVTab *tab = self.tabs[@((uint64_t)sender.tag)];
-    if (!tab || tab.pinned) {
-        return;
-    }
     mdv_rust_command(self.winId, (uint64_t)sender.tag, MDV_CMD_CLOSE_TAB);
 }
 
@@ -1145,13 +1144,12 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
 }
 
 - (void)updateTabBarVisibility {
-    BOOL visible = self.tabs.count > 1;
-    self.tabBar.hidden = !visible;
-    // The opaque tab strip sits above the header. When it is visible the
-    // header moves below it, so the strip's opaque fill flows into the
-    // header's gradient; with a single tab the header uses the title area.
-    self.headerTopConstraint.constant = visible ? MDV_TAB_BAR_HEIGHT : 0;
-    self.leadingConstraint.constant = visible ? 14.0 : MDV_TRAFFIC_INSET;
+    // The page-drawn header owns the tabs and controls; keep the AppKit
+    // overlay hidden so the shared UI is the only chrome.
+    self.tabBar.hidden = YES;
+    self.header.hidden = YES;
+    self.headerTopConstraint.constant = 0;
+    self.leadingConstraint.constant = MDV_TRAFFIC_INSET;
     [self.header setNeedsDisplay:YES];
 }
 
@@ -1413,7 +1411,11 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
                   tag:MDV_CMD_SAVE_AS
             modifiers:NSEventModifierFlagCommand | NSEventModifierFlagShift];
     [self addRustItem:fileMenu title:@"Reload from Disk" key:@"r" tag:MDV_CMD_RELOAD];
-    [self addRustItem:fileMenu title:@"Export as HTML…" key:@"e" tag:MDV_CMD_EXPORT];
+    [self addRustItem:fileMenu
+                title:@"Export as HTML…"
+                  key:@"e"
+                  tag:MDV_CMD_EXPORT
+            modifiers:NSEventModifierFlagCommand | NSEventModifierFlagShift];
     [fileMenu addItem:[NSMenuItem separatorItem]];
     [self addRustItem:fileMenu title:@"Close" key:@"w" tag:MDV_CMD_CLOSE_TAB];
 
@@ -1717,6 +1719,60 @@ void mdv_window_close(uint64_t win) {
     MDVWindow *window = MDVWindowFor(win);
     window.forceClose = YES;
     [window.window close];
+}
+
+int mdv_window_is_maximized(uint64_t win) {
+    MDVWindow *window = MDVWindowFor(win);
+    return window && [window.window isZoomed] ? 1 : 0;
+}
+
+void mdv_window_action(uint64_t win, const char *action) {
+    MDVWindow *window = MDVWindowFor(win);
+    if (!window) {
+        return;
+    }
+    NSString *name = MDVString(action) ?: @"";
+    if ([name isEqualToString:@"drag"]) {
+        NSEvent *event = NSApp.currentEvent;
+        if (event) {
+            [window.window performWindowDragWithEvent:event];
+        }
+    } else if ([name isEqualToString:@"minimize"]) {
+        [window.window miniaturize:nil];
+    } else if ([name isEqualToString:@"toggle-maximize"]) {
+        [window.window performZoom:nil];
+    } else if ([name isEqualToString:@"close"]) {
+        mdv_rust_command(MDV_WIN, 0, MDV_CMD_CLOSE_TAB);
+    } else if ([name isEqualToString:@"menu"]) {
+        NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
+        [menu setAutoenablesItems:NO];
+        NSArray<NSArray *> *entries = @[
+            @[ @"New Tab", @(MDV_CMD_NEW_TAB) ],
+            @[ @"New Document…", @(MDV_CMD_NEW) ],
+            @[ @"Open…", @(MDV_CMD_OPEN) ],
+            @[ @"Open Folder…", @(MDV_CMD_OPEN_FOLDER) ],
+            @[ @"Save", @(MDV_CMD_SAVE) ],
+            @[ @"Save As…", @(MDV_CMD_SAVE_AS) ],
+            @[ @"Reload from Disk", @(MDV_CMD_RELOAD) ],
+            @[ @"Export as HTML…", @(MDV_CMD_EXPORT) ],
+            @[ @"Settings…", @(MDV_CMD_SETTINGS) ],
+            @[ @"Keyboard Shortcuts", @(MDV_CMD_SHORTCUTS) ],
+            @[ @"About ESP", @(MDV_CMD_ABOUT) ],
+        ];
+        for (NSArray *entry in entries) {
+            NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:entry[0]
+                                                          action:@selector(rustCommand:)
+                                                   keyEquivalent:@""];
+            item.target = NSApp.delegate;
+            item.tag = [entry[1] intValue];
+            item.enabled = YES;
+            [menu addItem:item];
+        }
+        NSRect bounds = window.root.bounds;
+        [menu popUpMenuPositioningItem:nil
+                            atLocation:NSMakePoint(NSMaxX(bounds) - 18, NSMaxY(bounds) - 30)
+                                inView:window.root];
+    }
 }
 
 void mdv_window_set_title(uint64_t win, const char *title) {

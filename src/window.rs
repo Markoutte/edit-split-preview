@@ -109,6 +109,7 @@ pub struct Window {
     theme_button: gtk::Button,
     max_button: gtk::Button,
     menu_button: gtk::MenuButton,
+    menu_popover: Option<gtk::Popover>,
     mode_box: gtk::Box,
     mode_buttons: HashMap<&'static str, gtk::ToggleButton>,
     actions: HashMap<&'static str, gio::SimpleAction>,
@@ -304,7 +305,10 @@ impl Window {
             mode_buttons.insert(mode, button);
         }
         header.set_custom_title(Some(&mode_box));
-        window.set_titlebar(Some(&header));
+        // The shared web UI draws the header and tabs; the GTK window itself
+        // becomes a plain title-less surface.
+        window.set_decorated(false);
+        window.set_titlebar(None::<&gtk::Widget>);
 
         let css_provider = gtk::CssProvider::new();
         if let Some(screen) = gdk::Screen::default() {
@@ -332,6 +336,7 @@ impl Window {
             theme_button: theme_button.clone(),
             max_button: max_button.clone(),
             menu_button: menu_button.clone(),
+            menu_popover: None,
             mode_box: mode_box.clone(),
             mode_buttons,
             actions: HashMap::new(),
@@ -1139,12 +1144,11 @@ impl Window {
     }
 
     fn update_tab_bar(win: &SharedWindow) {
-        let (notebook, show) = {
-            let state = win.borrow();
-            (state.notebook.clone(), state.tabs.len() > 1)
-        };
-        notebook.set_show_tabs(show);
+        let notebook = win.borrow().notebook.clone();
+        // Tabs live in the shared web header; the GTK notebook strip stays hidden.
+        notebook.set_show_tabs(false);
         notebook.set_show_border(false);
+        Window::sync_shell_ui(win);
     }
 
     fn update_tab_label(win: &SharedWindow, id: u64) {
@@ -1180,6 +1184,7 @@ impl Window {
         pin_icon.set_visible(pinned);
         close_button.set_visible(!pinned);
         label.set_tooltip_text(Some(&tooltip));
+        Window::sync_shell_ui(win);
     }
 
     fn sync_notebook_order(win: &SharedWindow) {
@@ -1338,6 +1343,7 @@ impl Window {
         Window::update_chrome_state(win);
         Window::sync_mode_buttons(win, &mode);
         Window::sync_theme_button(win, &theme);
+        Window::sync_shell_ui(win);
         Window::save_session(win);
         let weak = Rc::downgrade(win);
         glib::idle_add_local_once(move || {
@@ -1367,16 +1373,6 @@ impl Window {
             return;
         }
         if win.borrow().prompting || win.borrow().closing {
-            return;
-        }
-        if win
-            .borrow()
-            .tabs
-            .iter()
-            .find(|tab| tab.id == id)
-            .map(|tab| tab.pinned)
-            .unwrap_or(false)
-        {
             return;
         }
 
@@ -1467,7 +1463,8 @@ impl Window {
     }
 
     fn build_menu(win: &SharedWindow) {
-        let popover = gtk::Popover::new(None::<&gtk::Widget>);
+        let window = win.borrow().window.clone();
+        let popover = gtk::Popover::new(Some(&window));
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content.set_border_width(6);
         popover.add(&content);
@@ -1510,7 +1507,7 @@ impl Window {
         add_item("About ESP", "about");
         content.show_all();
 
-        win.borrow().menu_button.set_popover(Some(&popover));
+        win.borrow_mut().menu_popover = Some(popover);
     }
 
     fn action_new(win: &SharedWindow) {
@@ -1586,6 +1583,113 @@ impl Window {
     }
     fn action_close(win: &SharedWindow) {
         win.borrow().window.close();
+    }
+
+    fn handle_window_action(win: &SharedWindow, payload: &Value) {
+        let action = payload.get("action").and_then(Value::as_str).unwrap_or("");
+        let window = win.borrow().window.clone();
+        match action {
+            "minimize" => window.iconify(),
+            "toggle-maximize" => {
+                if window.is_maximized() {
+                    window.unmaximize();
+                } else {
+                    window.maximize();
+                }
+            }
+            "close" => Window::action_close(win),
+            "menu" => {
+                if let Some(popover) = win.borrow().menu_popover.clone() {
+                    popover.popup();
+                }
+            }
+            "drag" => {
+                let x = payload.get("screenX").and_then(Value::as_f64).unwrap_or(0.0) as i32;
+                let y = payload.get("screenY").and_then(Value::as_f64).unwrap_or(0.0) as i32;
+                let time = x11_server_time(&window).unwrap_or(0);
+                window.begin_move_drag(1, x, y, time);
+            }
+            "resize-left" | "resize-right" | "resize-bottom" | "resize-bottom-left"
+            | "resize-bottom-right" => {
+                let edge = match action {
+                    "resize-left" => gdk::WindowEdge::West,
+                    "resize-right" => gdk::WindowEdge::East,
+                    "resize-bottom" => gdk::WindowEdge::South,
+                    "resize-bottom-left" => gdk::WindowEdge::SouthWest,
+                    _ => gdk::WindowEdge::SouthEast,
+                };
+                let x = payload.get("screenX").and_then(Value::as_f64).unwrap_or(0.0) as i32;
+                let y = payload.get("screenY").and_then(Value::as_f64).unwrap_or(0.0) as i32;
+                let time = x11_server_time(&window).unwrap_or(0);
+                window.begin_resize_drag(edge, 1, x, y, time);
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_chrome_command(win: &SharedWindow, command: i64) {
+        match command {
+            1 => Window::action_new(win),
+            2 => Window::action_open(win),
+            3 => Window::action_save(win),
+            4 => Window::action_save_as(win),
+            5 => Window::action_reload(win),
+            6 => Window::action_export(win),
+            7 => Window::action_fullscreen(win),
+            8 => Window::action_shortcuts(win),
+            9 => Window::action_about(win),
+            10 => {
+                let count = win.borrow().tabs.len();
+                if count > 1 {
+                    if let Some(id) = Window::active_id(win) {
+                        Window::close_tab_by_id(win, id);
+                    }
+                } else {
+                    Window::action_close(win);
+                }
+            }
+            12 => Window::apply_view_mode(win, "edit"),
+            13 => Window::apply_view_mode(win, "split"),
+            14 => Window::apply_view_mode(win, "preview"),
+            15 => {
+                if let Some(id) = Window::active_id(win) {
+                    Window::js_call_tab(win, id, "toggleTheme", None);
+                }
+            }
+            16 => {
+                let zoom = win.borrow().zoom + 0.1;
+                Window::apply_zoom(win, zoom, None);
+            }
+            17 => {
+                let zoom = win.borrow().zoom - 0.1;
+                Window::apply_zoom(win, zoom, None);
+            }
+            18 => Window::apply_zoom(win, 1.0, None),
+            19 => {
+                if let Some(id) = Window::active_id(win) {
+                    Window::js_call_tab(win, id, "undo", None);
+                }
+            }
+            20 => {
+                if let Some(id) = Window::active_id(win) {
+                    Window::js_call_tab(win, id, "redo", None);
+                }
+            }
+            21 => {
+                if let Some(id) = Window::active_id(win) {
+                    Window::js_call_tab(win, id, "selectAll", None);
+                }
+            }
+            22 => {
+                if let Some(id) = Window::active_id(win) {
+                    Window::js_call_tab(win, id, "useSystemTheme", None);
+                }
+            }
+            23 => Window::action_new_tab(win),
+            24 => Window::action_settings(win),
+            25 => Window::action_open_folder(win),
+            _ => {}
+        }
     }
 
     fn toggle_maximize(win: &SharedWindow) {
@@ -1785,6 +1889,91 @@ impl Window {
             button.set_visible(show_modes);
             button.set_sensitive(has_doc);
         }
+        drop(state);
+        Window::sync_shell_ui(win);
+    }
+
+    fn sync_shell_ui(win: &SharedWindow) {
+        let (tabs, active, mode, theme, has_doc, has_path, dirty, kind, image, maximized, ids) = {
+            let state = win.borrow();
+            let active_index = state.notebook.current_page().map(|index| index as usize);
+            let current = active_index.and_then(|index| state.tabs.get(index));
+            let active_id = current.map(|tab| tab.id).unwrap_or(0);
+            let tabs: Vec<Value> = if state.project.is_some() {
+                Vec::new()
+            } else {
+                state
+                    .tabs
+                    .iter()
+                    .map(|tab| {
+                        json!({
+                            "id": tab.id,
+                            "title": Window::tab_name(tab),
+                            "dirty": tab.dirty,
+                            "pinned": tab.pinned,
+                            "active": tab.id == active_id,
+                            "hasDoc": tab.has_doc,
+                            "tooltip": tab
+                                .path
+                                .as_ref()
+                                .map(|path| path.to_string_lossy().into_owned())
+                                .unwrap_or_default(),
+                        })
+                    })
+                    .collect()
+            };
+            let (has_doc, has_path, dirty, kind, image) = match current {
+                Some(tab) => (
+                    tab.has_doc,
+                    tab.path.is_some(),
+                    tab.dirty,
+                    tab.kind,
+                    tab.path
+                        .as_deref()
+                        .and_then(files::image_info)
+                        .is_some(),
+                ),
+                None => (false, false, false, "markdown", false),
+            };
+            let ids: Vec<u64> = if state.project.is_some() {
+                if active_id != 0 {
+                    vec![active_id]
+                } else {
+                    Vec::new()
+                }
+            } else {
+                state.tabs.iter().map(|tab| tab.id).collect()
+            };
+            (
+                tabs,
+                active_id,
+                state.mode.clone(),
+                state.current_theme.clone(),
+                has_doc,
+                has_path,
+                dirty,
+                kind,
+                image,
+                state.window.is_maximized(),
+                ids,
+            )
+        };
+        let payload = json!({
+            "tabs": tabs,
+            "active": active,
+            "mode": mode,
+            "theme": theme,
+            "hasDoc": has_doc,
+            "hasPath": has_path,
+            "dirty": dirty,
+            "kind": kind,
+            "image": image,
+            "inset": 32.0,
+            "maximized": maximized,
+        });
+        for id in ids {
+            Window::js_call_tab(win, id, "setUiState", Some(payload.clone()));
+        }
     }
 
     fn sync_mode_buttons(win: &SharedWindow, mode: &str) {
@@ -1860,6 +2049,7 @@ impl Window {
         for id in ids {
             Window::js_call_tab(win, id, "setViewMode", Some(json!({"mode": mode})));
         }
+        Window::sync_shell_ui(win);
     }
 
     fn update_ui_state(
@@ -1928,6 +2118,7 @@ impl Window {
                 }
             }
         }
+        Window::sync_shell_ui(win);
     }
 
     fn apply_zoom(win: &SharedWindow, level: f64, source: Option<u64>) {
@@ -4222,6 +4413,35 @@ impl Window {
         };
 
         match kind {
+            "window" => Window::handle_window_action(win, &payload),
+            "recents-request" => {
+                Window::js_call_tab(
+                    win,
+                    id,
+                    "setRecents",
+                    Some(json!({ "recents": Window::recent_files() })),
+                );
+            }
+            "command" => {
+                let command = payload
+                    .get("command")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                Window::handle_chrome_command(win, command);
+            }
+            "select-tab" => {
+                if let Some(tab) = payload.get("tab").and_then(Value::as_u64) {
+                    if let Some(index) = Window::tab_index(win, tab) {
+                        let notebook = win.borrow().notebook.clone();
+                        notebook.set_current_page(Some(index as u32));
+                    }
+                }
+            }
+            "close-tab" => {
+                if let Some(tab) = payload.get("tab").and_then(Value::as_u64) {
+                    Window::close_tab_by_id(win, tab);
+                }
+            }
             "changed" => {
                 let dirty = payload
                     .get("dirty")
@@ -4575,27 +4795,37 @@ impl Window {
                 "cwdHref": files::cwd_uri(),
                 "recents": recents,
                 "version": VERSION,
+                "platform": "linux",
+                "topInset": 32.0,
                 "welcome": welcome,
             })),
         );
     }
 
-    fn recent_files() -> Vec<Value> {
-        let Some(manager) = gtk::RecentManager::default() else {
+    fn recents_store_path() -> Option<PathBuf> {
+        session::state_dir().map(|dir| dir.join("recents.json"))
+    }
+
+    fn read_recent_paths() -> Vec<PathBuf> {
+        let Some(store) = Window::recents_store_path() else {
             return Vec::new();
         };
-        let mut items = manager.items();
-        items.sort_by_key(|item| std::cmp::Reverse(item.modified()));
+        let Ok(raw) = std::fs::read_to_string(store) else {
+            return Vec::new();
+        };
+        let Ok(values) = serde_json::from_str::<Vec<Value>>(raw.as_str()) else {
+            return Vec::new();
+        };
+        values
+            .into_iter()
+            .filter_map(|value| value.as_str().map(PathBuf::from))
+            .collect()
+    }
 
+    fn recent_files() -> Vec<Value> {
         let mut entries = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        for item in items {
-            let Some(uri) = item.uri() else {
-                continue;
-            };
-            let Some(path) = files::uri_to_path(&uri) else {
-                continue;
-            };
+        for path in Window::read_recent_paths() {
             if !seen.insert(path.clone()) || !path.is_file() || !files::is_supported(&path) {
                 continue;
             }
@@ -4612,8 +4842,25 @@ impl Window {
     }
 
     fn add_recent(path: &Path) {
-        if let Some(manager) = gtk::RecentManager::default() {
-            manager.add_item(&files::file_uri(path));
+        let mut paths: Vec<PathBuf> = Window::read_recent_paths()
+            .into_iter()
+            .filter(|existing| existing != path)
+            .collect();
+        paths.insert(0, path.to_path_buf());
+        paths.retain(|existing| existing.is_file() && files::is_supported(existing));
+        paths.truncate(8);
+        let Some(store) = Window::recents_store_path() else {
+            return;
+        };
+        if let Some(parent) = store.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let values: Vec<Value> = paths
+            .iter()
+            .map(|path| Value::String(path.to_string_lossy().into_owned()))
+            .collect();
+        if let Ok(text) = serde_json::to_string_pretty(&values) {
+            let _ = files::write_text(&store, &format!("{text}\n"));
         }
     }
 

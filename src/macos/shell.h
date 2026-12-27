@@ -53,6 +53,8 @@ void mdv_set_app_icon(const char *path);
 void mdv_window_create(uint64_t win);
 void mdv_window_present(uint64_t win);
 void mdv_window_close(uint64_t win);
+void mdv_window_action(uint64_t win, const char *action);
+int mdv_window_is_maximized(uint64_t win);
 void mdv_window_set_title(uint64_t win, const char *title);
 void mdv_window_toggle_fullscreen(uint64_t win);
 void mdv_window_set_doc_state(uint64_t win, int has_doc, int has_path, int dirty, int save_enabled);

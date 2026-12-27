@@ -42,6 +42,7 @@ const STORE = {
   codeWrap: 'mdview.codeWrap',
   codeWhitespace: 'mdview.codeWhitespace',
   projectSidebar: 'mdview.projectSidebar',
+  tabsHidden: 'mdview.tabsHidden',
   editorFontFamily: 'mdview.editorFontFamily',
   editorFontSize: 'mdview.editorFontSize',
   previewFontFamily: 'mdview.previewFontFamily',
@@ -162,6 +163,10 @@ function isWindowsPlatform() {
   return document.documentElement.dataset.platform === 'windows';
 }
 
+function isLinuxPlatform() {
+  return document.documentElement.dataset.platform === 'linux';
+}
+
 function modLabel() {
   return isMacPlatform() ? '⌘' : 'Ctrl';
 }
@@ -207,6 +212,7 @@ const chromeState = {
   hasDoc: false,
   hasPath: false,
   maximized: false,
+  tabsHidden: stored(STORE.tabsHidden, '0') === '1',
 };
 let chromeBound = false;
 
@@ -224,12 +230,18 @@ function modeCommand(mode) {
 // state push would drop focus and scroll position.
 function renderChromeTabs() {
   const host = chromeElement('chrome-tabs');
-  const bar = chromeElement('chrome-tabbar');
-  if (!host || !bar) return;
+  const panel = document.getElementById('tabs-panel');
+  if (!host) return;
 
-  const visible = chromeState.tabs.length > 1;
-  bar.hidden = !visible;
-  if (!visible) {
+  const hasTabs = chromeState.tabs.length > 0;
+  const visible = hasTabs && !chromeState.tabsHidden;
+  if (panel) {
+    panel.hidden = !hasTabs;
+    panel.classList.toggle('collapsed', !visible);
+    panel.setAttribute('aria-hidden', String(!visible));
+  }
+  host.hidden = !hasTabs;
+  if (!hasTabs) {
     host.textContent = '';
     host.dataset.signature = '';
     return;
@@ -241,11 +253,33 @@ function renderChromeTabs() {
       .join('|') +
     '#' +
     chromeState.active;
-  if (host.dataset.signature === signature) return;
-  host.dataset.signature = signature;
-  host.textContent = '';
+  if (host.dataset.signature !== signature) {
+    host.dataset.signature = signature;
+    host.textContent = '';
+    buildChromeTabs(host);
+  }
+  if (visible) {
+    const active = host.querySelector('.chrome-tab[aria-selected="true"]');
+    if (active && active.scrollIntoView) {
+      active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }
+}
 
+function buildChromeTabs(host) {
+  let sawPinned = false;
+  let dividerAdded = false;
   for (const tab of chromeState.tabs) {
+    if (tab.pinned) {
+      sawPinned = true;
+    } else if (sawPinned && !dividerAdded) {
+      dividerAdded = true;
+      const divider = document.createElement('div');
+      divider.className = 'chrome-tabs-divider';
+      divider.setAttribute('role', 'separator');
+      divider.setAttribute('aria-orientation', 'horizontal');
+      host.appendChild(divider);
+    }
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'chrome-tab';
@@ -259,48 +293,38 @@ function renderChromeTabs() {
       ? `Pinned${tab.tooltip ? ' — ' + tab.tooltip : ''}`
       : tab.tooltip || tab.title;
 
-    if (tab.pinned) {
-      const pin = document.createElement('span');
-      pin.className = 'tab-pin-icon';
-      pin.setAttribute('aria-hidden', 'true');
-      pin.innerHTML =
-        '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 1.5h3l-.5 2.8 1.5 1.5-.2.7H3.7l-.2-.7 1.5-1.5z"/><path d="M6 6.5V11"/></svg>';
-      button.appendChild(pin);
-    }
-
     const title = document.createElement('span');
     title.className = 'chrome-tab-title';
     title.textContent = (tab.dirty ? '• ' : '') + tab.title;
     button.appendChild(title);
 
-    if (!tab.pinned) {
-      const close = document.createElement('span');
-      close.className = 'chrome-tab-close';
-      close.setAttribute('role', 'button');
-      close.setAttribute('aria-label', `Close ${tab.title}`);
-      close.innerHTML =
-        '<svg viewBox="0 0 8 8" aria-hidden="true"><path d="m1.6 1.6 4.8 4.8M6.4 1.6 1.6 6.4"/></svg>';
-      button.appendChild(close);
-    }
-    host.appendChild(button);
-  }
+    const pin = document.createElement('span');
+    pin.className = 'chrome-tab-pin';
+    pin.setAttribute('role', 'button');
+    pin.setAttribute('aria-label', tab.pinned ? `Unpin ${tab.title}` : `Pin ${tab.title}`);
+    pin.title = tab.pinned ? 'Unpin tab' : 'Pin tab';
+    pin.innerHTML =
+      '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 1.5h3l-.5 2.8 1.5 1.5-.2.7H3.7l-.2-.7 1.5-1.5z"/><path d="M6 6.5V11"/></svg>';
+    button.appendChild(pin);
 
-  const active = host.querySelector('.chrome-tab[aria-selected="true"]');
-  if (active && active.scrollIntoView) {
-    active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const close = document.createElement('span');
+    close.className = 'chrome-tab-close';
+    close.setAttribute('role', 'button');
+    close.setAttribute('aria-label', `Close ${tab.title}`);
+    close.innerHTML =
+      '<svg viewBox="0 0 8 8" aria-hidden="true"><path d="m1.6 1.6 4.8 4.8M6.4 1.6 1.6 6.4"/></svg>';
+    button.appendChild(close);
+    host.appendChild(button);
   }
 }
 
 function renderChrome() {
   const chrome = chromeElement('chrome');
   if (!chrome) return;
-  if (!isWindowsPlatform()) {
-    chrome.hidden = true;
-    return;
-  }
   chrome.hidden = false;
   chrome.classList.toggle('chrome-maximized', chromeState.maximized);
   chrome.classList.toggle('chrome-solid', chromeState.kind === 'csv');
+  document.body.classList.toggle('chrome-maximized', chromeState.maximized);
 
   const mode = chromeElement('chrome-mode');
   if (mode) {
@@ -317,6 +341,16 @@ function renderChrome() {
   const save = chromeElement('chrome-save');
   if (save) save.disabled = !chromeState.hasDoc || chromeState.kind === 'binary';
 
+  const toggle = chromeElement('chrome-tabs-toggle');
+  if (toggle) {
+    toggle.hidden = chromeState.tabs.length === 0;
+    const shown = !chromeState.tabsHidden;
+    toggle.setAttribute('aria-pressed', String(shown));
+    const label = shown ? 'Hide tabs' : 'Show tabs';
+    toggle.title = label;
+    toggle.setAttribute('aria-label', label);
+  }
+
   renderChromeTabs();
 }
 
@@ -331,6 +365,7 @@ function applyChromeState(data) {
   chromeState.maximized = data.maximized === true;
   if (Number.isFinite(Number(data.inset))) applyTopInset(Number(data.inset));
   renderChrome();
+  updateWindowResizeHandles();
 }
 
 /* Drag reordering and pinning for page-drawn tab strips (Windows chrome and
@@ -358,14 +393,16 @@ function clearStripTabDropMarkers(host) {
     .forEach((item) => item.classList.remove('drop-before', 'drop-after'));
 }
 
-function stripTabDropIndex(host, kind, dragged, clientX) {
+function stripTabDropIndex(host, kind, dragged, point) {
   const tabs = stripTabItems(host, kind);
   const remaining = tabs.filter((item) => item !== dragged);
   const pinned = dragged && dragged.dataset.pinned === '1';
+  const vertical = kind !== 'project';
   let slot = remaining.length;
   for (let index = 0; index < remaining.length; index++) {
     const rect = remaining[index].getBoundingClientRect();
-    if (clientX < rect.left + rect.width / 2) {
+    const middle = vertical ? rect.top + rect.height / 2 : rect.left + rect.width / 2;
+    if (point < middle) {
       slot = index;
       break;
     }
@@ -381,7 +418,8 @@ function updateStripTabDropMarker(event, kind) {
   if (!stripTabDrag || stripTabDrag.kind !== kind) return;
   const host = stripTabHostForKind(kind);
   if (!host) return;
-  const result = stripTabDropIndex(host, kind, stripTabDrag.element, event.clientX);
+  const point = kind === 'project' ? event.clientX : event.clientY;
+  const result = stripTabDropIndex(host, kind, stripTabDrag.element, point);
   clearStripTabDropMarkers(host);
   const before = result.remaining[result.index];
   if (before) {
@@ -394,7 +432,7 @@ function updateStripTabDropMarker(event, kind) {
 }
 
 function stripTabDragStart(event, kind, element) {
-  if (event.target.closest('.chrome-tab-close, .project-tab-close')) {
+  if (event.target.closest('.chrome-tab-close, .chrome-tab-pin, .project-tab-close')) {
     event.preventDefault();
     return;
   }
@@ -427,7 +465,8 @@ function stripTabDrop(event, kind) {
   const host = stripTabHostForKind(kind);
   if (!host) return;
   event.preventDefault();
-  const result = stripTabDropIndex(host, kind, stripTabDrag.element, event.clientX);
+  const point = kind === 'project' ? event.clientX : event.clientY;
+  const result = stripTabDropIndex(host, kind, stripTabDrag.element, point);
   const source = result.tabs.indexOf(stripTabDrag.element);
   const tab = stripTabDrag.tab;
   const index = result.index;
@@ -460,23 +499,19 @@ function bindStripTabDrag(host, kind) {
 
 function setupChrome() {
   const chrome = chromeElement('chrome');
-  if (!chrome || !isWindowsPlatform() || chromeBound) return;
+  if (!chrome || chromeBound) return;
   chromeBound = true;
 
+  const tabsToggle = chromeElement('chrome-tabs-toggle');
+  if (tabsToggle) {
+    tabsToggle.addEventListener('click', () => {
+      chromeState.tabsHidden = !chromeState.tabsHidden;
+      store(STORE.tabsHidden, chromeState.tabsHidden ? '1' : '0');
+      renderChrome();
+    });
+  }
+
   chrome.addEventListener('click', (event) => {
-    const close = event.target.closest('.chrome-tab-close');
-    const tab = event.target.closest('.chrome-tab');
-    if (close && tab) {
-      event.stopPropagation();
-      if (tab.dataset.pinned !== '1') {
-        native.send('close-tab', { tab: Number(tab.dataset.tab) });
-      }
-      return;
-    }
-    if (tab) {
-      native.send('select-tab', { tab: Number(tab.dataset.tab) });
-      return;
-    }
     const modeButton = event.target.closest('.chrome-mode-btn');
     if (modeButton) {
       native.send('command', { command: modeCommand(modeButton.dataset.mode) });
@@ -497,15 +532,6 @@ function setupChrome() {
     }
   });
 
-  chrome.addEventListener('auxclick', (event) => {
-    if (event.button !== 1) return;
-    const tab = event.target.closest('.chrome-tab');
-    if (!tab) return;
-    event.preventDefault();
-    if (tab.dataset.pinned === '1') return;
-    native.send('close-tab', { tab: Number(tab.dataset.tab) });
-  });
-
   // Dragging the window is a native move loop started by the shell. Empty
   // header space and the tab strip are draggable; controls and tabs are not.
   const interactive = 'button, [role="button"], .chrome-tab, .chrome-mode, input';
@@ -514,7 +540,12 @@ function setupChrome() {
     if (event.target.closest(interactive)) return;
     if (!event.target.closest('.chrome-row')) return;
     event.preventDefault();
-    native.send('window', { action: 'drag' });
+    native.send('window', {
+      action: 'drag',
+      button: event.button,
+      screenX: event.screenX,
+      screenY: event.screenY,
+    });
   });
 
   chrome.addEventListener('dblclick', (event) => {
@@ -526,11 +557,49 @@ function setupChrome() {
 
   const tabs = chromeElement('chrome-tabs');
   if (tabs) {
+    tabs.addEventListener('mousedown', (event) => {
+      if (event.button !== 0) return;
+      const close = event.target.closest('.chrome-tab-close');
+      const pin = event.target.closest('.chrome-tab-pin');
+      const tab = event.target.closest('.chrome-tab');
+      if (!tab) return;
+      if (close) {
+        event.preventDefault();
+        event.stopPropagation();
+        native.send('close-tab', { tab: Number(tab.dataset.tab) });
+        return;
+      }
+      if (pin) {
+        event.preventDefault();
+        event.stopPropagation();
+        native.send('set-tab-pinned', {
+          tab: Number(tab.dataset.tab),
+          pinned: tab.dataset.pinned !== '1',
+        });
+      }
+    });
+    tabs.addEventListener('click', (event) => {
+      if (event.target.closest('.chrome-tab-close, .chrome-tab-pin')) return;
+      const tab = event.target.closest('.chrome-tab');
+      if (!tab) return;
+      native.send('select-tab', { tab: Number(tab.dataset.tab) });
+    });
+    tabs.addEventListener('auxclick', (event) => {
+      if (event.button !== 1) return;
+      const tab = event.target.closest('.chrome-tab');
+      if (!tab) return;
+      event.preventDefault();
+      native.send('close-tab', { tab: Number(tab.dataset.tab) });
+    });
     tabs.addEventListener(
       'wheel',
       (event) => {
         if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
-        tabs.scrollLeft += event.deltaY;
+        if (tabs.scrollHeight > tabs.clientHeight) {
+          tabs.scrollTop += event.deltaY;
+        } else {
+          tabs.scrollLeft += event.deltaY;
+        }
         event.preventDefault();
       },
       { passive: false }
@@ -548,7 +617,7 @@ function setupChrome() {
 let windowResizeBound = false;
 
 function setupWindowResize() {
-  if (windowResizeBound || !isWindowsPlatform()) return;
+  if (windowResizeBound || !(isWindowsPlatform() || isLinuxPlatform())) return;
   windowResizeBound = true;
   const host = document.createElement('div');
   host.id = 'window-resize-edges';
@@ -567,7 +636,12 @@ function setupWindowResize() {
       if (event.button !== 0) return;
       event.preventDefault();
       event.stopPropagation();
-      native.send('window', { action });
+      native.send('window', {
+        action,
+        button: event.button,
+        screenX: event.screenX,
+        screenY: event.screenY,
+      });
     });
     host.appendChild(handle);
   });
@@ -615,6 +689,7 @@ const state = {
   codeWhitespace: false,
   modeBeforeCode: null,
   project: null,
+  recents: [],
   projectOpen: true,
   projectSeq: 0,
   projectDirRequests: new Map(),
@@ -9589,9 +9664,18 @@ function updateCursor() {
   dom.statusPos.textContent = `Ln ${c.line + 1}, Col ${c.ch + 1}`;
 }
 
+function updateStatusDocName() {
+  if (!dom.statusDocName) return;
+  const name = state.hasDoc ? (state.docName || 'Untitled') : '';
+  dom.statusDocName.textContent = name;
+  dom.statusDocName.title = state.docPath || state.draftPath || name;
+  dom.statusDocName.hidden = !name;
+}
+
 function updateDirtyUI() {
   const dirty = !!(state.hasDoc && state.dirty);
   dom.statusDirty.hidden = !dirty;
+  updateStatusDocName();
 }
 
 let dirtyTimer = null;
@@ -11984,6 +12068,8 @@ function openShortcuts() {
   if (!dom.csvPanel.hidden) closeCsvPanel();
   if (!dom.chartOverlay.hidden) closeCsvChart();
   closeSettings();
+  closeRecentDialog();
+  closeNewDocumentPicker();
   dom.shortcuts.hidden = false;
 }
 
@@ -11994,6 +12080,7 @@ function openSettings() {
   if (!dom.chartOverlay.hidden) closeCsvChart();
   dom.shortcuts.hidden = true;
   closeNewDocumentPicker();
+  closeRecentDialog();
   syncAutosaveControl();
   syncFontControls();
   syncBinaryBufferControl();
@@ -12220,6 +12307,7 @@ function closeOverlays() {
   closeSettings();
   dom.lightbox.hidden = true;
   closeNewDocumentPicker();
+  closeRecentDialog();
   closeDotPanels();
 
   if (hadViewer) {
@@ -12265,6 +12353,40 @@ function setupOverlays() {
   if (dom.autosaveToggle) {
     dom.autosaveToggle.addEventListener('change', () => {
       setAutosave(dom.autosaveToggle.checked);
+    });
+  }
+  if (dom.statusDocName) {
+    dom.statusDocName.addEventListener('click', () => openRecentDialog());
+  }
+  if (dom.recentOverlay) {
+    dom.recentOverlay.addEventListener('click', (event) => {
+      if (event.target === dom.recentOverlay) closeRecentDialog();
+    });
+    dom.recentOverlay.addEventListener('keydown', (event) => {
+      if (event.defaultPrevented || dom.recentOverlay.hidden) return;
+      const items = Array.from(
+        dom.recentDialogList.querySelectorAll('.recent-dialog-item')
+      );
+      if (!items.length) return;
+      const active = document.activeElement;
+      let index = items.indexOf(active);
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        if (index === -1) index = event.key === 'ArrowDown' ? -1 : 0;
+        const step = event.key === 'ArrowDown' ? 1 : -1;
+        const next = (index + step + items.length) % items.length;
+        items[next].focus({ preventScroll: false });
+        return;
+      }
+      if (event.key === 'Home' || event.key === 'End') {
+        event.preventDefault();
+        items[event.key === 'Home' ? 0 : items.length - 1].focus({ preventScroll: false });
+        return;
+      }
+      if (event.key === 'Enter' && index !== -1) {
+        event.preventDefault();
+        items[index].click();
+      }
     });
   }
   dom.newDocOverlay.addEventListener('click', (event) => {
@@ -13127,6 +13249,70 @@ function renderRecents(recents) {
   });
 }
 
+function renderRecentDialog() {
+  if (!dom.recentDialogList) return;
+  const open = !!(dom.recentOverlay && !dom.recentOverlay.hidden);
+  const previousItems = Array.from(
+    dom.recentDialogList.querySelectorAll('.recent-dialog-item')
+  );
+  const previousIndex = previousItems.indexOf(document.activeElement);
+  dom.recentDialogList.textContent = '';
+  const recents = Array.isArray(state.recents) ? state.recents : [];
+  if (!recents.length) {
+    if (dom.recentEmpty) dom.recentEmpty.hidden = false;
+    return;
+  }
+  if (dom.recentEmpty) dom.recentEmpty.hidden = true;
+  recents.forEach((item) => {
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'recent-dialog-item';
+    btn.title = item.path || item.name;
+    const name = document.createElement('span');
+    name.className = 'recent-name';
+    name.textContent = item.name || item.path;
+    const path = document.createElement('span');
+    path.className = 'recent-dir';
+    path.textContent = item.path || item.dir || '';
+    btn.append(name, path);
+    btn.addEventListener('click', () => {
+      closeRecentDialog();
+      native.send('open-path', { path: item.path });
+    });
+    li.appendChild(btn);
+    dom.recentDialogList.appendChild(li);
+  });
+  if (open) {
+    const items = Array.from(
+      dom.recentDialogList.querySelectorAll('.recent-dialog-item')
+    );
+    if (items.length) {
+      const targetIndex = previousIndex >= 0 ? Math.min(previousIndex, items.length - 1) : 0;
+      items[targetIndex].focus({ preventScroll: true });
+    }
+  }
+}
+
+function openRecentDialog() {
+  if (!dom.recentOverlay) return;
+  if (!dom.lightbox.hidden) closeOverlays();
+  if (dom.csvPanel && !dom.csvPanel.hidden) closeCsvPanel();
+  if (dom.chartOverlay && !dom.chartOverlay.hidden) closeCsvChart();
+  closeSettings();
+  dom.shortcuts.hidden = true;
+  closeNewDocumentPicker();
+  renderRecentDialog();
+  dom.recentOverlay.hidden = false;
+  native.send('recents-request');
+  const first = dom.recentDialogList && dom.recentDialogList.querySelector('button');
+  if (first) first.focus({ preventScroll: true });
+}
+
+function closeRecentDialog() {
+  if (dom.recentOverlay) dom.recentOverlay.hidden = true;
+}
+
 /* ------------------------------------------------------------------ *
  * Document lifecycle (called from the native shell)
  * ------------------------------------------------------------------ */
@@ -13148,6 +13334,7 @@ function showWelcomeScreen() {
   }
   document.body.classList.remove('booting');
   document.body.classList.add('empty');
+  updateStatusDocName();
   dom.welcome.hidden = false;
   if (dom.openWelcome) {
     setTimeout(() => { if (!state.hasDoc) dom.openWelcome.focus(); }, 30);
@@ -13159,6 +13346,7 @@ function openNewDocumentPicker() {
   if (!dom.lightbox.hidden || !dom.shortcuts.hidden || (dom.chartOverlay && !dom.chartOverlay.hidden)) {
     closeOverlays();
   }
+  closeRecentDialog();
   dom.newDocOverlay.hidden = false;
   const first = dom.newDocOverlay.querySelector('.new-doc-option');
   if (first) first.focus({ preventScroll: true });
@@ -13266,7 +13454,8 @@ window.mdtool = {
       applyTheme(themeMode, { persist: false });
     }
 
-    renderRecents(data.recents || []);
+    state.recents = Array.isArray(data.recents) ? data.recents.slice() : [];
+    renderRecents(state.recents);
     sendUiState();
     sendZoomState();
     renderChrome();
@@ -13278,6 +13467,13 @@ window.mdtool = {
 
   setUiState(payload) {
     applyChromeState(payload || {});
+  },
+
+  setRecents(payload) {
+    const data = payload || {};
+    state.recents = Array.isArray(data.recents) ? data.recents.slice() : [];
+    renderRecents(state.recents);
+    if (dom.recentOverlay && !dom.recentOverlay.hidden) renderRecentDialog();
   },
 
   setMaximized(value) {
@@ -13958,8 +14154,46 @@ function isTypingTarget(target) {
 }
 
 function setupKeyboard() {
+  // Capture the recent-files shortcut before CodeMirror's Ctrl-E line-end binding.
+  document.addEventListener(
+    'keydown',
+    (event) => {
+      if (event.defaultPrevented) return;
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      if (String(event.key || '').toLowerCase() !== 'e') return;
+      event.preventDefault();
+      event.stopPropagation();
+      openRecentDialog();
+    },
+    true
+  );
   document.addEventListener('keydown', (event) => {
     if (event.defaultPrevented) return;
+    if (dom.recentOverlay && !dom.recentOverlay.hidden) {
+      const items = Array.from(
+        dom.recentDialogList.querySelectorAll('.recent-dialog-item')
+      );
+      if (items.length) {
+        const index = items.indexOf(document.activeElement);
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          const step = event.key === 'ArrowDown' ? 1 : -1;
+          const start = index === -1 ? (step > 0 ? -1 : 0) : index;
+          items[(start + step + items.length) % items.length].focus();
+          return;
+        }
+        if (event.key === 'Home' || event.key === 'End') {
+          event.preventDefault();
+          items[event.key === 'Home' ? 0 : items.length - 1].focus();
+          return;
+        }
+        if (event.key === 'Enter' && index !== -1) {
+          event.preventDefault();
+          items[index].click();
+          return;
+        }
+      }
+    }
     if (!dom.lightbox.hidden) {
       handleViewerKey(event);
       return;
@@ -14076,6 +14310,11 @@ function setupKeyboard() {
         closeNewDocumentPicker();
         return;
       }
+      if (dom.recentOverlay && !dom.recentOverlay.hidden) {
+        event.preventDefault();
+        closeRecentDialog();
+        return;
+      }
       if (!dom.csvPanel.hidden) {
         event.preventDefault();
         closeCsvPanel();
@@ -14144,6 +14383,7 @@ function cacheDom() {
   dom.editorSearchNext = document.getElementById('editor-search-next');
   dom.editorSearchClose = document.getElementById('editor-search-close');
   dom.statusPos = document.getElementById('status-pos');
+  dom.statusDocName = document.getElementById('status-doc-name');
   dom.statusDirty = document.getElementById('status-dirty');
   dom.statusStats = document.getElementById('status-stats');
   dom.statusRead = document.getElementById('status-read');
@@ -14218,6 +14458,9 @@ function cacheDom() {
   dom.byteEditorCancel = document.getElementById('byte-editor-cancel');
   dom.byteEditorClose = document.getElementById('byte-editor-close');
   dom.newDocOverlay = document.getElementById('new-doc-overlay');
+  dom.recentOverlay = document.getElementById('recent-overlay');
+  dom.recentDialogList = document.getElementById('recent-dialog-list');
+  dom.recentEmpty = document.getElementById('recent-empty');
   dom.dotLayoutBtn = document.getElementById('dot-layout-btn');
   dom.dotSearchBtn = document.getElementById('dot-search-btn');
   dom.dotZoomOut = document.getElementById('dot-zoom-out-btn');

@@ -40,6 +40,8 @@ extern "C" {
     fn mdv_window_create(win: u64);
     fn mdv_window_present(win: u64);
     fn mdv_window_close(win: u64);
+    fn mdv_window_action(win: u64, action: *const c_char);
+    fn mdv_window_is_maximized(win: u64) -> c_int;
     fn mdv_window_set_title(win: u64, title: *const c_char);
     fn mdv_window_toggle_fullscreen(win: u64);
     fn mdv_window_set_doc_state(
@@ -126,6 +128,15 @@ pub fn create_window(win: u64) {
 
 pub fn close_window(win: u64) {
     unsafe { mdv_window_close(win) }
+}
+
+pub fn window_action(win: u64, action: &str) {
+    let action = c_string(action);
+    unsafe { mdv_window_action(win, action.as_ptr()) }
+}
+
+pub fn window_is_maximized(win: u64) -> bool {
+    unsafe { mdv_window_is_maximized(win) != 0 }
 }
 
 pub fn window_set_title(win: u64, title: &str) {

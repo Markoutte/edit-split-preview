@@ -26,7 +26,6 @@ const WIN: u64 = 1;
 /// Chrome heights, mirrored by the native shell and the web UI, used to inset
 /// the content so it starts below the overlaying title bar.
 const HEADER_HEIGHT: f64 = 32.0;
-const TAB_BAR_HEIGHT: f64 = 32.0;
 
 #[derive(Clone)]
 enum PendingDoc {
@@ -614,11 +613,6 @@ impl App {
 
     fn top_inset(&self) -> f64 {
         HEADER_HEIGHT
-            + if self.project.is_none() && self.tabs.len() > 1 {
-                TAB_BAR_HEIGHT
-            } else {
-                0.0
-            }
     }
 
     fn update_tab_bar(&mut self) {
@@ -749,11 +743,11 @@ impl App {
     }
 
     /// Push window-chrome state (tabs, active document, view mode, theme) to the
-    /// page. On Windows the tab strip, header and window controls are drawn by
-    /// the shared web UI so the document can scroll under the translucent
-    /// header; macOS keeps its native AppKit chrome.
+    /// page. The header, tabs and window controls are drawn by the shared web
+    /// UI on both desktop platforms so the document can scroll under the
+    /// translucent header.
     fn sync_shell_ui(&mut self) {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             let tabs: Vec<Value> = if self.project.is_some() {
                 Vec::new()
@@ -818,9 +812,6 @@ impl App {
             return;
         }
         if self.busy() || self.tab(id).is_none() {
-            return;
-        }
-        if self.tab(id).map(|tab| tab.pinned).unwrap_or(false) {
             return;
         }
         let dirty = self.tab(id).map(|tab| tab.dirty).unwrap_or(false);
@@ -3358,6 +3349,15 @@ impl App {
                 if let Some(level) = payload.get("level").and_then(Value::as_f64) {
                     self.apply_zoom(level, Some(logical));
                 }
+            }
+            "window" => {
+                #[cfg(target_os = "macos")]
+                if let Some(action) = payload.get("action").and_then(Value::as_str) {
+                    backend::window_action(self.win, action);
+                }
+            }
+            "recents-request" => {
+                self.js_call(logical, "setRecents", Some(json!({ "recents": recents::entries() })));
             }
             "export-data" => self.handle_export_data(&payload),
             _ => {}
