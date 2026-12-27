@@ -4474,6 +4474,67 @@ function maskMarkdownCodeAndComments(source) {
     .replace(/<!--[\s\S]*?-->/g, (match) => match.replace(/[^\n]/g, ' '));
 }
 
+// Math delimiters are Markdown syntax, not HTML. Comparisons such as $m<n$
+// or $0\le f(n)<c\,g(n)$ must not be paired with a later ">" into a fake tag.
+// Blank the math regions while preserving their length so line/column offsets
+// stay valid for the editor diagnostics.
+function maskMarkdownMath(text) {
+  const chars = text.split('');
+  const blank = (from, to) => {
+    for (let k = from; k < to; k++) {
+      if (chars[k] !== '\n') chars[k] = ' ';
+    }
+  };
+  const n = text.length;
+  let i = 0;
+  while (i < n) {
+    const c = text[i];
+    if (c === '\\') {
+      const next = text[i + 1];
+      if (next === '[') {
+        const close = findUnescaped(text, '\\]', i + 2);
+        if (close !== -1) {
+          blank(i, close + 2);
+          i = close + 2;
+          continue;
+        }
+      } else if (next === '(') {
+        const close = findUnescaped(text, '\\)', i + 2);
+        if (close !== -1) {
+          blank(i, close + 2);
+          i = close + 2;
+          continue;
+        }
+      }
+      i += 2;
+      continue;
+    }
+    if (c === '$') {
+      if (text[i + 1] === '$') {
+        const close = findUnescaped(text, '$$', i + 2);
+        if (close !== -1) {
+          blank(i, close + 2);
+          i = close + 2;
+          continue;
+        }
+        i += 2;
+        continue;
+      }
+      const next = text[i + 1];
+      if (next && !/\s/.test(next) && next !== '$') {
+        const close = findInlineDollarClose(text, i + 1);
+        if (close !== -1 && text.slice(i + 1, close).trim()) {
+          blank(i, close + 1);
+          i = close + 1;
+          continue;
+        }
+      }
+    }
+    i++;
+  }
+  return chars.join('');
+}
+
 function sourceLineStarts(source) {
   const starts = [0];
   for (let i = 0; i < source.length; i++) {
@@ -4664,7 +4725,7 @@ function validateTagAttributes(tag, attrs, attrsStartAbs, starts, push) {
 
 function validateMarkdownSyntax(source) {
   if (!source || source.indexOf('<') === -1) return [];
-  const masked = maskMarkdownCodeAndComments(source);
+  const masked = maskMarkdownMath(maskMarkdownCodeAndComments(source));
   const starts = sourceLineStarts(source);
   const diagnostics = [];
   const push = (start, end, message) => {
@@ -7719,6 +7780,7 @@ async function renderPreview(force, options) {
   if (token !== state.renderToken) return;
 
   const diagnostics = updateMarkdownDiagnostics(source);
+  const resetScroll = state.resetScroll;
   const previousTop = dom.previewPane.scrollTop;
   dom.preview.innerHTML = html;
   if (diagnostics.length) {
@@ -7727,7 +7789,7 @@ async function renderPreview(force, options) {
   invalidatePreviewSourceAnchors();
   enhancePreview();
 
-  if (state.resetScroll) {
+  if (resetScroll) {
     dom.previewPane.scrollTop = 0;
     state.resetScroll = false;
     state.pendingPreviewScroll = null;
@@ -7737,7 +7799,9 @@ async function renderPreview(force, options) {
   } else {
     dom.previewPane.scrollTop = previousTop;
   }
-  if (state.mode === 'split' && editor && editor.hasFocus()) syncFromEditor(true);
+  if (!resetScroll && state.mode === 'split' && editor && editor.hasFocus()) {
+    syncFromEditor(true);
+  }
 
   await Promise.all([
     renderMath(math, token),
@@ -7748,7 +7812,9 @@ async function renderPreview(force, options) {
   decorateCodeBlocks();
   highlightCode(token);
   invalidatePreviewSourceAnchors();
-  if (state.mode === 'split' && editor && editor.hasFocus()) syncFromEditor(true);
+  if (!resetScroll && state.mode === 'split' && editor && editor.hasFocus()) {
+    syncFromEditor(true);
+  }
   if (state.previewSearch && state.previewSearch.open) {
     refreshPreviewSearch(true);
   }
