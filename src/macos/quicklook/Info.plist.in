@@ -53,6 +53,47 @@
                 <string>org.idpf.epub-container</string>
                 <string>io.mdtool.esp.cbz</string>
                 <string>io.mdtool.esp.graphviz</string>
+                <!-- TypeScript source shares .ts/.mts with MPEG/AVCHD video.
+                     The preview extension inspects the content before choosing
+                     the source renderer or the video player. -->
+                <string>io.mdtool.esp.typescript</string>
+                <string>public.mpeg-2-transport-stream</string>
+                <string>public.avchd-mpeg-2-transport-stream</string>
+                <string>com.microsoft.typescript</string>
+                <!-- Established source-code UTIs for the languages ESP highlights. -->
+                <string>io.mdtool.esp.source</string>
+                <string>com.netscape.javascript-source</string>
+                <string>public.python-script</string>
+                <string>org.rust-lang.rust-source</string>
+                <string>com.smartgo.ishi</string>
+                <string>public.c-source</string>
+                <string>public.c-header</string>
+                <string>public.c-plus-plus-source</string>
+                <string>public.c-plus-plus-header</string>
+                <string>com.microsoft.c-sharp</string>
+                <string>com.sun.java-source</string>
+                <string>org.kotlinlang.kotlin-source</string>
+                <string>public.swift-source</string>
+                <string>public.php-script</string>
+                <string>public.ruby-script</string>
+                <string>org.lua.lua-source</string>
+                <string>public.shell-script</string>
+                <string>public.bash-script</string>
+                <string>public.zsh-script</string>
+                <string>public.ksh-script</string>
+                <string>org.iso.sql</string>
+                <string>org.erlang.erlang</string>
+                <string>public.fortran-source</string>
+                <string>public.fortran-77-source</string>
+                <string>public.fortran-90-source</string>
+                <string>public.fortran-95-source</string>
+                <string>public.pascal-source</string>
+                <string>com.microsoft.visual-basic</string>
+                <string>public.assembly-source</string>
+                <string>public.perl-script</string>
+                <string>public.make-source</string>
+                <string>public.protobuf-source</string>
+                <string>org.dlang.d</string>
             </array>
             <key>QLSupportsSearchableItems</key>
             <false/>

@@ -6,6 +6,8 @@
 // potentially large file to JavaScript as a string or data URL.
 
 #import <Cocoa/Cocoa.h>
+#import <AVFoundation/AVFoundation.h>
+#import <AVKit/AVKit.h>
 #import <QuickLookUI/QuickLookUI.h>
 #import <WebKit/WebKit.h>
 
@@ -43,6 +45,42 @@ static NSData *ESPQuickLookReadFile(NSURL *url, NSError **error) {
                                            error:error];
     if (scoped) [url stopAccessingSecurityScopedResource];
     return data;
+}
+
+// TypeScript and MPEG-2 transport streams share the .ts extension (and .mts is
+// shared with AVCHD). Look for the MPEG sync byte at packet intervals before
+// deciding which preview to show. A TypeScript file starts with text instead.
+static BOOL ESPQuickLookIsTransportStream(NSURL *url) {
+    NSString *extension = url.pathExtension.lowercaseString;
+    if (![extension isEqualToString:@"ts"] &&
+        ![extension isEqualToString:@"mts"] &&
+        ![extension isEqualToString:@"m2ts"]) {
+        return NO;
+    }
+    BOOL scoped = [url startAccessingSecurityScopedResource];
+    NSFileHandle *handle = [NSFileHandle fileHandleForReadingFromURL:url
+                                                              error:NULL];
+    NSData *header = handle ? [handle readDataOfLength:3 * 192 + 8] : nil;
+    [handle closeFile];
+    if (scoped) [url stopAccessingSecurityScopedResource];
+    if (header.length < 188) return NO;
+
+    const unsigned char *bytes = header.bytes;
+    const unsigned char sync = 0x47;
+    for (NSUInteger layout = 0; layout < 2; layout++) {
+        NSUInteger offset = layout == 0 ? 0 : 4;
+        NSUInteger packet = layout == 0 ? 188 : 192;
+        BOOL matches = YES;
+        for (NSUInteger index = 0; index < 3; index++) {
+            NSUInteger position = offset + index * packet;
+            if (position >= header.length || bytes[position] != sync) {
+                matches = NO;
+                break;
+            }
+        }
+        if (matches) return YES;
+    }
+    return NO;
 }
 
 @interface ESPQuickLookSchemeHandler : NSObject <WKURLSchemeHandler>
@@ -227,6 +265,10 @@ static NSData *ESPQuickLookReadFile(NSURL *url, NSError **error) {
 @property (nonatomic, strong) WKWebView *webView;
 @property (nonatomic, strong) ESPQuickLookSchemeHandler *schemeHandler;
 @property (nonatomic, strong) ESPQuickLookMessageProxy *messageProxy;
+@property (nonatomic, strong) AVPlayerView *videoView;
+@property (nonatomic, strong) AVPlayer *player;
+@property (nonatomic, strong) NSURL *playingURL;
+@property (nonatomic, assign) BOOL playingScoped;
 @property (nonatomic, copy) void (^previewCompletion)(NSError *error);
 @property (nonatomic, assign) NSUInteger previewGeneration;
 @property (nonatomic, assign) BOOL previewFinished;
@@ -244,6 +286,18 @@ static NSData *ESPQuickLookReadFile(NSURL *url, NSError **error) {
 @end
 
 @implementation ESPQuickLookController
+
+- (void)dealloc {
+    [self.player pause];
+    if (self.playingScoped && self.playingURL) {
+        [self.playingURL stopAccessingSecurityScopedResource];
+    }
+}
+
+- (void)viewWillDisappear {
+    [super viewWillDisappear];
+    [self.player pause];
+}
 
 - (void)loadView {
     NSView *view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 760, 560)];
@@ -278,6 +332,36 @@ static NSData *ESPQuickLookReadFile(NSURL *url, NSError **error) {
     self.webView = webView;
 }
 
+- (void)stopVideoPlayback {
+    if (self.player) [self.player pause];
+    if (self.videoView) {
+        self.videoView.player = nil;
+        [self.videoView removeFromSuperview];
+    }
+    if (self.playingScoped && self.playingURL) {
+        [self.playingURL stopAccessingSecurityScopedResource];
+    }
+    self.videoView = nil;
+    self.player = nil;
+    self.playingURL = nil;
+    self.playingScoped = NO;
+}
+
+- (void)playVideoAtURL:(NSURL *)url {
+    self.playingURL = url;
+    self.playingScoped = [url startAccessingSecurityScopedResource];
+    AVPlayer *player = [AVPlayer playerWithURL:url];
+    AVPlayerView *videoView = [[AVPlayerView alloc] initWithFrame:self.view.bounds];
+    videoView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    videoView.controlsStyle = AVPlayerViewControlsStyleInline;
+    videoView.player = player;
+    [self.view addSubview:videoView];
+    self.player = player;
+    self.videoView = videoView;
+    self.webView.hidden = YES;
+    [player play];
+}
+
 - (void)finishPreviewWithError:(NSError *)error {
     if (self.previewFinished) return;
     self.previewFinished = YES;
@@ -291,6 +375,7 @@ static NSData *ESPQuickLookReadFile(NSURL *url, NSError **error) {
 
 - (void)handlePreviewMessage:(id)body {
     if (![body isKindOfClass:[NSDictionary class]]) return;
+    if (self.videoView) return;
     NSDictionary *message = (NSDictionary *)body;
     if ([message[@"type"] isEqualToString:@"ready"]) {
         [self finishPreviewWithError:nil];
@@ -309,6 +394,17 @@ static NSData *ESPQuickLookReadFile(NSURL *url, NSError **error) {
     self.previewGeneration += 1;
     NSUInteger generation = self.previewGeneration;
     self.previewCompletion = completionHandler;
+
+    if (ESPQuickLookIsTransportStream(url)) {
+        [self.webView stopLoading];
+        [self stopVideoPlayback];
+        [self playVideoAtURL:url];
+        [self finishPreviewWithError:nil];
+        return;
+    }
+
+    [self stopVideoPlayback];
+    self.webView.hidden = NO;
     self.schemeHandler.sourceURL = url;
 
     NSString *address = [NSString

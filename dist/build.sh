@@ -294,6 +294,37 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
                 <string>gv</string>
             </array>
         </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>TypeScript Source</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>io.mdtool.esp.typescript</string>
+            </array>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>ts</string>
+                <string>mts</string>
+                <string>cts</string>
+                <string>tsx</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Source Code</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>io.mdtool.esp.source</string>
+            </array>
+        </dict>
     </array>
     <key>UTImportedTypeDeclarations</key>
     <array>
@@ -353,6 +384,87 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
                 <key>public.filename-extension</key>
                 <array>
                     <string>gv</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>io.mdtool.esp.typescript</string>
+            <key>UTTypeDescription</key>
+            <string>TypeScript Source</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.source-code</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>ts</string>
+                    <string>mts</string>
+                    <string>cts</string>
+                    <string>tsx</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>io.mdtool.esp.source</string>
+            <key>UTTypeDescription</key>
+            <string>Source Code</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.source-code</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>cjs</string>
+                    <string>clj</string>
+                    <string>cljc</string>
+                    <string>cljs</string>
+                    <string>cmake</string>
+                    <string>cython</string>
+                    <string>dart</string>
+                    <string>dockerfile</string>
+                    <string>dpk</string>
+                    <string>dpr</string>
+                    <string>escript</string>
+                    <string>ex</string>
+                    <string>f03</string>
+                    <string>f08</string>
+                    <string>fish</string>
+                    <string>fsi</string>
+                    <string>fsx</string>
+                    <string>gemspec</string>
+                    <string>gql</string>
+                    <string>gradle</string>
+                    <string>graphql</string>
+                    <string>groovy</string>
+                    <string>gvy</string>
+                    <string>gy</string>
+                    <string>hs</string>
+                    <string>jsx</string>
+                    <string>jl</string>
+                    <string>lhs</string>
+                    <string>lpr</string>
+                    <string>nim</string>
+                    <string>nimble</string>
+                    <string>nix</string>
+                    <string>ps1</string>
+                    <string>psd1</string>
+                    <string>psm1</string>
+                    <string>pyi</string>
+                    <string>pyw</string>
+                    <string>pyx</string>
+                    <string>rake</string>
+                    <string>rmd</string>
+                    <string>sc</string>
+                    <string>scala</string>
+                    <string>vbhtml</string>
+                    <string>wast</string>
+                    <string>wat</string>
                 </array>
             </dict>
         </dict>

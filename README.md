@@ -193,11 +193,14 @@ and Graphviz `.gv` files with the space bar in Finder.
   plain code view with local syntax highlighting, line numbers and no split
   preview. Choose the encoding, syntax type, toggle visible whitespace and wrap
   long lines from the status bar. Picking the type by hand is useful for
-  extension-less files. Common
-  languages (JavaScript/TypeScript/JSX, HTML, CSS, JSON, XML, Python, Rust,
-  Go, C/C++, Objective-C, C#, Java, Kotlin, Swift, PHP, Ruby, Lua, Shell, SQL,
-  YAML, TOML, Diff, Dockerfile, CMake and R) are highlighted by the bundled
-  highlight.js build — no network access or external highlighter is used. When the type is
+  extension-less files. The syntax menu and the bundled highlight.js build
+  cover JavaScript/TypeScript/JSX/TSX, HTML, CSS, JSON, XML, Python, Rust, Go,
+  C, C++, C#, Java, Kotlin, Scala, Swift, Objective-C, PHP, Ruby, Perl, Lua,
+  Shell, PowerShell, Groovy, SQL, Dart, Elixir, Erlang, Haskell, Clojure, F#,
+  OCaml, Julia, R, MATLAB, Fortran, Delphi/Object Pascal, Visual Basic .NET,
+  Nim, D, x86 and ARM assembly, WebAssembly, YAML, TOML, Diff, Makefile,
+  CMake, Gradle, Dockerfile, GraphQL, Protocol Buffers and Nix. No network
+  access or external highlighter is used. When the type is
   JSON, the **jq** button runs a filter locally through the `jq` executable
   without modifying the document; if `jq` is missing, the panel shows the
   install command for the current platform.
@@ -206,7 +209,9 @@ and Graphviz `.gv` files with the space bar in Finder.
   Objective-C, C#, Kotlin, Swift, Scala, PHP, Ruby, Lua, Shell, HTML, CSS,
   JSON, TOML and YAML.
   The grammars load lazily for the current language; no network access or
-  external language server is required.
+  external language server is required. Other highlighted languages open with
+  syntax highlighting but do not offer the outline and go-to-definition
+  panel.
 - HTML pages open in the normal editor with a live visual preview in split or
   preview mode. The preview is sandboxed and does not execute scripts; a
   `<base>` for the page directory is added so relative images and stylesheets
@@ -290,6 +295,20 @@ still runs on macOS 11.
   KaTeX math, Mermaid diagrams and highlighted code. Links open in the default
   browser. Relative images are read next to the document when macOS allows
   access; otherwise a placeholder is shown.
+- **TypeScript** (`.ts`, `.mts`, `.cts`, `.tsx`) renders as highlighted source.
+  macOS assigns `.ts` and `.mts` to MPEG video, so the extension inspects the
+  file first; a real MPEG-TS/AVCHD transport stream plays in a native video
+  view instead of being shown as text.
+- **Source code** — the programming languages in the syntax menu preview with
+  the bundled highlight.js build, together with Makefile, CMake (`.cmake`),
+  Gradle, Dockerfile (`.dockerfile`), GraphQL, Protocol Buffers and Nix.
+  Markup and data formats (HTML, XML, CSS, JSON, YAML, TOML, Properties and
+  Diff) keep their system previews. Extensions that macOS shares with another
+  format also stay with the system: `.m`/`.mm` (MATLAB/Objective-C), `.r` (R/Rez),
+  `.fs` (F#/GLSL), `.exs` (Elixir/Logic), `.asm` (assembly/MIPS), `.edn`
+  (Clojure/Adobe EDN) and `.gsh` (Groovy/GLSL). Extensionless `Dockerfile`
+  and `CMakeLists.txt` are not claimed either. These languages still open with
+  highlighting inside ESP.
 - **TSV** renders as a table with a row-number column.
 - **EPUB** follows the package spine and renders chapters, book metadata,
   internal links and embedded images in a single scrolling view.
@@ -306,13 +325,13 @@ the equivalent command is:
 pluginkit -e use -i io.mdtool.MarkdownViewer.QuickLook
 ```
 
-The preview is deliberately read-only and lighter than the editor. On the
-tested macOS version the system's built-in previewers still take precedence
-for CSV, plain text and source-code files, while `.dot` belongs to Microsoft
-Word's template type; those files, PDFs and images keep their system preview.
-Open them in ESP for the full in-app viewer. Editing, CSV charts and filters,
-code outline navigation, footnotes, zoom controls and the EPUB table of
-contents are not available in Quick Look.
+The preview is deliberately read-only and lighter than the editor. CSV and
+generic `.txt` files still use the system's built-in previewers (macOS handles
+those types internally), and `.dot` belongs to Microsoft Word's template type;
+PDFs, images and the shared-extension exceptions listed above also keep their
+system previews. Open them in ESP for the full in-app viewer. Editing, CSV
+charts and filters, code outline navigation, footnotes, zoom controls and the
+EPUB table of contents are not available in Quick Look.
 
 ## Todo.txt
 
@@ -990,13 +1009,17 @@ and parsed-file caches keep repeated definition lookups cheap.
   pages. Code navigation skips files over 700 KB and limits project-wide scans
   to 180 candidate files; cross-file resolution follows static imports and
   declarations, not runtime values, macros or external libraries.
+- Ambiguous source extensions use one default and can be changed from the
+  syntax menu: `.m` opens as Objective-C (choose MATLAB for MATLAB/Octave
+  code), `.asm` opens as x86 assembly and `.s` as ARM assembly.
 - Quick Look previews are static: they do not have editing, CSV charts and
   filters, code navigation, footnotes, zoom controls or the EPUB table of
-  contents. The extension requires macOS 12 and uses the ESP renderer only for
-  formats macOS routes to it; on the tested system CSV, plain text,
-  source-code and `.dot` files continue to use the built-in or Word previews.
-  A relative Markdown image can be unavailable inside Quick Look's sandbox and
-  is then replaced by an `[image: alt]` placeholder.
+  contents. The extension requires macOS 12 and handles the supported Markdown,
+  TypeScript, TSV, EPUB, CBZ, Graphviz and source-code types listed under
+  [Quick Look on macOS](#quick-look-on-macos); CSV, plain text and shared
+  extensions keep their system previews. A relative Markdown image can be
+  unavailable inside Quick Look's sandbox and is then replaced by an
+  `[image: alt]` placeholder.
 - Remote images are loaded by the web view and remain remote in exports.
 - Very large documents are still re-rendered after edits (debounced), so
   multi-megabyte files may feel heavier than small notes.

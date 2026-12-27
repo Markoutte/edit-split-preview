@@ -132,10 +132,10 @@ pub enum OpenKind {
 /// CodeMirror/highlight.js MIME names offered by the manual syntax-type menu.
 pub const CODE_LANGUAGES: &[&str] = &[
     "text",
+    "application/json",
     "text/javascript",
     "text/jsx",
     "application/typescript",
-    "application/json",
     "text/html",
     "application/xml",
     "text/css",
@@ -152,16 +152,41 @@ pub const CODE_LANGUAGES: &[&str] = &[
     "text/x-swift",
     "application/x-httpd-php",
     "text/x-ruby",
+    "text/x-perl",
     "text/x-lua",
     "text/x-sh",
+    "text/x-powershell",
+    "text/x-groovy",
     "text/x-sql",
+    "text/x-dart",
+    "text/x-elixir",
+    "text/x-erlang",
+    "text/x-haskell",
+    "text/x-clojure",
+    "text/x-fsharp",
+    "text/x-ocaml",
+    "text/x-julia",
+    "text/x-rsrc",
+    "text/x-matlab",
+    "text/x-fortran",
+    "text/x-delphi",
+    "text/x-vbnet",
+    "text/x-nim",
+    "text/x-d",
+    "text/x-x86asm",
+    "text/x-armasm",
+    "text/x-wasm",
     "text/x-yaml",
     "text/x-toml",
     "text/x-properties",
     "text/x-diff",
+    "text/x-makefile",
     "text/x-cmake",
-    "text/x-rsrc",
+    "text/x-gradle",
     "text/x-dockerfile",
+    "application/graphql",
+    "text/x-protobuf",
+    "text/x-nix",
 ];
 
 pub fn is_known_language(value: &str) -> bool {
@@ -188,17 +213,17 @@ pub fn language_for(path: &Path) -> &'static str {
     if name == "cmakelists.txt" {
         return "text/x-cmake";
     }
-    if name == "makefile" || name == "gnumakefile" {
-        return "text";
+    if name == "makefile" || name == "gnumakefile" || name == "bsdmakefile" {
+        return "text/x-makefile";
     }
     let extension = path
         .extension()
         .map(|ext| ext.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     match extension.as_str() {
-        "js" | "mjs" | "cjs" => "text/javascript",
+        "js" | "mjs" | "cjs" | "javascript" | "jscript" => "text/javascript",
         "jsx" => "text/jsx",
-        "ts" => "application/typescript",
+        "ts" | "mts" | "cts" => "application/typescript",
         "tsx" => "application/typescript",
         "json" | "jsonc" | "json5" => "application/json",
         "html" | "htm" | "xhtml" | "svelte" | "vue" => "text/html",
@@ -209,24 +234,53 @@ pub fn language_for(path: &Path) -> &'static str {
         "go" => "text/x-go",
         "c" => "text/x-csrc",
         "h" => "text/x-csrc",
-        "cc" | "cpp" | "cxx" | "c++" | "hh" | "hpp" | "hxx" | "h++" => "text/x-c++src",
+        "cc" | "cpp" | "cxx" | "c++" | "cp" | "hh" | "hpp" | "hxx" | "h++" | "hp" | "ipp" => {
+            "text/x-c++src"
+        }
         "m" | "mm" => "text/x-objectivec",
         "cs" => "text/x-csharp",
-        "java" => "text/x-java",
+        "java" | "jav" => "text/x-java",
         "kt" | "kts" => "text/x-kotlin",
         "scala" | "sc" => "text/x-scala",
         "swift" => "text/x-swift",
-        "php" | "phtml" => "application/x-httpd-php",
-        "rb" | "rake" | "gemspec" => "text/x-ruby",
+        "php" | "phtml" | "php3" | "php4" | "php5" | "phps" | "ph3" | "ph4" => {
+            "application/x-httpd-php"
+        }
+        "rb" | "rake" | "gemspec" | "rbw" => "text/x-ruby",
+        "pl" | "pm" => "text/x-perl",
         "lua" => "text/x-lua",
         "sh" | "bash" | "zsh" | "fish" | "ksh" => "text/x-sh",
+        "ps1" | "psm1" | "psd1" => "text/x-powershell",
+        "groovy" | "gvy" | "gy" | "gsh" => "text/x-groovy",
         "sql" => "text/x-sql",
+        "dart" => "text/x-dart",
+        "ex" | "exs" => "text/x-elixir",
+        "erl" | "hrl" | "escript" => "text/x-erlang",
+        "hs" | "lhs" => "text/x-haskell",
+        "clj" | "cljs" | "cljc" | "edn" => "text/x-clojure",
+        "fs" | "fsx" | "fsi" => "text/x-fsharp",
+        "ml" | "mli" => "text/x-ocaml",
+        "jl" => "text/x-julia",
+        "f" | "for" | "f77" | "f90" | "f95" | "f03" | "f08" => "text/x-fortran",
+        "pas" | "dpr" | "dpk" | "lpr" => "text/x-delphi",
+        "vb" | "vbhtml" => "text/x-vbnet",
+        "nim" | "nimble" => "text/x-nim",
+        "d" | "di" => "text/x-d",
+        "asm" => "text/x-x86asm",
+        "s" => "text/x-armasm",
+        "wat" | "wast" => "text/x-wasm",
         "yml" | "yaml" => "text/x-yaml",
         "toml" => "text/x-toml",
         "ini" | "cfg" | "conf" | "properties" | "env" => "text/x-properties",
         "diff" | "patch" => "text/x-diff",
+        "mk" | "mak" | "make" | "gmk" => "text/x-makefile",
         "cmake" => "text/x-cmake",
+        "gradle" => "text/x-gradle",
+        "dockerfile" => "text/x-dockerfile",
         "r" | "rmd" => "text/x-rsrc",
+        "graphql" | "gql" => "application/graphql",
+        "proto" => "text/x-protobuf",
+        "nix" => "text/x-nix",
         "md" | "markdown" | "mdown" | "mkd" | "mdx" => "text/markdown",
         ep if ep.is_empty() => "text",
         _ => "text",
@@ -240,20 +294,22 @@ pub fn looks_like_text_name(path: &Path) -> bool {
         .file_name()
         .map(|name| name.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    if matches!(
-        name.as_str(),
-        "dockerfile"
-            | "makefile"
-            | "gnumakefile"
-            | "cmakelists.txt"
-            | "readme"
-            | "license"
-            | "copying"
-            | "changelog"
-            | "authors"
-            | "todo"
-            | "makefile.am"
-    ) {
+    if name == "dockerfile"
+        || name.starts_with("dockerfile.")
+        || matches!(
+            name.as_str(),
+            "makefile"
+                | "gnumakefile"
+                | "cmakelists.txt"
+                | "readme"
+                | "license"
+                | "copying"
+                | "changelog"
+                | "authors"
+                | "todo"
+                | "makefile.am"
+        )
+    {
         return true;
     }
     if name.starts_with('.') {
@@ -285,9 +341,13 @@ pub fn looks_like_text_name(path: &Path) -> bool {
             | "js"
             | "mjs"
             | "cjs"
+            | "javascript"
+            | "jscript"
             | "jsx"
             | "ts"
             | "tsx"
+            | "mts"
+            | "cts"
             | "json"
             | "jsonc"
             | "json5"
@@ -310,27 +370,46 @@ pub fn looks_like_text_name(path: &Path) -> bool {
             | "pyw"
             | "pyi"
             | "pyx"
+            | "cython"
             | "rs"
             | "go"
             | "c"
             | "h"
             | "cc"
+            | "cp"
             | "cpp"
             | "cxx"
+            | "c++"
             | "hpp"
             | "hh"
             | "hxx"
+            | "h++"
+            | "hp"
+            | "ipp"
             | "m"
             | "mm"
             | "cs"
             | "java"
+            | "jav"
             | "kt"
             | "kts"
             | "scala"
+            | "sc"
             | "swift"
             | "php"
+            | "phtml"
+            | "php3"
+            | "php4"
+            | "php5"
+            | "phps"
+            | "ph3"
+            | "ph4"
             | "rb"
             | "rake"
+            | "gemspec"
+            | "rbw"
+            | "pl"
+            | "pm"
             | "lua"
             | "sh"
             | "bash"
@@ -349,6 +428,7 @@ pub fn looks_like_text_name(path: &Path) -> bool {
             | "diff"
             | "patch"
             | "cmake"
+            | "dockerfile"
             | "r"
             | "rmd"
             | "lock"
@@ -356,6 +436,10 @@ pub fn looks_like_text_name(path: &Path) -> bool {
             | "mod"
             | "astro"
             | "gradle"
+            | "groovy"
+            | "gvy"
+            | "gy"
+            | "gsh"
             | "sbt"
             | "tf"
             | "tfvars"
@@ -366,12 +450,14 @@ pub fn looks_like_text_name(path: &Path) -> bool {
             | "ipynb"
             | "rego"
             | "nim"
+            | "nimble"
             | "zig"
             | "dart"
             | "ex"
             | "exs"
             | "erl"
             | "hrl"
+            | "escript"
             | "fs"
             | "fsx"
             | "fsi"
@@ -381,9 +467,36 @@ pub fn looks_like_text_name(path: &Path) -> bool {
             | "edn"
             | "elm"
             | "hx"
+            | "hs"
+            | "lhs"
+            | "ml"
+            | "mli"
             | "jl"
+            | "f"
+            | "for"
+            | "f77"
+            | "f90"
+            | "f95"
+            | "f03"
+            | "f08"
+            | "pas"
+            | "dpr"
+            | "dpk"
+            | "lpr"
+            | "vb"
+            | "vbhtml"
+            | "d"
+            | "di"
+            | "wat"
+            | "wast"
+            | "mk"
+            | "mak"
+            | "make"
+            | "gmk"
+            | "nix"
             | "ps1"
             | "psm1"
+            | "psd1"
             | "bat"
             | "cmd"
             | "vbs"
@@ -1280,6 +1393,10 @@ mod tests {
     fn manual_language_names_are_validated() {
         assert!(is_known_language("application/json"));
         assert!(is_known_language("text/x-rustsrc"));
+        assert!(is_known_language("text/x-dart"));
+        assert!(is_known_language("text/x-matlab"));
+        assert!(is_known_language("text/x-vbnet"));
+        assert!(is_known_language("application/graphql"));
         assert!(!is_known_language("application/x-not-a-language"));
         assert_eq!(known_language("application/json"), "application/json");
         assert_eq!(known_language("application/x-not-a-language"), "text");
@@ -1325,6 +1442,68 @@ mod tests {
         );
         assert!(is_markdown_source(Path::new("/tmp/notes.md")));
         assert!(!is_markdown_source(Path::new("/tmp/notes.txt")));
+    }
+
+    #[test]
+    fn popular_language_extensions_open_as_text() {
+        let directory = tempfile::tempdir().unwrap();
+        let cases = [
+            ("app.javascript", "text/javascript"),
+            ("legacy.jscript", "text/javascript"),
+            ("main.ts", "application/typescript"),
+            ("main.mts", "application/typescript"),
+            ("main.cts", "application/typescript"),
+            ("main.tsx", "application/typescript"),
+            ("main.dart", "text/x-dart"),
+            ("script.exs", "text/x-elixir"),
+            ("server.erl", "text/x-erlang"),
+            ("Main.hs", "text/x-haskell"),
+            ("core.clj", "text/x-clojure"),
+            ("Program.fs", "text/x-fsharp"),
+            ("parser.ml", "text/x-ocaml"),
+            ("plot.jl", "text/x-julia"),
+            ("deploy.ps1", "text/x-powershell"),
+            ("deploy.psd1", "text/x-powershell"),
+            ("pipeline.groovy", "text/x-groovy"),
+            ("tool.pl", "text/x-perl"),
+            ("Module.pm", "text/x-perl"),
+            ("legacy.vb", "text/x-vbnet"),
+            ("form.pas", "text/x-delphi"),
+            ("solver.f90", "text/x-fortran"),
+            ("model.nim", "text/x-nim"),
+            ("source.d", "text/x-d"),
+            ("module.di", "text/x-d"),
+            ("engine.cp", "text/x-c++src"),
+            ("types.ipp", "text/x-c++src"),
+            ("Ui.jav", "text/x-java"),
+            ("legacy.ph3", "application/x-httpd-php"),
+            ("tool.rbw", "text/x-ruby"),
+            ("boot.asm", "text/x-x86asm"),
+            ("start.s", "text/x-armasm"),
+            ("module.wat", "text/x-wasm"),
+            ("Makefile", "text/x-makefile"),
+            ("rules.mk", "text/x-makefile"),
+            ("rules.make", "text/x-makefile"),
+            ("rules.gmk", "text/x-makefile"),
+            ("CMakeLists.txt", "text/x-cmake"),
+            ("build.gradle", "text/x-gradle"),
+            ("Dockerfile.dev", "text/x-dockerfile"),
+            ("app.dockerfile", "text/x-dockerfile"),
+            ("schema.graphql", "application/graphql"),
+            ("service.proto", "text/x-protobuf"),
+            ("flake.nix", "text/x-nix"),
+            ("legacy.php5", "application/x-httpd-php"),
+        ];
+        for (name, language) in cases {
+            let path = directory.path().join(name);
+            std::fs::write(&path, "sample\n").unwrap();
+            assert_eq!(language_for(&path), language, "wrong language for {name}");
+            assert!(
+                is_probably_text_file(&path),
+                "{name} should be treated as text"
+            );
+        }
+        assert_eq!(language_for(Path::new("/tmp/model.m")), "text/x-objectivec");
     }
 
     #[test]

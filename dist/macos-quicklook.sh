@@ -53,6 +53,8 @@ for arch in "${arches[@]}"; do
     -Wno-unused-parameter \
     -framework Foundation \
     -framework AppKit \
+    -framework AVFoundation \
+    -framework AVKit \
     -framework WebKit \
     -framework QuickLookUI \
     -e _NSExtensionMain \

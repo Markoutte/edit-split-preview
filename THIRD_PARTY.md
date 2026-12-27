@@ -72,6 +72,13 @@ packaging exceptions noted below. Upstream license texts are collected in
   corrupt later parses when several languages share one web-tree-sitter
   runtime, and the YAML build that is incompatible with runtime 0.25. License
   texts for each build are included under `assets/vendor/treesitter/`.
+- **highlight.js** is vendored as a local esbuild IIFE bundle
+  (`assets/vendor/hljs/highlight.min.js`) generated from the unmodified
+  `highlight.js` 11.10.0 core and 59 official language modules. It retains the
+  upstream CDN common languages and adds official modules for languages such
+  as Dart, Elixir, Haskell, Julia, MATLAB, PowerShell and Scala. The module
+  list and regeneration notes are in `assets/vendor/hljs/README.md`; the
+  upstream BSD-3-Clause license is in `assets/vendor/licenses/`.
 
 ## Rust dependencies
 
