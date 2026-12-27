@@ -7,6 +7,8 @@ code navigation for source files. The window is GTK 3 + WebKit2GTK on Linux,
 AppKit + WKWebView on macOS, and Win32 + WebView2 on Windows. Rendering is
 powered by bundled Mermaid, Graphviz/Vis.js, KaTeX, marked, CodeMirror, PDF.js
 and tree-sitter — no Electron, no Node runtime, no network access required.
+On macOS, a bundled Quick Look extension previews Markdown, TSV, EPUB, CBZ
+and Graphviz `.gv` files with the space bar in Finder.
 
 ![ESP in split view](docs/screenshot.png)
 
@@ -277,6 +279,41 @@ and tree-sitter — no Electron, no Node runtime, no network access required.
 
 ![ESP on Windows: title-less window, tabs and fading header](docs/windows.png)
 
+## Quick Look on macOS
+
+ESP ships a Quick Look preview extension inside `ESP.app`. Select a supported
+file in Finder and press <kbd>Space</kbd> to read it without opening the full
+application. The extension requires macOS 12 or newer; the ESP app itself
+still runs on macOS 11.
+
+- **Markdown** (`.md`, `.markdown`) renders with GFM tables, task lists,
+  KaTeX math, Mermaid diagrams and highlighted code. Links open in the default
+  browser. Relative images are read next to the document when macOS allows
+  access; otherwise a placeholder is shown.
+- **TSV** renders as a table with a row-number column.
+- **EPUB** follows the package spine and renders chapters, book metadata,
+  internal links and embedded images in a single scrolling view.
+- **CBZ** shows the pages in natural filename order; the archive is subject to
+  the same 2,000-page and 512 MB limits as the in-app viewer.
+- **Graphviz** `.gv` files render as a static SVG graph.
+
+The extension is registered the first time ESP is opened. On macOS 15 and
+later, if the preview is not offered, enable **ESP Quick Look** in **System
+Settings → General → Login Items & Extensions → Quick Look**. From a terminal
+the equivalent command is:
+
+```bash
+pluginkit -e use -i io.mdtool.MarkdownViewer.QuickLook
+```
+
+The preview is deliberately read-only and lighter than the editor. On the
+tested macOS version the system's built-in previewers still take precedence
+for CSV, plain text and source-code files, while `.dot` belongs to Microsoft
+Word's template type; those files, PDFs and images keep their system preview.
+Open them in ESP for the full in-app viewer. Editing, CSV charts and filters,
+code outline navigation, footnotes, zoom controls and the EPUB table of
+contents are not available in Quick Look.
+
 ## Todo.txt
 
 Files named `todo.txt`, `done.txt`, `*.todo.txt`, `*.todotxt` or `*.todo`
@@ -346,7 +383,8 @@ Tested with Rust 1.100, GTK 3.24 and WebKitGTK 2.52 on Ubuntu 26.04.
 
 ### macOS
 
-- macOS 11 or newer (the bundle's deployment target is 11.0)
+- macOS 11 or newer (the bundle's deployment target is 11.0). The bundled
+  Quick Look extension requires macOS 12 or newer.
 - Xcode Command Line Tools (`xcode-select --install`) and Rust
 - No Homebrew packages: the shell uses Apple's AppKit and WebKit frameworks,
   and the small Objective-C glue in `src/macos/shell.m` is compiled by
@@ -489,6 +527,11 @@ well as `.dot` and `.gv`, so Finder's **Open With** works immediately. macOS
 does not let an app force itself to be the default for a file type; use
 Finder's **Get Info → Open With → Change All…** if you want that.
 
+The installed app also carries the Quick Look extension. Open ESP once after
+installing it to register the extension with macOS, then select a supported
+file and press <kbd>Space</kbd>. See [Quick Look on macOS](#quick-look-on-macos)
+for the supported formats and how to enable the extension.
+
 Remove it with `./uninstall-macos.sh`.
 
 ### Windows
@@ -541,9 +584,11 @@ diagnostics to `<data folder>\mdview.log`.
 ### macOS (.dmg)
 
 `dist/build.sh` builds the macOS disk image. It compiles the release binary,
-stages `ESP.app` with the web assets and icon, ad-hoc signs the bundle, and
-wraps it in a compressed dmg. The disk image lands in `dist/` and is ignored by
-git; the build script is tracked.
+stages `ESP.app` with the web assets, icon and embedded Quick Look extension,
+ad-hoc signs the bundle, and wraps it in a compressed dmg. The extension is
+signed separately with its own sandbox entitlements before the host app, so the
+host is signed without `--deep`. The disk image lands in `dist/` and is ignored
+by git; the build script is tracked.
 
 ```bash
 ./dist/build.sh                 # ESP-<version>-macos-<arch>.dmg
@@ -798,6 +843,11 @@ src/
   macos/
     shell.m        macOS shell: AppKit window, WKWebView tabs, menu bar, panels
     shell.h        the C interface between shell.m and Rust
+    quicklook/
+      ESPQuickLook.m        Quick Look preview controller, WKWebView and scheme handler
+      Info.plist.in         extension metadata and supported content types
+      ESPQuickLook.entitlements  sandbox entitlements for the extension
+      quicklook.html/.js/.css    standalone Quick Look renderer
     mod.rs         Rust callbacks from shell.m and thread-local app state
     backend.rs     C bindings to shell.m
     recents.rs     recent documents (Application Support store)
@@ -855,6 +905,7 @@ install.ps1 / install.cmd         Windows installer (per user, no admin)
 uninstall.ps1 / uninstall.cmd     Windows uninstaller
 dist/
   build.sh          macOS .dmg builder (run on macOS)
+  macos-quicklook.sh  builds, stages and signs the embedded Quick Look extension
   build-deb.sh      Debian .deb builder (run on Ubuntu/Debian)
   build-windows.ps1 Windows .msi builder (run on Windows)
 ```
@@ -939,6 +990,13 @@ and parsed-file caches keep repeated definition lookups cheap.
   pages. Code navigation skips files over 700 KB and limits project-wide scans
   to 180 candidate files; cross-file resolution follows static imports and
   declarations, not runtime values, macros or external libraries.
+- Quick Look previews are static: they do not have editing, CSV charts and
+  filters, code navigation, footnotes, zoom controls or the EPUB table of
+  contents. The extension requires macOS 12 and uses the ESP renderer only for
+  formats macOS routes to it; on the tested system CSV, plain text,
+  source-code and `.dot` files continue to use the built-in or Word previews.
+  A relative Markdown image can be unavailable inside Quick Look's sandbox and
+  is then replaced by an `[image: alt]` placeholder.
 - Remote images are loaded by the web view and remain remote in exports.
 - Very large documents are still re-rendered after edits (debounced), so
   multi-megabyte files may feel heavier than small notes.

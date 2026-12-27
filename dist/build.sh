@@ -246,6 +246,54 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
                 <string>gv</string>
             </array>
         </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>EPUB Book</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>org.idpf.epub-container</string>
+            </array>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>epub</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>CBZ Comic Archive</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>io.mdtool.esp.cbz</string>
+            </array>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>cbz</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Graphviz DOT</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>io.mdtool.esp.graphviz</string>
+            </array>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>gv</string>
+            </array>
+        </dict>
     </array>
     <key>UTImportedTypeDeclarations</key>
     <array>
@@ -271,18 +319,65 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
             </dict>
         </dict>
     </array>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>io.mdtool.esp.cbz</string>
+            <key>UTTypeDescription</key>
+            <string>CBZ Comic Archive</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+                <string>public.zip-archive</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>cbz</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>io.mdtool.esp.graphviz</string>
+            <key>UTTypeDescription</key>
+            <string>Graphviz DOT</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.plain-text</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>gv</string>
+                </array>
+            </dict>
+        </dict>
+    </array>
 </dict>
 </plist>
 PLIST
 
 plutil -lint "$bundle/Contents/Info.plist" >/dev/null
 
-say "signing ESP.app"
 sign_identity="${CODESIGN_IDENTITY:--}"
+quicklook_arches=()
+for triple in "${targets[@]}"; do
+  case "$triple" in
+    aarch64-apple-darwin) quicklook_arches+=(arm64) ;;
+    x86_64-apple-darwin) quicklook_arches+=(x86_64) ;;
+  esac
+done
+"$root/dist/macos-quicklook.sh" "$bundle" "$version" "$sign_identity" "${quicklook_arches[@]}"
+
+say "signing ESP.app"
 if [[ "$sign_identity" == "-" ]]; then
-  codesign --force --deep --sign - "$bundle" >/dev/null
+  codesign --force --sign - "$bundle" >/dev/null
 else
-  codesign --force --deep --options runtime --timestamp \
+  codesign --force --options runtime --timestamp \
     --sign "$sign_identity" "$bundle"
 fi
 codesign --verify --deep --strict "$bundle"

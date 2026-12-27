@@ -170,6 +170,54 @@ cat > "$app/Contents/Info.plist" <<PLIST
                 <string>gv</string>
             </array>
         </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>EPUB Book</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>org.idpf.epub-container</string>
+            </array>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>epub</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>CBZ Comic Archive</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>io.mdtool.esp.cbz</string>
+            </array>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>cbz</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Graphviz DOT</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>io.mdtool.esp.graphviz</string>
+            </array>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>gv</string>
+            </array>
+        </dict>
     </array>
     <key>UTImportedTypeDeclarations</key>
     <array>
@@ -195,9 +243,55 @@ cat > "$app/Contents/Info.plist" <<PLIST
             </dict>
         </dict>
     </array>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>io.mdtool.esp.cbz</string>
+            <key>UTTypeDescription</key>
+            <string>CBZ Comic Archive</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+                <string>public.zip-archive</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>cbz</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>io.mdtool.esp.graphviz</string>
+            <key>UTTypeDescription</key>
+            <string>Graphviz DOT</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.plain-text</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>gv</string>
+                </array>
+            </dict>
+        </dict>
+    </array>
 </dict>
 </plist>
 PLIST
+
+sign_identity="${CODESIGN_IDENTITY:--}"
+host_arch="$(uname -m)"
+case "$host_arch" in
+  arm64|x86_64) ;;
+  *) echo "Unsupported macOS architecture: $host_arch" >&2; exit 1 ;;
+esac
+"$here/dist/macos-quicklook.sh" "$app" "$version" "$sign_identity" "$host_arch"
 
 mkdir -p "$bindir"
 ln -sfn "$app/Contents/MacOS/esp" "$bindir/esp"
@@ -209,10 +303,15 @@ if [[ -L "$bindir/mdview" ]]; then
   fi
 fi
 
-# Ad-hoc signature: enough for a locally built app to launch and to talk to
-# WebKit's helper processes. Gatekeeper checks still apply to downloaded copies.
+# Sign the host after the embedded extension; the extension is signed with its
+# own sandbox entitlements by dist/macos-quicklook.sh.
 if command -v codesign >/dev/null 2>&1; then
-  codesign --force --deep --sign - "$app" >/dev/null 2>&1 || true
+  if [[ "$sign_identity" == "-" ]]; then
+    codesign --force --sign - "$app" >/dev/null 2>&1 || true
+  else
+    codesign --force --options runtime --timestamp \
+      --sign "$sign_identity" "$app" >/dev/null 2>&1 || true
+  fi
 fi
 
 # Register the bundle so Finder and "Open With" know about the document types.
