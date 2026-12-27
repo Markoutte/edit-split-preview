@@ -52,6 +52,13 @@ pub fn is_htmlish(path: &Path) -> bool {
     HTML_EXTENSIONS.iter().any(|ext| name.ends_with(ext))
 }
 
+/// Plain text documents. `todo.txt`/`done.txt` and `*.todo.txt` are handled by
+/// `is_todoish` first, so they keep their dedicated task view.
+pub fn is_textish(path: &Path) -> bool {
+    let name = path.to_string_lossy().to_lowercase();
+    name.ends_with(".txt")
+}
+
 /// Classify a file opened in the second editor next to an HTML page. CSS and
 /// JavaScript are the intended companions; an HTML fragment is also useful.
 pub fn companion_kind(path: &Path) -> &'static str {
@@ -81,9 +88,9 @@ pub fn is_supported(path: &Path) -> bool {
         || is_htmlish(path)
 }
 
-/// Markdown source files proper. `.txt` is deliberately excluded: outside a
-/// project folder it keeps its historic Markdown treatment, but inside one it
-/// opens as plain text.
+/// Markdown source files proper. `.txt` is deliberately excluded: plain-text
+/// files use the text/code view instead of the rendered Markdown preview.
+#[allow(dead_code)]
 pub fn is_markdown_source(path: &Path) -> bool {
     let name = path.to_string_lossy().to_lowercase();
     [".md", ".markdown", ".mdown", ".mkd", ".mdx"]
@@ -495,6 +502,7 @@ pub fn document_kind(path: Option<&Path>) -> &'static str {
         Some(path) if is_dotish(path) => "dot",
         Some(path) if is_csvish(path) => "csv",
         Some(path) if is_htmlish(path) => "html",
+        Some(path) if is_textish(path) => "text",
         _ => "markdown",
     }
 }
@@ -506,6 +514,7 @@ pub fn document_kind_from_wire(kind: Option<&str>) -> &'static str {
         Some("todo") => "todo",
         Some("dot") => "dot",
         Some("html") => "html",
+        Some("text") => "text",
         _ => "markdown",
     }
 }
@@ -517,6 +526,7 @@ pub fn default_untitled_name(kind: &str) -> &'static str {
         "todo" => "Untitled.todo.txt",
         "dot" => "Untitled.dot",
         "html" => "Untitled.html",
+        "text" => "Untitled.txt",
         _ => "Untitled.md",
     }
 }
@@ -528,6 +538,7 @@ pub fn default_extension(kind: &str) -> &'static str {
         "todo" => "todo.txt",
         "dot" => "dot",
         "html" => "html",
+        "text" => "txt",
         _ => "md",
     }
 }
@@ -566,23 +577,21 @@ pub fn is_draft_path(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Create an empty draft backing file for a new document of `kind`.
-pub fn create_draft(kind: &str) -> Option<PathBuf> {
+/// Create an empty draft backing file for a new document.
+///
+/// Drafts deliberately have no file extension: the document type is app state
+/// until the user saves the draft under a real name (the session remembers
+/// `kind` for the draft). This keeps a draft from looking like a saved `.md`
+/// or `.csv` file while its type can still be changed from the status bar.
+pub fn create_draft(_kind: &str) -> Option<PathBuf> {
     let dir = drafts_dir()?;
     fs::create_dir_all(&dir).ok()?;
-    let base = default_untitled_name(kind);
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
         .as_nanos();
     for attempt in 0..1000u32 {
-        let path = dir.join(format!(
-            "draft-{}-{}-{}-{}",
-            std::process::id(),
-            stamp,
-            attempt,
-            base
-        ));
+        let path = dir.join(draft_file_name(std::process::id(), stamp, attempt));
         if path.exists() {
             continue;
         }
@@ -590,6 +599,10 @@ pub fn create_draft(kind: &str) -> Option<PathBuf> {
         return Some(path);
     }
     None
+}
+
+fn draft_file_name(pid: u32, stamp: u128, attempt: u32) -> String {
+    format!("draft-{pid}-{stamp}-{attempt}")
 }
 
 fn home_dir() -> PathBuf {
@@ -1096,7 +1109,8 @@ mod tests {
                 "wrong kind: {path}"
             );
         }
-        assert_eq!(document_kind(Some(Path::new("/tmp/notes.txt"))), "markdown");
+        assert_eq!(document_kind(Some(Path::new("/tmp/notes.txt"))), "text");
+        assert_eq!(document_kind(Some(Path::new("/tmp/notes.TXT"))), "text");
         assert_eq!(document_kind(Some(Path::new("/tmp/people.csv"))), "csv");
     }
 
@@ -1130,6 +1144,20 @@ mod tests {
         assert_eq!(default_extension("todo"), "todo.txt");
         assert_eq!(default_untitled_name("html"), "Untitled.html");
         assert_eq!(default_extension("html"), "html");
+        assert_eq!(document_kind_from_wire(Some("text")), "text");
+        assert_eq!(default_untitled_name("text"), "Untitled.txt");
+        assert_eq!(default_extension("text"), "txt");
+    }
+
+    #[test]
+    fn draft_files_are_extensionless() {
+        let name = draft_file_name(7, 123456789, 0);
+        let path = Path::new(&name);
+        assert_eq!(path.extension(), None);
+        assert_eq!(
+            path.file_stem().and_then(|stem| stem.to_str()),
+            Some(name.as_str())
+        );
     }
 
     #[test]

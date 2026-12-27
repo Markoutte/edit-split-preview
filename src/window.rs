@@ -12,6 +12,10 @@ use gtk::{gdk, gdk_pixbuf, gio, glib};
 use javascriptcore::ValueExt;
 use serde_json::{json, Value};
 use webkit2gtk::SettingsExt as WebKitSettingsExt;
+use webkit2gtk::{
+    PermissionRequestExt as WebKitPermissionRequestExt,
+    UserMediaPermissionRequestExt as WebKitUserMediaPermissionRequestExt,
+};
 use webkit2gtk::*;
 use webkit2gtk::{
     CacheModel, ContextMenuAction, LoadEvent, NavigationPolicyDecision, PolicyDecisionType, WebView,
@@ -575,13 +579,26 @@ impl Window {
         if restored.paths.is_empty() {
             Window::add_tab(&shared, None, true, false);
         } else {
-            for path in &restored.paths {
+            for (index, path) in restored.paths.iter().enumerate() {
                 let pending = if files::is_draft_path(path) {
                     PendingDoc::DraftPath(path.clone())
                 } else {
                     PendingDoc::Path(path.clone())
                 };
-                Window::add_tab(&shared, Some(pending), false, false);
+                let id = Window::add_tab(&shared, Some(pending), false, false);
+                if files::is_draft_path(path) {
+                    let kind = restored
+                        .kinds
+                        .get(index)
+                        .and_then(|kind| kind.as_deref())
+                        .map(|kind| files::document_kind_from_wire(Some(kind)))
+                        .unwrap_or_else(|| files::document_kind(Some(path)));
+                    if let Some(tab) = shared.borrow_mut().tabs.iter_mut().find(|tab| tab.id == id)
+                    {
+                        tab.kind = kind;
+                        tab.untitled_kind = kind;
+                    }
+                }
             }
             {
                 let mut state = shared.borrow_mut();
@@ -641,7 +658,7 @@ impl Window {
         if !win.borrow().session_ready {
             return;
         }
-        let (paths, active, pinned) = {
+        let (paths, active, pinned, kinds) = {
             let state = win.borrow();
             let current = state.notebook.current_page().unwrap_or(0) as usize;
             let active = state
@@ -662,9 +679,21 @@ impl Window {
                 .filter(|tab| tab.path.is_some() || tab.draft_path.is_some())
                 .map(|tab| tab.pinned)
                 .collect::<Vec<_>>();
-            (paths, active, pinned)
+            let kinds = state
+                .tabs
+                .iter()
+                .filter(|tab| tab.path.is_some() || tab.draft_path.is_some())
+                .map(|tab| {
+                    if tab.path.is_none() && tab.draft_path.is_some() {
+                        Some(tab.untitled_kind.to_string())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>();
+            (paths, active, pinned, kinds)
         };
-        session::save(&paths, active, &pinned);
+        session::save(&paths, active, &pinned, &kinds);
     }
 
     // ------------------------------------------------------------------
@@ -728,6 +757,7 @@ impl Window {
             settings.set_enable_developer_extras(debug);
             settings.set_enable_write_console_messages_to_stdout(debug);
             settings.set_javascript_can_access_clipboard(true);
+            settings.set_enable_media_stream(true);
             // The default is native Wayland now, where WebKit's compositing is
             // smooth. If a caller explicitly forces the X11 backend on a Wayland
             // session, WebKit's accelerated compositing path measured several
@@ -739,6 +769,15 @@ impl Window {
                 settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
             }
         }
+        webview.connect_permission_request(|_, request| {
+            if let Some(media) = request.downcast_ref::<UserMediaPermissionRequest>() {
+                if media.is_for_audio_device() && !media.is_for_video_device() {
+                    media.allow();
+                    return true;
+                }
+            }
+            false
+        });
         if let Ok(rgba) = gdk::RGBA::parse(background_color(&theme)) {
             webview.set_background_color(&rgba);
         }
@@ -1162,6 +1201,9 @@ impl Window {
                 None if tab.has_doc => match tab.untitled_kind {
                     "csv" => "Unsaved CSV document",
                     "todo" => "Unsaved todo.txt document",
+                    "dot" => "Unsaved Graphviz DOT document",
+                    "html" => "Unsaved HTML document",
+                    "text" => "Unsaved plain text document",
                     _ => "Unsaved Markdown document",
                 }
                 .to_string(),
@@ -1874,7 +1916,9 @@ impl Window {
             }
         }
         if let Some(action) = state.actions.get("export") {
-            action.set_enabled(has_doc && kind != "code" && kind != "html" && !read_only_binary);
+            action.set_enabled(
+                has_doc && kind != "code" && kind != "text" && kind != "html" && !read_only_binary,
+            );
         }
         if let Some(action) = state.actions.get("reload") {
             action.set_enabled(has_doc && has_path);
@@ -1883,7 +1927,7 @@ impl Window {
             .save_button
             .set_sensitive(has_doc && !read_only_binary);
         let image = path.as_deref().and_then(files::image_info).is_some();
-        let show_modes = image || (kind != "code" && !read_only_binary);
+        let show_modes = image || (kind != "code" && kind != "text" && !read_only_binary);
         state.mode_box.set_visible(show_modes);
         for button in state.mode_buttons.values() {
             button.set_visible(show_modes);
@@ -2665,7 +2709,7 @@ impl Window {
         let rich = files::is_todoish(&path)
             || files::is_dotish(&path)
             || files::is_csvish(&path)
-            || files::is_markdown_source(&path)
+            || files::is_markdownish(&path)
             || files::is_htmlish(&path);
         let kind = if rich {
             files::OpenKind::Auto
@@ -2929,6 +2973,40 @@ impl Window {
         Window::add_tab(win, None, true, false);
     }
 
+    /// Change the type of an unsaved document from the status bar. Saved files
+    /// keep the type implied by their extension.
+    fn set_untitled_kind(win: &SharedWindow, id: u64, kind: &'static str) {
+        let active = {
+            let mut state = win.borrow_mut();
+            let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == id) else {
+                return;
+            };
+            if !tab.has_doc || tab.path.is_some() || tab.kind == kind {
+                return;
+            }
+            tab.kind = kind;
+            tab.untitled_kind = kind;
+            tab.language = "text";
+            state.notebook.current_page()
+        };
+        Window::update_tab_label(win, id);
+        if active == Window::tab_index(win, id).map(|index| index as u32) {
+            Window::update_title(win);
+            Window::update_chrome_state(win);
+        }
+        Window::save_session(win);
+        Window::js_call_tab(
+            win,
+            id,
+            "kindChanged",
+            Some(json!({
+                "kind": kind,
+                "name": files::default_untitled_name(kind),
+                "language": "text",
+            })),
+        );
+    }
+
     fn assign_path_kind(win: &SharedWindow, id: u64, path: PathBuf, kind: files::OpenKind) {
         let (ready, active) = {
             let mut state = win.borrow_mut();
@@ -3018,7 +3096,7 @@ impl Window {
     /// Read a document for its tab kind. Code files keep their detected
     /// encoding so a later save can reproduce it.
     fn read_document(path: &Path, kind: &str) -> std::io::Result<(String, String, bool, String)> {
-        if kind == "code" {
+        if kind == "code" || kind == "text" {
             let (raw, encoding) = files::read_text_with_encoding(path)?;
             let (text, eol) = files::normalize_newlines(&raw);
             Ok((text, eol, false, encoding.to_string()))
@@ -3160,7 +3238,15 @@ impl Window {
     }
 
     fn load_draft_path(win: &SharedWindow, id: u64, path: &Path) {
-        let kind = files::document_kind(Some(path));
+        // Draft files have no extension; the tab carries the kind restored
+        // from the session.
+        let kind = win
+            .borrow()
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .map(|tab| tab.untitled_kind)
+            .unwrap_or_else(|| files::document_kind(Some(path)));
         let (text, eol, encoding) = match Window::read_document(path, kind) {
             Ok((text, eol, _replaced, encoding)) => (text, eol, encoding),
             Err(_) => {
@@ -3517,7 +3603,7 @@ impl Window {
         } else {
             text.replace('\n', &eol)
         };
-        let saved = if kind == "code" {
+        let saved = if kind == "code" || kind == "text" {
             files::write_text_with_encoding(path, &disk_text, &encoding)
         } else {
             files::write_text(path, &disk_text)
@@ -3534,6 +3620,19 @@ impl Window {
             .iter()
             .find(|tab| tab.id == id)
             .and_then(|tab| tab.draft_path.clone());
+        // The first save of a draft determines its type from the file name.
+        let was_untitled = win
+            .borrow()
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .map(|tab| tab.path.is_none())
+            .unwrap_or(false);
+        let saved_kind = if was_untitled {
+            files::document_kind(Some(path))
+        } else {
+            kind
+        };
         let updated = {
             let mut state = win.borrow_mut();
             match state.tabs.iter_mut().find(|tab| tab.id == id) {
@@ -3541,10 +3640,12 @@ impl Window {
                     if let Some(draft) = old_draft.as_ref() {
                         if draft != path {
                             let _ = std::fs::remove_file(draft);
-                            tab.draft_path = None;
                         }
+                        tab.draft_path = None;
                     }
                     tab.path = Some(path.to_path_buf());
+                    tab.kind = saved_kind;
+                    tab.untitled_kind = saved_kind;
                     tab.saved_text = text.to_string();
                     tab.dirty = false;
                     tab.has_doc = true;
@@ -4398,6 +4499,227 @@ impl Window {
     // ------------------------------------------------------------------
     // Bridge
     // ------------------------------------------------------------------
+    fn footnote_reply(win: &SharedWindow, id: u64, request: u64, result: Result<Value, String>) {
+        let payload = match result {
+            Ok(mut value) => {
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("request".to_string(), json!(request));
+                    object.insert("ok".to_string(), json!(true));
+                }
+                value
+            }
+            Err(error) => json!({ "request": request, "ok": false, "error": error }),
+        };
+        Window::js_call_tab(win, id, "footnoteResult", Some(payload));
+    }
+
+    fn start_footnotes_import(win: &SharedWindow, id: u64, request: u64) {
+        if Window::busy_state(&win.borrow()) {
+            Window::footnote_reply(win, id, request, Err("The window is busy".to_string()));
+            return;
+        }
+        let (parent, dir) = {
+            let state = win.borrow();
+            let dir = state
+                .tabs
+                .iter()
+                .find(|tab| tab.id == id)
+                .and_then(|tab| tab.path.as_ref())
+                .and_then(|path| path.parent())
+                .map(|path| path.to_path_buf());
+            (state.window.clone(), dir)
+        };
+        let chooser = gtk::FileChooserNative::new(
+            Some("Import footnotes"),
+            Some(&parent),
+            gtk::FileChooserAction::Open,
+            Some("Import"),
+            Some("Cancel"),
+        );
+        chooser.set_modal(true);
+        match dir {
+            Some(dir) => chooser.set_current_folder(dir),
+            None => {
+                if let Ok(cwd) = std::env::current_dir() {
+                    chooser.set_current_folder(cwd);
+                }
+            }
+        }
+        let weak = Rc::downgrade(win);
+        chooser.connect_response(move |dialog, response| {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            let path = if response == gtk::ResponseType::Accept {
+                dialog.filename()
+            } else {
+                None
+            };
+            dialog.destroy();
+            let result = match path {
+                None => Ok(json!({ "cancelled": true })),
+                Some(path) => crate::footnotes::read_export_bundle(&path),
+            };
+            Window::footnote_reply(&win, id, request, result);
+        });
+        chooser.show();
+    }
+
+    fn start_footnotes_export(win: &SharedWindow, id: u64, payload: &Value) {
+        let request = payload.get("request").and_then(Value::as_u64).unwrap_or(0);
+        if Window::busy_state(&win.borrow()) {
+            Window::footnote_reply(win, id, request, Err("The window is busy".to_string()));
+            return;
+        }
+        let text = payload
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let files = payload.get("files").cloned().unwrap_or_else(|| json!([]));
+        let manifest = payload
+            .get("manifest")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let name = payload
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or("Footnotes.zip")
+            .to_string();
+        let title = payload
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("Export footnotes archive")
+            .to_string();
+        let (parent, dir) = {
+            let state = win.borrow();
+            let dir = state
+                .tabs
+                .iter()
+                .find(|tab| tab.id == id)
+                .and_then(|tab| tab.path.as_ref())
+                .and_then(|path| path.parent())
+                .map(|path| path.to_path_buf())
+                .or_else(|| std::env::current_dir().ok());
+            (state.window.clone(), dir)
+        };
+        let chooser = gtk::FileChooserNative::new(
+            Some(&title),
+            Some(&parent),
+            gtk::FileChooserAction::Save,
+            Some("Export"),
+            Some("Cancel"),
+        );
+        chooser.set_modal(true);
+        chooser.set_do_overwrite_confirmation(true);
+        if let Some(dir) = dir {
+            chooser.set_current_folder(dir);
+        }
+        chooser.set_current_name(&name);
+        let weak = Rc::downgrade(win);
+        chooser.connect_response(move |dialog, response| {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            let path = if response == gtk::ResponseType::Accept {
+                dialog.filename()
+            } else {
+                None
+            };
+            dialog.destroy();
+            let Some(mut path) = path else {
+                Window::footnote_reply(&win, id, request, Ok(json!({ "cancelled": true })));
+                return;
+            };
+            if path.extension().is_none() {
+                path.set_extension("zip");
+            }
+            let result = crate::footnotes::write_export_archive(&path, &text, &manifest, &files)
+                .map(|_| {
+                    json!({
+                        "path": path.to_string_lossy(),
+                        "name": path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                    })
+                });
+            Window::footnote_reply(&win, id, request, result);
+        });
+        chooser.show();
+    }
+
+    fn handle_footnotes_message(win: &SharedWindow, id: u64, kind: &str, payload: &Value) -> bool {
+        let request = payload.get("request").and_then(Value::as_u64).unwrap_or(0);
+        match kind {
+            "footnotes-load" => {
+                let key = payload.get("key").and_then(Value::as_str).unwrap_or("");
+                let result = if key.trim().is_empty() {
+                    Err("Missing document key".to_string())
+                } else {
+                    Ok(json!({
+                        "key": key,
+                        "footnotes": crate::footnotes::load_document(key),
+                    }))
+                };
+                Window::footnote_reply(win, id, request, result);
+                true
+            }
+            "footnotes-fingerprint" => {
+                let path = payload.get("path").and_then(Value::as_str).unwrap_or("");
+                let text = payload.get("text").and_then(Value::as_str).unwrap_or("");
+                let result = Ok(crate::footnotes::document_fingerprint(path, text));
+                Window::footnote_reply(win, id, request, result);
+                true
+            }
+            "footnotes-save" => {
+                let key = payload.get("key").and_then(Value::as_str).unwrap_or("");
+                let name = payload.get("name").and_then(Value::as_str).unwrap_or("");
+                let path = payload.get("path").and_then(Value::as_str).unwrap_or("");
+                let footnotes = payload
+                    .get("footnotes")
+                    .cloned()
+                    .unwrap_or_else(|| json!([]));
+                let result = crate::footnotes::save_document(key, name, path, &footnotes)
+                    .map(|_| json!({ "key": key }));
+                Window::footnote_reply(win, id, request, result);
+                true
+            }
+            "footnotes-move" => {
+                let from = payload.get("from").and_then(Value::as_str).unwrap_or("");
+                let to = payload.get("to").and_then(Value::as_str).unwrap_or("");
+                let result = crate::footnotes::move_document(from, to)
+                    .map(|_| json!({ "from": from, "to": to }));
+                Window::footnote_reply(win, id, request, result);
+                true
+            }
+            "footnote-audio-save" => {
+                let audio_id = payload.get("id").and_then(Value::as_str).unwrap_or("");
+                let mime = payload.get("mime").and_then(Value::as_str).unwrap_or("");
+                let data = payload.get("data").and_then(Value::as_str).unwrap_or("");
+                let result = crate::footnotes::save_audio(audio_id, mime, data);
+                Window::footnote_reply(win, id, request, result);
+                true
+            }
+            "footnote-audio-load" => {
+                let file = payload.get("file").and_then(Value::as_str).unwrap_or("");
+                let result = crate::footnotes::load_audio(file);
+                Window::footnote_reply(win, id, request, result);
+                true
+            }
+            "footnotes-import-request" => {
+                Window::start_footnotes_import(win, id, request);
+                true
+            }
+            "footnotes-export-request" => {
+                Window::start_footnotes_export(win, id, payload);
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn on_bridge_message(win: &SharedWindow, id: u64, result: &webkit2gtk::JavascriptResult) {
         let Some(value) = result.js_value() else {
             return;
@@ -4411,6 +4733,10 @@ impl Window {
         let Some(kind) = payload.get("type").and_then(Value::as_str) else {
             return;
         };
+
+        if Window::handle_footnotes_message(win, id, kind, &payload) {
+            return;
+        }
 
         match kind {
             "window" => Window::handle_window_action(win, &payload),
@@ -4506,6 +4832,11 @@ impl Window {
                         }
                     }
                 }
+            }
+            "set-kind" => {
+                let kind =
+                    files::document_kind_from_wire(payload.get("kind").and_then(Value::as_str));
+                Window::set_untitled_kind(win, id, kind);
             }
             "jq-run" => {
                 let request = payload.get("request").and_then(Value::as_u64).unwrap_or(0);

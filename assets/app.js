@@ -54,6 +54,43 @@ const STORE = {
 // Autosave waits for this quiet period after the last edit before writing.
 const AUTOSAVE_DELAY = 1000;
 
+// Source code and plain text share the line-numbered code editor.
+function isCodeViewKind(kind) {
+  return kind === 'code' || kind === 'text';
+}
+
+const nativePending = new Map();
+let nativeRequestSeq = 0;
+
+// Request/response counterpart for the bidirectional native bridge. The
+// backend echoes the numeric `request` id through footnoteResult.
+function nativeRequest(type, payload, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const request = ++nativeRequestSeq;
+    const timer = setTimeout(() => {
+      nativePending.delete(request);
+      reject(new Error('The native request timed out'));
+    }, timeoutMs || 20000);
+    nativePending.set(request, { resolve, reject, timer });
+    native.send(type, Object.assign({}, payload || {}, { request }));
+  });
+}
+
+function settleNativeRequest(payload) {
+  const data = payload || {};
+  const request = Number(data.request);
+  const pending = nativePending.get(request);
+  if (!pending) return false;
+  clearTimeout(pending.timer);
+  nativePending.delete(request);
+  if (data.ok === false) {
+    pending.reject(new Error(String(data.error || 'The request failed')));
+  } else {
+    pending.resolve(data);
+  }
+  return true;
+}
+
 const CSV_DEFAULTS = Object.freeze({
   delimiter: 'auto',
   quote: '"',
@@ -220,6 +257,12 @@ function chromeElement(id) {
   return document.getElementById(id);
 }
 
+// A single document keeps the simple one-pane layout; the tab strip (and its
+// status-bar toggle) appear only when a second tab is opened.
+function hasTabStrip() {
+  return chromeState.tabs.length > 1;
+}
+
 function modeCommand(mode) {
   if (mode === 'edit') return 12;
   if (mode === 'preview') return 14;
@@ -233,7 +276,7 @@ function renderChromeTabs() {
   const panel = document.getElementById('tabs-panel');
   if (!host) return;
 
-  const hasTabs = chromeState.tabs.length > 0;
+  const hasTabs = hasTabStrip();
   const visible = hasTabs && !chromeState.tabsHidden;
   if (panel) {
     panel.hidden = !hasTabs;
@@ -330,7 +373,7 @@ function renderChrome() {
   if (mode) {
     mode.hidden =
       !chromeState.hasDoc ||
-      ((chromeState.kind === 'code' || chromeState.kind === 'binary') &&
+      ((isCodeViewKind(chromeState.kind) || chromeState.kind === 'binary') &&
         !chromeState.image);
   }
   document.querySelectorAll('.chrome-mode-btn').forEach((button) => {
@@ -343,7 +386,7 @@ function renderChrome() {
 
   const toggle = chromeElement('chrome-tabs-toggle');
   if (toggle) {
-    toggle.hidden = chromeState.tabs.length === 0;
+    toggle.hidden = !hasTabStrip();
     const shown = !chromeState.tabsHidden;
     toggle.setAttribute('aria-pressed', String(shown));
     const label = shown ? 'Hide tabs' : 'Show tabs';
@@ -749,6 +792,15 @@ const state = {
   companion: null,
   /// Opt-in execution of page and companion scripts in the HTML preview.
   runScripts: false,
+  /// Per-document footnotes (text-viewer compatible document comments).
+  footnotes: [],
+  footnoteKey: null,
+  footnotePanelOpen: false,
+  footnoteEditor: null,
+  footnoteAudioCache: new Map(),
+  footnoteRecorder: null,
+  footnotePopupId: null,
+  footnoteLoadedFor: null,
 };
 
 let editor = null;
@@ -7887,11 +7939,1844 @@ async function renderPreview(force, options) {
   decorateCodeBlocks();
   highlightCode(token);
   invalidatePreviewSourceAnchors();
+  applyFootnoteMarkers();
   if (!resetScroll && state.mode === 'split' && editor && editor.hasFocus()) {
     syncFromEditor(true);
   }
   if (state.previewSearch && state.previewSearch.open) {
     refreshPreviewSearch(true);
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Footnotes and voice notes
+ * ------------------------------------------------------------------ */
+function currentFootnoteKey() {
+  return state.hasDoc ? state.docPath || state.draftPath || null : null;
+}
+
+function footnoteId(prefix) {
+  return (
+    prefix +
+    '-' +
+    Date.now().toString(36) +
+    '-' +
+    Math.random().toString(36).slice(2, 8)
+  );
+}
+
+function footnoteById(id) {
+  return state.footnotes.find((footnote) => String(footnote.id) === String(id)) || null;
+}
+
+function formatFootnoteDuration(milliseconds) {
+  const totalSeconds = Math.max(0, Math.floor(Number(milliseconds) || 0) / 1000);
+  return Math.floor(totalSeconds / 60) + ':' + String(Math.floor(totalSeconds % 60)).padStart(2, '0');
+}
+
+function sortedFootnotes() {
+  return state.footnotes.slice().sort((left, right) => {
+    const leftStart =
+      Number.isFinite(Number(left.start)) && Number(left.start) >= 0
+        ? Number(left.start)
+        : Infinity;
+    const rightStart =
+      Number.isFinite(Number(right.start)) && Number(right.start) >= 0
+        ? Number(right.start)
+        : Infinity;
+    if (leftStart !== rightStart) return leftStart - rightStart;
+    return (Number(left.createdAt) || 0) - (Number(right.createdAt) || 0);
+  });
+}
+
+function editorOffsetAt(position) {
+  if (!editor || !position) return 0;
+  let offset = 0;
+  for (let line = 0; line < position.line; line++) {
+    offset += editor.getLine(line).length + 1;
+  }
+  return offset + position.ch;
+}
+
+function readFootnoteSelection() {
+  const selection = window.getSelection ? window.getSelection() : null;
+  if (
+    selection &&
+    !selection.isCollapsed &&
+    selection.rangeCount &&
+    dom.preview &&
+    dom.preview.contains(selection.getRangeAt(0).commonAncestorContainer)
+  ) {
+    const raw = String(selection.toString() || '');
+    const quote = raw.trim();
+    if (quote) return { quote, start: -1, end: -1, source: 'preview' };
+  }
+  if (editor && editor.somethingSelected()) {
+    const raw = editor.getSelection();
+    const quote = raw.trim();
+    if (quote) {
+      const lead = raw.length - raw.replace(/^\s+/, '').length;
+      const from = editor.getCursor('from');
+      const start = editorOffsetAt(from) + lead;
+      return { quote, start, end: start + quote.length, source: 'editor' };
+    }
+  }
+  if (
+    isCodeViewKind(state.kind) &&
+    dom.codeInput &&
+    dom.codeInput.selectionStart !== dom.codeInput.selectionEnd
+  ) {
+    const raw = dom.codeInput.value.slice(dom.codeInput.selectionStart, dom.codeInput.selectionEnd);
+    const quote = raw.trim();
+    if (quote) {
+      const lead = raw.length - raw.replace(/^\s+/, '').length;
+      const start = dom.codeInput.selectionStart + lead;
+      return { quote, start, end: start + quote.length, source: 'editor' };
+    }
+  }
+  return null;
+}
+
+function commonPrefixLength(left, right) {
+  const max = Math.min(left.length, right.length);
+  let index = 0;
+  while (index < max && left.charAt(index) === right.charAt(index)) index++;
+  return index;
+}
+
+function commonSuffixLength(left, right) {
+  const max = Math.min(left.length, right.length);
+  let index = 0;
+  while (
+    index < max &&
+    left.charAt(left.length - 1 - index) === right.charAt(right.length - 1 - index)
+  ) {
+    index++;
+  }
+  return index;
+}
+
+function countQuoteOccurrencesBefore(text, quote, position) {
+  let count = 0;
+  let from = 0;
+  while (quote && from <= position) {
+    const found = text.indexOf(quote, from);
+    if (found < 0 || found >= position) break;
+    count++;
+    from = found + Math.max(1, quote.length);
+  }
+  return count;
+}
+
+// Mirrors text-viewer's anchored occurrence search. Exact source offsets win,
+// otherwise identical quotes are disambiguated by surrounding context and the
+// relative position in the document.
+function locateFootnoteQuote(text, quote, hints) {
+  const options = hints || {};
+  if (!quote) return { start: -1, occurrence: 0 };
+  const preferred = Number(options.preferredStart);
+  if (
+    Number.isFinite(preferred) &&
+    preferred >= 0 &&
+    text.slice(preferred, preferred + quote.length) === quote
+  ) {
+    return {
+      start: preferred,
+      occurrence: countQuoteOccurrencesBefore(text, quote, preferred),
+    };
+  }
+  const matches = [];
+  let from = 0;
+  while (matches.length < 2000) {
+    const found = text.indexOf(quote, from);
+    if (found < 0) break;
+    matches.push(found);
+    from = found + Math.max(1, quote.length);
+  }
+  if (!matches.length) return { start: -1, occurrence: 0 };
+  let chosen = Math.max(0, Number(options.occurrence) || 0);
+  if (chosen >= matches.length) chosen = matches.length - 1;
+  const before = String(options.anchorBefore == null ? '' : options.anchorBefore);
+  const after = String(options.anchorAfter == null ? '' : options.anchorAfter);
+  const ratio = Number(options.anchorRatio) || 0;
+  if (matches.length > 1 && (before || after || ratio > 0)) {
+    let best = matches[chosen];
+    let bestScore = -Infinity;
+    for (let index = 0; index < matches.length; index++) {
+      const position = matches[index];
+      let score = index === chosen ? 3 : 0;
+      if (before) {
+        const takeBefore = Math.min(before.length, position);
+        if (takeBefore > 0) {
+          const actualBefore = text.slice(position - takeBefore, position);
+          score +=
+            (70 * commonSuffixLength(actualBefore, before)) / before.length;
+        }
+      }
+      if (after) {
+        const startAfter = position + quote.length;
+        const takeAfter = Math.min(after.length, text.length - startAfter);
+        if (takeAfter > 0) {
+          const actualAfter = text.slice(startAfter, startAfter + takeAfter);
+          score +=
+            (70 * commonPrefixLength(actualAfter, after)) / after.length;
+        }
+      }
+      if (ratio > 0 && text.length > 0) {
+        const expected = ratio * text.length;
+        const distance = Math.abs(position - expected) / text.length;
+        score += 25 * Math.max(0, 1 - Math.min(1, distance / 0.25));
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = position;
+      }
+    }
+    const bestIndex = matches.indexOf(best);
+    if (bestIndex >= 0) chosen = bestIndex;
+  }
+  return { start: matches[chosen], occurrence: chosen };
+}
+
+function footnoteAnchorFor(quote, hints) {
+  const options = hints || {};
+  const text = currentText();
+  const found = locateFootnoteQuote(text, quote, options);
+  if (found.start < 0) {
+    return {
+      start: -1,
+      end: -1,
+      occurrence: Math.max(0, Number(options.occurrence) || 0),
+      anchorBefore: String(options.anchorBefore == null ? '' : options.anchorBefore),
+      anchorAfter: String(options.anchorAfter == null ? '' : options.anchorAfter),
+      anchorRatio: Number(options.anchorRatio) || 0,
+    };
+  }
+  const end = found.start + quote.length;
+  return {
+    start: found.start,
+    end,
+    occurrence: found.occurrence,
+    anchorBefore: text.slice(Math.max(0, found.start - 48), found.start),
+    anchorAfter: text.slice(end, end + 48),
+    anchorRatio: text.length ? found.start / text.length : 0,
+  };
+}
+
+function footnotesForStorage() {
+  return state.footnotes.map((footnote) => {
+    const copy = Object.assign({}, footnote);
+    copy.audios = (footnote.audios || []).map((audio) => {
+      const stored = Object.assign({}, audio);
+      delete stored.data;
+      return stored;
+    });
+    return copy;
+  });
+}
+
+function persistFootnotes() {
+  const key = currentFootnoteKey();
+  if (!key) return Promise.reject(new Error('Save the document before adding footnotes'));
+  return nativeRequest('footnotes-save', {
+    key,
+    name: state.docName || '',
+    path: state.docPath || state.draftPath || '',
+    footnotes: footnotesForStorage(),
+  });
+}
+
+function loadFootnotesForCurrentDocument(force) {
+  const key = currentFootnoteKey();
+  closeFootnotePopup();
+  if (!key) {
+    state.footnoteKey = null;
+    state.footnoteLoadedFor = null;
+    state.footnotes = [];
+    renderFootnotesPanel();
+    applyFootnoteMarkers();
+    return;
+  }
+  if (!force && state.footnoteKey === key && state.footnoteLoadedFor === key) {
+    renderFootnotesPanel();
+    applyFootnoteMarkers();
+    return;
+  }
+  const sequence = (state.footnoteLoadSequence = (state.footnoteLoadSequence || 0) + 1);
+  state.footnoteKey = key;
+  state.footnoteLoadedFor = null;
+  state.footnotes = [];
+  renderFootnotesPanel();
+  applyFootnoteMarkers();
+  nativeRequest('footnotes-load', { key })
+    .then((result) => {
+      if (sequence !== state.footnoteLoadSequence || currentFootnoteKey() !== key) return;
+      state.footnotes = Array.isArray(result.footnotes) ? result.footnotes : [];
+      state.footnoteLoadedFor = key;
+      renderFootnotesPanel();
+      applyFootnoteMarkers();
+    })
+    .catch((error) => {
+      if (sequence !== state.footnoteLoadSequence || currentFootnoteKey() !== key) return;
+      state.footnoteLoadedFor = key;
+      showToast('Could not load footnotes: ' + error.message, 'error');
+    });
+}
+
+function updateFootnotesStatusButton() {
+  if (!dom.footnotesBtn) return;
+  const available = !!currentFootnoteKey();
+  dom.footnotesBtn.hidden = !available;
+  const count = state.footnotes.length;
+  if (dom.footnotesCount) {
+    dom.footnotesCount.hidden = count === 0;
+    dom.footnotesCount.textContent = String(count);
+  }
+  dom.footnotesBtn.setAttribute('aria-pressed', String(!!state.footnotePanelOpen));
+  dom.footnotesBtn.classList.toggle('is-active', !!state.footnotePanelOpen);
+}
+
+function renderFootnotesPanel() {
+  updateFootnotesStatusButton();
+  if (!dom.footnotesPanel) return;
+  const available = !!currentFootnoteKey();
+  dom.footnotesPanel.hidden = !state.footnotePanelOpen || !available;
+  if (dom.footnotesAdd) dom.footnotesAdd.disabled = !available;
+  if (dom.footnotesImport) dom.footnotesImport.disabled = !available;
+  if (dom.footnotesExport) dom.footnotesExport.disabled = !available || state.footnotes.length === 0;
+  if (dom.footnotesCountLabel) {
+    dom.footnotesCountLabel.textContent =
+      state.footnotes.length === 1 ? '1 note' : state.footnotes.length + ' notes';
+  }
+  if (!dom.footnotesList) return;
+  dom.footnotesList.textContent = '';
+  if (!available) {
+    const empty = document.createElement('p');
+    empty.className = 'footnotes-empty';
+    empty.textContent = 'Open a document to see its footnotes.';
+    dom.footnotesList.appendChild(empty);
+    return;
+  }
+  if (!state.footnotes.length) {
+    const empty = document.createElement('p');
+    empty.className = 'footnotes-empty';
+    empty.textContent = 'No footnotes yet. Select text in the editor or preview and choose “Add footnote”.';
+    dom.footnotesList.appendChild(empty);
+    return;
+  }
+  sortedFootnotes().forEach((footnote, index) => {
+    const item = document.createElement('div');
+    item.className = 'footnote-item';
+    item.dataset.footnoteId = String(footnote.id);
+    item.tabIndex = 0;
+    item.setAttribute('role', 'button');
+    item.title = 'Edit footnote';
+    if (footnote.quote) {
+      const quote = document.createElement('div');
+      quote.className = 'footnote-item-quote';
+      quote.textContent = '“' + footnote.quote + '”';
+      item.appendChild(quote);
+    }
+    const body = document.createElement('div');
+    const text = String(footnote.comment || '').trim();
+    body.className = 'footnote-item-text' + (text ? '' : ' is-empty');
+    body.textContent = text || 'Voice note';
+    item.appendChild(body);
+    const meta = document.createElement('div');
+    meta.className = 'footnote-item-meta';
+    const number = document.createElement('span');
+    number.textContent = '#' + (index + 1);
+    meta.appendChild(number);
+    if (footnote.updatedAt || footnote.createdAt) {
+      const date = document.createElement('span');
+      date.textContent = new Date(
+        Number(footnote.updatedAt || footnote.createdAt)
+      ).toLocaleString();
+      meta.appendChild(date);
+    }
+    const audios = Array.isArray(footnote.audios) ? footnote.audios : [];
+    if (audios.length) {
+      const audio = document.createElement('span');
+      audio.className = 'footnote-item-audio';
+      const total = audios.reduce(
+        (sum, entry) => sum + (Number(entry.duration) || 0),
+        0
+      );
+      audio.textContent =
+        '♪ ' + audios.length + ' · ' + formatFootnoteDuration(total);
+      meta.appendChild(audio);
+    }
+    item.appendChild(meta);
+    const open = () => openFootnoteEditor(footnote);
+    item.addEventListener('click', open);
+    item.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        open();
+      }
+    });
+    dom.footnotesList.appendChild(item);
+  });
+}
+
+function setFootnotesPanelOpen(open) {
+  state.footnotePanelOpen = !!open;
+  if (state.footnotePanelOpen && currentFootnoteKey() && state.footnoteLoadedFor !== currentFootnoteKey()) {
+    loadFootnotesForCurrentDocument(false);
+  }
+  renderFootnotesPanel();
+}
+
+const FOOTNOTE_SKIP_SELECTOR =
+  'script, style, textarea, noscript, svg, .katex, .mermaid, pre, code, ' +
+  '.footnote-highlight, .footnote-marker, .footnote-popup';
+
+function collectFootnoteTextNodes(root) {
+  const nodes = [];
+  if (!root) return nodes;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parent = node.parentElement;
+      if (!parent || parent.closest(FOOTNOTE_SKIP_SELECTOR)) {
+        return NodeFilter.FILTER_REJECT;
+      }
+      return node.nodeValue && node.nodeValue.length
+        ? NodeFilter.FILTER_ACCEPT
+        : NodeFilter.FILTER_REJECT;
+    },
+  });
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  return nodes;
+}
+
+function footnoteFullText(nodes) {
+  let text = '';
+  const starts = [];
+  for (const node of nodes) {
+    starts.push(text.length);
+    text += node.nodeValue;
+  }
+  return { text, starts };
+}
+
+function clearFootnoteMarkers() {
+  const root = dom.preview;
+  if (!root) return;
+  root.querySelectorAll('.footnote-marker').forEach((marker) => marker.remove());
+  root.querySelectorAll('.footnote-highlight').forEach((span) => {
+    if (!span.parentNode) return;
+    span.parentNode.replaceChild(document.createTextNode(span.textContent || ''), span);
+  });
+  try {
+    root.normalize();
+  } catch (error) {
+    // Ignore DOM normalization failures.
+  }
+  closeFootnotePopup();
+}
+
+function applyFootnoteMarkers() {
+  const root = dom.preview;
+  if (!root) return;
+  clearFootnoteMarkers();
+  if (!state.hasDoc || !state.footnotes.length) return;
+  if (state.kind !== 'markdown' && state.kind !== 'html') return;
+  const footnotes = sortedFootnotes();
+  for (let index = 0; index < footnotes.length; index++) {
+    const footnote = footnotes[index];
+    const quote = String(footnote.quote || '');
+    if (!quote) continue;
+    const nodes = collectFootnoteTextNodes(root);
+    if (!nodes.length) break;
+    const full = footnoteFullText(nodes);
+    const found = locateFootnoteQuote(full.text, quote, {
+      occurrence: footnote.occurrence,
+      anchorBefore: footnote.anchorBefore,
+      anchorAfter: footnote.anchorAfter,
+      anchorRatio: footnote.anchorRatio,
+    });
+    if (found.start < 0) continue;
+    const end = found.start + quote.length;
+    const affected = [];
+    for (let nodeIndex = 0; nodeIndex < nodes.length; nodeIndex++) {
+      const nodeStart = full.starts[nodeIndex];
+      const nodeEnd = nodeStart + nodes[nodeIndex].nodeValue.length;
+      const sliceStart = Math.max(found.start, nodeStart);
+      const sliceEnd = Math.min(end, nodeEnd);
+      if (sliceStart < sliceEnd) {
+        affected.push({
+          node: nodes[nodeIndex],
+          from: sliceStart - nodeStart,
+          to: sliceEnd - nodeStart,
+        });
+      }
+    }
+    if (!affected.length) continue;
+    const wrapped = [];
+    for (let affectedIndex = affected.length - 1; affectedIndex >= 0; affectedIndex--) {
+      const item = affected[affectedIndex];
+      let textNode = item.node;
+      if (!textNode.parentNode) continue;
+      if (item.to < textNode.nodeValue.length) textNode.splitText(item.to);
+      if (item.from > 0) textNode = textNode.splitText(item.from);
+      const span = document.createElement('span');
+      span.className = 'footnote-highlight';
+      span.dataset.footnoteId = String(footnote.id);
+      textNode.parentNode.insertBefore(span, textNode);
+      span.appendChild(textNode);
+      wrapped[affectedIndex] = span;
+    }
+    const last = wrapped[wrapped.length - 1];
+    if (!last || !last.parentNode) continue;
+    const marker = document.createElement('button');
+    marker.type = 'button';
+    marker.className =
+      'footnote-marker' +
+      ((footnote.audios && footnote.audios.length) ? ' has-audio' : '');
+    marker.dataset.footnoteId = String(footnote.id);
+    marker.textContent = String(index + 1);
+    marker.title = 'Footnote ' + (index + 1);
+    marker.setAttribute('aria-label', 'Open footnote ' + (index + 1));
+    last.parentNode.insertBefore(marker, last.nextSibling);
+  }
+}
+
+function footnoteAudioCacheKey(audio) {
+  return String(audio && (audio.file || audio.id) ? audio.file || audio.id : '');
+}
+
+async function footnoteAudioData(audio) {
+  if (!audio) throw new Error('Missing audio');
+  if (audio.data) {
+    return { data: audio.data, mime: audio.mime || 'audio/mp4', file: audio.file || '' };
+  }
+  if (!audio.file) throw new Error('The recording has no file');
+  const key = footnoteAudioCacheKey(audio);
+  const cached = state.footnoteAudioCache.get(key);
+  if (cached) return cached;
+  const result = await nativeRequest('footnote-audio-load', { file: audio.file });
+  const entry = {
+    data: result.data,
+    mime: result.mime || audio.mime || 'audio/mp4',
+    file: audio.file,
+  };
+  state.footnoteAudioCache.set(key, entry);
+  return entry;
+}
+
+function footnoteWaveformSvg(audio) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 100 28');
+  svg.setAttribute('preserveAspectRatio', 'none');
+  svg.setAttribute('aria-hidden', 'true');
+  const raw = String((audio && audio.waveform) || '').split(',');
+  let samples = [];
+  for (const value of raw) {
+    const parsed = parseFloat(value);
+    if (!Number.isNaN(parsed)) samples.push(Math.max(0.08, Math.min(1, parsed / 100)));
+  }
+  if (samples.length < 4) {
+    const seed = String((audio && (audio.id || audio.file)) || '7');
+    let seedValue = 0;
+    for (let index = 0; index < seed.length; index++) {
+      seedValue = (seedValue * 31 + seed.charCodeAt(index)) | 0;
+    }
+    samples = [];
+    for (let index = 0; index < 32; index++) {
+      const phase = index * 0.55 + Math.abs(seedValue % 31);
+      samples.push(0.28 + 0.44 * Math.abs(Math.sin(phase)));
+    }
+  }
+  const bars = 32;
+  for (let index = 0; index < bars; index++) {
+    const samplePos =
+      samples.length === 1
+        ? 0
+        : Math.floor((index * (samples.length - 1)) / (bars - 1));
+    const height = Math.max(3, (samples[samplePos] || 0.2) * 24);
+    const rect = document.createElementNS(ns, 'rect');
+    rect.setAttribute('x', (index * (100 / bars) + 0.58).toFixed(2));
+    rect.setAttribute('y', (14 - height / 2).toFixed(2));
+    rect.setAttribute('width', '1.9');
+    rect.setAttribute('height', height.toFixed(2));
+    rect.setAttribute('rx', '0.9');
+    rect.setAttribute('fill', 'currentColor');
+    svg.appendChild(rect);
+  }
+  return svg;
+}
+
+function buildFootnoteAudioItem(audio, options) {
+  const settings = options || {};
+  const item = document.createElement('div');
+  item.className = 'footnote-audio-item';
+  const waveform = document.createElement('div');
+  waveform.className = 'footnote-waveform';
+  waveform.appendChild(footnoteWaveformSvg(audio));
+  item.appendChild(waveform);
+  const row = document.createElement('div');
+  row.className = 'footnote-audio-row';
+  const label = document.createElement('span');
+  label.textContent =
+    'Voice note · ' +
+    formatFootnoteDuration(Number(audio.duration) || 0) +
+    (audio.createdAt
+      ? ' · ' + new Date(Number(audio.createdAt)).toLocaleString()
+      : '');
+  row.appendChild(label);
+  const spacer = document.createElement('span');
+  spacer.className = 'footnote-audio-spacer';
+  row.appendChild(spacer);
+  if (settings.removable) {
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'footnote-audio-remove';
+    remove.textContent = 'Remove';
+    remove.addEventListener('click', () => settings.onRemove && settings.onRemove());
+    row.appendChild(remove);
+  }
+  item.appendChild(row);
+  const player = document.createElement('audio');
+  player.controls = true;
+  player.preload = 'metadata';
+  item.appendChild(player);
+  footnoteAudioData(audio)
+    .then((entry) => {
+      player.src = 'data:' + (entry.mime || 'audio/mp4') + ';base64,' + entry.data;
+    })
+    .catch((error) => {
+      const note = document.createElement('div');
+      note.className = 'footnote-audio-empty';
+      note.textContent = 'Could not load recording: ' + error.message;
+      item.appendChild(note);
+    });
+  return item;
+}
+
+function closeFootnotePopup() {
+  const popup = document.getElementById('footnote-popup');
+  if (popup) popup.remove();
+  state.footnotePopupId = null;
+}
+
+function openFootnotePopup(id, anchor) {
+  closeFootnotePopup();
+  const footnote = footnoteById(id);
+  if (!footnote) return;
+  state.footnotePopupId = String(footnote.id);
+  const popup = document.createElement('div');
+  popup.id = 'footnote-popup';
+  popup.className = 'footnote-popup';
+  popup.setAttribute('role', 'dialog');
+  popup.setAttribute('aria-label', 'Footnote');
+  if (footnote.quote) {
+    const quote = document.createElement('div');
+    quote.className = 'footnote-popup-quote';
+    quote.textContent = '“' + footnote.quote + '”';
+    popup.appendChild(quote);
+  }
+  const body = document.createElement('div');
+  body.className = 'footnote-popup-text';
+  const text = String(footnote.comment || '').trim();
+  body.textContent = text || 'Voice note';
+  popup.appendChild(body);
+  const audios = Array.isArray(footnote.audios) ? footnote.audios : [];
+  for (const audio of audios) {
+    popup.appendChild(buildFootnoteAudioItem(audio, {}));
+  }
+  const footer = document.createElement('div');
+  footer.className = 'footnote-popup-footer';
+  const date = document.createElement('span');
+  date.textContent =
+    footnote.updatedAt || footnote.createdAt
+      ? new Date(Number(footnote.updatedAt || footnote.createdAt)).toLocaleString()
+      : '';
+  footer.appendChild(date);
+  const spacer = document.createElement('span');
+  spacer.className = 'footnote-popup-spacer';
+  footer.appendChild(spacer);
+  const edit = document.createElement('button');
+  edit.type = 'button';
+  edit.className = 'footnote-popup-edit';
+  edit.textContent = 'Edit';
+  edit.addEventListener('click', () => {
+    closeFootnotePopup();
+    openFootnoteEditor(footnote);
+  });
+  footer.appendChild(edit);
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'footnote-popup-close';
+  close.textContent = 'Close';
+  close.addEventListener('click', closeFootnotePopup);
+  footer.appendChild(close);
+  popup.appendChild(footer);
+  document.body.appendChild(popup);
+  if (anchor && anchor.getBoundingClientRect) {
+    const rect = anchor.getBoundingClientRect();
+    const box = popup.getBoundingClientRect();
+    let left = rect.left;
+    if (left + box.width > window.innerWidth - 8) {
+      left = window.innerWidth - box.width - 8;
+    }
+    left = Math.max(8, left);
+    let top = rect.bottom + 6;
+    if (top + box.height > window.innerHeight - 8) {
+      top = Math.max(8, rect.top - box.height - 6);
+    }
+    popup.style.left = left + 'px';
+    popup.style.top = top + 'px';
+  }
+}
+
+function footnoteEditorDraft(footnote) {
+  if (!footnote) {
+    return {
+      id: null,
+      quote: '',
+      comment: '',
+      audios: [],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      start: -1,
+      end: -1,
+      occurrence: 0,
+      anchorBefore: '',
+      anchorAfter: '',
+      anchorRatio: 0,
+    };
+  }
+  return Object.assign({}, footnote, {
+    audios: (footnote.audios || []).map((audio) => Object.assign({}, audio)),
+  });
+}
+
+function openFootnoteEditor(footnote) {
+  if (!currentFootnoteKey()) {
+    showToast('Save the document before adding footnotes', 'error');
+    return;
+  }
+  closeFootnotePopup();
+  state.footnoteEditor = footnoteEditorDraft(footnote);
+  const editing = !!(footnote && footnote.id);
+  if (dom.footnoteTitle) {
+    dom.footnoteTitle.textContent = editing ? 'Edit footnote' : 'Add footnote';
+  }
+  if (dom.footnoteQuoteInput) dom.footnoteQuoteInput.value = state.footnoteEditor.quote || '';
+  if (dom.footnoteTextInput) dom.footnoteTextInput.value = state.footnoteEditor.comment || '';
+  if (dom.footnoteDelete) dom.footnoteDelete.hidden = !editing;
+  if (dom.footnoteOverlay) dom.footnoteOverlay.hidden = false;
+  renderFootnoteEditorAudioList();
+  updateFootnoteRecorderUI();
+  window.setTimeout(() => {
+    if (!state.footnoteEditor) return;
+    const target = state.footnoteEditor.quote ? dom.footnoteTextInput : dom.footnoteQuoteInput;
+    if (target) target.focus({ preventScroll: true });
+  }, 20);
+}
+
+function openNewFootnoteEditor() {
+  if (!currentFootnoteKey()) {
+    showToast('Save the document before adding footnotes', 'error');
+    return;
+  }
+  const selection = readFootnoteSelection();
+  const draft = footnoteEditorDraft(null);
+  if (selection) {
+    draft.quote = selection.quote;
+    Object.assign(
+      draft,
+      footnoteAnchorFor(selection.quote, {
+        preferredStart: selection.start >= 0 ? selection.start : undefined,
+      })
+    );
+  }
+  openFootnoteEditor(draft);
+}
+
+function closeFootnoteEditor() {
+  if (state.footnoteRecorder) {
+    stopFootnoteRecording().catch(() => {});
+  }
+  state.footnoteEditor = null;
+  if (dom.footnoteOverlay) dom.footnoteOverlay.hidden = true;
+  updateFootnoteRecorderUI();
+}
+
+function renderFootnoteEditorAudioList() {
+  if (!dom.footnoteAudioList) return;
+  dom.footnoteAudioList.textContent = '';
+  const audios = (state.footnoteEditor && state.footnoteEditor.audios) || [];
+  if (!audios.length) {
+    const empty = document.createElement('div');
+    empty.className = 'footnote-audio-empty';
+    empty.textContent = 'No recordings yet.';
+    dom.footnoteAudioList.appendChild(empty);
+    return;
+  }
+  audios.forEach((audio, index) => {
+    const item = buildFootnoteAudioItem(audio, {
+      removable: true,
+      onRemove: () => {
+        if (!state.footnoteEditor) return;
+        state.footnoteEditor.audios.splice(index, 1);
+        renderFootnoteEditorAudioList();
+      },
+    });
+    dom.footnoteAudioList.appendChild(item);
+  });
+}
+
+function footnoteWaveformFromSamples(samples) {
+  if (!samples || !samples.length) return '';
+  const max = Math.max(...samples, 0.0001);
+  const target = Math.min(samples.length, 120);
+  const result = [];
+  for (let index = 0; index < target; index++) {
+    const start = Math.floor((index * samples.length) / target);
+    const end = Math.max(
+      start + 1,
+      Math.floor(((index + 1) * samples.length) / target)
+    );
+    let peak = 0;
+    for (let sampleIndex = start; sampleIndex < end && sampleIndex < samples.length; sampleIndex++) {
+      if (samples[sampleIndex] > peak) peak = samples[sampleIndex];
+    }
+    result.push(Math.max(8, Math.min(100, Math.round((peak * 100) / max))));
+  }
+  return result.join(',');
+}
+
+function renderFootnoteLiveWaveform(samples) {
+  if (!dom.footnoteRecordWaveform) return;
+  dom.footnoteRecordWaveform.textContent = '';
+  const recent = (samples || []).slice(-32);
+  if (!recent.length) return;
+  const max = Math.max(...recent, 0.001);
+  for (const sample of recent) {
+    const bar = document.createElement('span');
+    bar.style.height = Math.max(3, Math.round((sample / max) * 24)) + 'px';
+    dom.footnoteRecordWaveform.appendChild(bar);
+  }
+}
+
+function updateFootnoteRecorderUI() {
+  const recording = !!state.footnoteRecorder;
+  if (dom.footnoteRecord) {
+    dom.footnoteRecord.textContent = recording ? '■ Stop' : '● Record';
+    dom.footnoteRecord.classList.toggle('is-recording', recording);
+    dom.footnoteRecord.setAttribute('aria-pressed', String(recording));
+    dom.footnoteRecord.disabled = !!state.footnoteStarting;
+  }
+  if (dom.footnoteRecordTime) dom.footnoteRecordTime.hidden = !recording;
+  if (dom.footnoteRecordWaveform) dom.footnoteRecordWaveform.hidden = !recording;
+  if (!recording && dom.footnoteRecordWaveform) dom.footnoteRecordWaveform.textContent = '';
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const comma = result.indexOf(',');
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error || new Error('Could not read the recording'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function startFootnoteRecording() {
+  if (state.footnoteRecorder || state.footnoteStarting) return;
+  if (
+    !navigator.mediaDevices ||
+    typeof navigator.mediaDevices.getUserMedia !== 'function' ||
+    typeof MediaRecorder === 'undefined'
+  ) {
+    showToast('Audio recording is not supported in this window', 'error');
+    return;
+  }
+  state.footnoteStarting = true;
+  updateFootnoteRecorderUI();
+  let stream = null;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const candidates = [
+      'audio/mp4',
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/ogg;codecs=opus',
+      'audio/ogg',
+    ];
+    let mime = '';
+    for (const candidate of candidates) {
+      if (typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(candidate)) {
+        mime = candidate;
+        break;
+      }
+    }
+    let recorder;
+    try {
+      recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    } catch (error) {
+      recorder = new MediaRecorder(stream);
+    }
+    const chunks = [];
+    const samples = [];
+    let audioContext = null;
+    let sampleTimer = null;
+    let uiTimer = null;
+    const startedAt = Date.now();
+    const rec = {
+      recorder,
+      stream,
+      chunks,
+      samples,
+      startedAt,
+      audioContext,
+      sampleTimer,
+      uiTimer,
+      stopped: false,
+      finish: null,
+    };
+    rec.stopPromise = new Promise((resolve) => {
+      rec.finish = (value) => {
+        if (rec.stopped) return;
+        rec.stopped = true;
+        clearInterval(rec.sampleTimer);
+        clearInterval(rec.uiTimer);
+        try {
+          stream.getTracks().forEach((track) => track.stop());
+        } catch (error) {
+          // Tracks may already be stopped.
+        }
+        try {
+          if (rec.audioContext) rec.audioContext.close();
+        } catch (error) {
+          // Audio context may already be closed.
+        }
+        if (state.footnoteRecorder === rec) state.footnoteRecorder = null;
+        updateFootnoteRecorderUI();
+        resolve(value);
+      };
+    });
+    recorder.addEventListener('dataavailable', (event) => {
+      if (event.data && event.data.size) chunks.push(event.data);
+    });
+    try {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (AudioContextClass) {
+        rec.audioContext = new AudioContextClass();
+        const source = rec.audioContext.createMediaStreamSource(stream);
+        const analyser = rec.audioContext.createAnalyser();
+        analyser.fftSize = 1024;
+        source.connect(analyser);
+        const data = new Uint8Array(analyser.fftSize);
+        rec.sampleTimer = setInterval(() => {
+          analyser.getByteTimeDomainData(data);
+          let sum = 0;
+          for (let index = 0; index < data.length; index++) {
+            const value = (data[index] - 128) / 128;
+            sum += value * value;
+          }
+          samples.push(Math.min(1, Math.sqrt(sum / data.length) * 4));
+          if (samples.length > 600) samples.shift();
+        }, 80);
+      }
+    } catch (error) {
+      // The waveform is optional; recording still works without an analyser.
+    }
+    rec.uiTimer = setInterval(() => {
+      if (dom.footnoteRecordTime) {
+        dom.footnoteRecordTime.textContent = formatFootnoteDuration(Date.now() - startedAt);
+      }
+      renderFootnoteLiveWaveform(samples);
+    }, 100);
+    recorder.addEventListener('stop', async () => {
+      const duration = Math.max(0, Date.now() - startedAt);
+      const mimeType = recorder.mimeType || mime || 'audio/mp4';
+      if (!chunks.length) {
+        rec.finish(null);
+        return;
+      }
+      const blob = new Blob(chunks, { type: mimeType });
+      if (!blob.size) {
+        rec.finish(null);
+        return;
+      }
+      try {
+        const data = await blobToBase64(blob);
+        rec.finish({
+          id: footnoteId('au'),
+          file: null,
+          mime: mimeType,
+          duration,
+          waveform: footnoteWaveformFromSamples(samples),
+          createdAt: Date.now(),
+          data,
+        });
+      } catch (error) {
+        rec.finish(null);
+      }
+    });
+    recorder.start(100);
+    state.footnoteRecorder = rec;
+    state.footnoteStarting = false;
+    if (dom.footnoteRecordTime) dom.footnoteRecordTime.textContent = '0:00';
+    updateFootnoteRecorderUI();
+    renderFootnoteLiveWaveform(samples);
+  } catch (error) {
+    state.footnoteStarting = false;
+    if (stream) {
+      try {
+        stream.getTracks().forEach((track) => track.stop());
+      } catch (ignored) {
+        // Ignore cleanup failures.
+      }
+    }
+    updateFootnoteRecorderUI();
+    showToast('Microphone access was denied or unavailable', 'error');
+  }
+}
+
+function stopFootnoteRecording() {
+  const rec = state.footnoteRecorder;
+  if (!rec) return Promise.resolve(null);
+  try {
+    if (rec.recorder.state !== 'inactive') rec.recorder.stop();
+    else if (rec.finish) rec.finish(null);
+  } catch (error) {
+    if (rec.finish) rec.finish(null);
+  }
+  return rec.stopPromise || Promise.resolve(null);
+}
+
+async function toggleFootnoteRecording() {
+  if (state.footnoteStarting) return;
+  if (state.footnoteRecorder) {
+    const audio = await stopFootnoteRecording();
+    if (audio && state.footnoteEditor) {
+      state.footnoteEditor.audios = state.footnoteEditor.audios || [];
+      state.footnoteEditor.audios.push(audio);
+      renderFootnoteEditorAudioList();
+    }
+  } else {
+    await startFootnoteRecording();
+  }
+}
+
+async function saveFootnoteEditor() {
+  const draft = state.footnoteEditor;
+  if (!draft) return;
+  if (dom.footnoteSave) dom.footnoteSave.disabled = true;
+  try {
+    if (state.footnoteRecorder) {
+      const audio = await stopFootnoteRecording();
+      if (audio) {
+        draft.audios = draft.audios || [];
+        draft.audios.push(audio);
+      }
+    }
+    const quote = (dom.footnoteQuoteInput && dom.footnoteQuoteInput.value || '').trim();
+    const comment = (dom.footnoteTextInput && dom.footnoteTextInput.value || '').trim();
+    const audios = (draft.audios || []).map((audio) => Object.assign({}, audio));
+    if (!quote && !comment && !audios.length) {
+      showToast('Write a footnote or record a voice note first', 'error');
+      return;
+    }
+    for (const audio of audios) {
+      if (audio.data && !audio.file) {
+        let saved;
+        try {
+          saved = await nativeRequest('footnote-audio-save', {
+            id: audio.id,
+            mime: audio.mime || 'audio/mp4',
+            data: audio.data,
+          });
+        } catch (error) {
+          showToast('Could not save the recording: ' + error.message, 'error');
+          return;
+        }
+        audio.file = saved.file;
+        audio.mime = saved.mime || audio.mime;
+      }
+    }
+    const quoteChanged = quote !== String(draft.quote || '');
+    const anchor = footnoteAnchorFor(
+      quote,
+      quoteChanged
+        ? { occurrence: 0 }
+        : {
+            preferredStart: Number(draft.start) >= 0 ? Number(draft.start) : undefined,
+            occurrence: draft.occurrence,
+            anchorBefore: draft.anchorBefore,
+            anchorAfter: draft.anchorAfter,
+            anchorRatio: draft.anchorRatio,
+          }
+    );
+    const now = Date.now();
+    const next = Object.assign({}, draft, anchor, {
+      id: draft.id || footnoteId('fn'),
+      quote,
+      comment,
+      audios,
+      createdAt: Number(draft.createdAt) || now,
+      updatedAt: now,
+    });
+    const previous = state.footnotes;
+    const existingIndex = previous.findIndex((item) => String(item.id) === String(next.id));
+    if (existingIndex >= 0) {
+      state.footnotes = previous.slice();
+      state.footnotes[existingIndex] = next;
+    } else {
+      state.footnotes = previous.concat([next]);
+    }
+    try {
+      await persistFootnotes();
+    } catch (error) {
+      state.footnotes = previous;
+      showToast('Could not save the footnote: ' + error.message, 'error');
+      return;
+    }
+    state.footnoteEditor = null;
+    if (dom.footnoteOverlay) dom.footnoteOverlay.hidden = true;
+    updateFootnoteRecorderUI();
+    renderFootnotesPanel();
+    applyFootnoteMarkers();
+  } finally {
+    if (dom.footnoteSave) dom.footnoteSave.disabled = false;
+  }
+}
+
+async function deleteFootnoteFromEditor() {
+  const draft = state.footnoteEditor;
+  if (!draft || !draft.id) return;
+  const previous = state.footnotes;
+  state.footnotes = previous.filter((item) => String(item.id) !== String(draft.id));
+  try {
+    await persistFootnotes();
+  } catch (error) {
+    state.footnotes = previous;
+    showToast('Could not delete the footnote: ' + error.message, 'error');
+    return;
+  }
+  state.footnoteEditor = null;
+  if (dom.footnoteOverlay) dom.footnoteOverlay.hidden = true;
+  updateFootnoteRecorderUI();
+  renderFootnotesPanel();
+  applyFootnoteMarkers();
+}
+
+function footnoteMetadataComment(footnote) {
+  const audios = (footnote.audios || [])
+    .filter((audio) => audio && audio.file)
+    .map((audio) => ({
+      id: audio.id || '',
+      file: audio.file,
+      mime: audio.mime || '',
+      duration: Number(audio.duration) || 0,
+      waveform: String(audio.waveform || ''),
+      createdAt: Number(audio.createdAt) || 0,
+    }));
+  const metadata = {
+    id: String(footnote.id || ''),
+    occurrence: Number(footnote.occurrence) || 0,
+    anchorBefore: String(footnote.anchorBefore || ''),
+    anchorAfter: String(footnote.anchorAfter || ''),
+    anchorRatio: Number(footnote.anchorRatio) || 0,
+    start: Number.isFinite(Number(footnote.start)) ? Number(footnote.start) : -1,
+    end: Number.isFinite(Number(footnote.end)) ? Number(footnote.end) : -1,
+    createdAt: Number(footnote.createdAt) || 0,
+    updatedAt: Number(footnote.updatedAt) || 0,
+    audios,
+  };
+  return (
+    '<!-- esp-footnote: ' +
+    JSON.stringify(metadata).replace(/--/g, '\\u002d\\u002d') +
+    ' -->'
+  );
+}
+
+function buildFootnotesMarkdown(documentMeta) {
+  const footnotes = state.footnotes.slice().sort((left, right) => {
+    const leftTime = Math.max(Number(left.createdAt) || 0, Number(left.updatedAt) || 0);
+    const rightTime = Math.max(Number(right.createdAt) || 0, Number(right.updatedAt) || 0);
+    if (leftTime !== rightTime) return rightTime - leftTime;
+    return String(left.id).localeCompare(String(right.id));
+  });
+  let out = '# Footnotes\n';
+  const name = String(state.docName || 'Untitled').trim() || 'Untitled';
+  out += '\n## ' + name + '\n';
+  const path = state.docPath || state.draftPath || '';
+  if (path) out += '\nFile path: ' + path + '\n';
+  if (documentMeta) {
+    out +=
+      '\n<!-- esp-document: ' +
+      JSON.stringify(documentMeta).replace(/--/g, '\\u002d\\u002d') +
+      ' -->\n';
+  }
+  for (const footnote of footnotes) {
+    const body = String(footnote.comment || '').trim();
+    const audios = Array.isArray(footnote.audios) ? footnote.audios : [];
+    if (!body && !audios.length) continue;
+    const time = Math.max(Number(footnote.createdAt) || 0, Number(footnote.updatedAt) || 0);
+    if (time > 0) out += '\n_' + new Date(time).toLocaleString() + '_\n';
+    const quote = String(footnote.quote || '').trim();
+    if (quote) {
+      out += '\n';
+      for (const line of quote.split(/\r?\n/)) out += '> ' + line + '\n';
+    }
+    out += '\n' + body + '\n';
+    out += '\n' + footnoteMetadataComment(footnote) + '\n';
+  }
+  return out;
+}
+
+function parseFootnotesMarkdown(text) {
+  const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+  const sections = [];
+  let section = null;
+  let index = 0;
+  const isSection = (line) => /^##\s+/.test(line);
+  const isDate = (line) => /^_[^_].*_$/.test(String(line || '').trim());
+  const pathPattern = /^(?:File path|Путь к файлу|文件路径)\s*[:：]\s*(.*)$/i;
+  const documentMetaPattern = /^<!--\s*esp-document:\s*(\{.*\})\s*-->$/;
+  const metaPattern = /^<!--\s*esp-footnote:\s*(\{.*\})\s*-->$/;
+  const nextNonBlank = (from) => {
+    let cursor = from;
+    while (cursor < lines.length && lines[cursor].trim() === '') cursor++;
+    return cursor < lines.length ? lines[cursor] : '';
+  };
+  while (index < lines.length) {
+    const line = lines[index];
+    if (isSection(line)) {
+      section = {
+        name: line.replace(/^##\s+/, '').trim(),
+        path: '',
+        meta: null,
+        footnotes: [],
+      };
+      sections.push(section);
+      index++;
+      continue;
+    }
+    if (!section) {
+      index++;
+      continue;
+    }
+    const pathMatch = line.match(pathPattern);
+    if (pathMatch) {
+      section.path = pathMatch[1].trim();
+      index++;
+      continue;
+    }
+    const documentMetaMatch = line.trim().match(documentMetaPattern);
+    if (documentMetaMatch) {
+      try {
+        section.meta = JSON.parse(documentMetaMatch[1]);
+      } catch (error) {
+        section.meta = null;
+      }
+      index++;
+      continue;
+    }
+    if (isDate(line) && /^>\s?/.test(nextNonBlank(index + 1).trim())) {
+      const block = { date: line.trim().slice(1, -1), quote: '', comment: '', meta: null };
+      index++;
+      while (index < lines.length && lines[index].trim() === '') index++;
+      const quoteLines = [];
+      while (index < lines.length && /^>\s?/.test(lines[index])) {
+        quoteLines.push(lines[index].replace(/^>\s?/, ''));
+        index++;
+      }
+      block.quote = quoteLines.join('\n').trim();
+      const commentLines = [];
+      while (index < lines.length) {
+        const current = lines[index];
+        if (isSection(current)) break;
+        if (
+          isDate(current) &&
+          lines[index - 1] !== undefined &&
+          lines[index - 1].trim() === '' &&
+          /^>\s?/.test(nextNonBlank(index + 1).trim()) &&
+          commentLines.join('\n').trim().length > 0
+        ) {
+          break;
+        }
+        const metaMatch = current.trim().match(metaPattern);
+        if (metaMatch) {
+          try {
+            block.meta = JSON.parse(metaMatch[1]);
+          } catch (error) {
+            block.meta = null;
+          }
+          index++;
+          continue;
+        }
+        commentLines.push(current);
+        index++;
+      }
+      block.comment = commentLines.join('\n').trim();
+      section.footnotes.push(block);
+      continue;
+    }
+    index++;
+  }
+  return sections.filter((entry) => entry.footnotes.length);
+}
+
+function normalizeFootnotePath(path) {
+  return String(path || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+}
+
+function parseFootnoteDate(value) {
+  const text = String(value || '').trim();
+  if (!text) return 0;
+  const parsed = Date.parse(text);
+  if (Number.isFinite(parsed)) return parsed;
+  const match = text.match(
+    /^(\d{1,2})[./](\d{1,2})[./](\d{4})[,\s]+(\d{1,2}):(\d{2})/
+  );
+  if (match) {
+    return new Date(
+      Number(match[3]),
+      Number(match[2]) - 1,
+      Number(match[1]),
+      Number(match[4]),
+      Number(match[5])
+    ).getTime();
+  }
+  return 0;
+}
+
+const FOOTNOTE_KEYWORD_STOPWORDS = new Set(
+  (
+    'this that with from have were been they their them there these those ' +
+    'which while where when what your yours about into more some such only ' +
+    'than then also just very much many each every other another over under ' +
+    'document markdown plain text file files title heading paragraph ' +
+    'это как для что чтобы если когда который которая которые будет были ' +
+    'есть или при про над под без его она они мы вы ты был была было быть ' +
+    'документ файл файла файлы текст страница заметка'
+  ).split(/\s+/)
+);
+
+function footnotePathSegments(path) {
+  return String(path || '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter((segment) => segment && segment !== '.' && segment !== '..');
+}
+
+function extractFootnoteKeywords(text) {
+  const source = String(text || '').toLowerCase();
+  const tokens = source.match(/[\p{L}\p{N}]{4,}/gu) || [];
+  const counts = new Map();
+  for (const token of tokens) {
+    if (FOOTNOTE_KEYWORD_STOPWORDS.has(token) || /^\d+$/.test(token)) continue;
+    counts.set(token, (counts.get(token) || 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .sort((left, right) => {
+      if (right[1] !== left[1]) return right[1] - left[1];
+      if (right[0].length !== left[0].length) return right[0].length - left[0].length;
+      return left[0].localeCompare(right[0]);
+    })
+    .slice(0, 16)
+    .map(([word]) => word);
+}
+
+async function sha256TextFallback(text) {
+  try {
+    if (window.crypto && window.crypto.subtle && typeof TextEncoder !== 'undefined') {
+      const digest = await window.crypto.subtle.digest(
+        'SHA-256',
+        new TextEncoder().encode(String(text || ''))
+      );
+      return Array.from(new Uint8Array(digest))
+        .map((byte) => byte.toString(16).padStart(2, '0'))
+        .join('');
+    }
+  } catch (error) {
+    // Fall through to an empty hash when Web Crypto is unavailable.
+  }
+  return '';
+}
+
+async function currentFootnoteFingerprint() {
+  const path = state.docPath || state.draftPath || '';
+  const text = currentText();
+  try {
+    const result = await nativeRequest('footnotes-fingerprint', { path, text });
+    if (result && result.contentHash) {
+      return {
+        contentHash: String(result.contentHash),
+        textHash: String(result.textHash || result.contentHash),
+        hashAlgorithm: String(result.hashAlgorithm || 'sha256'),
+        hashSource: String(result.hashSource || 'text'),
+        size: Number(result.size) || text.length,
+      };
+    }
+  } catch (error) {
+    // Older shells: use Web Crypto for the editor text hash.
+  }
+  const textHash = await sha256TextFallback(text);
+  return {
+    contentHash: textHash,
+    textHash,
+    hashAlgorithm: 'sha256',
+    hashSource: 'text',
+    size: text.length,
+  };
+}
+
+function buildFootnoteDocumentMeta(fingerprint) {
+  const path = state.docPath || state.draftPath || '';
+  const segments = footnotePathSegments(path);
+  const fileName =
+    segments.length > 0
+      ? segments[segments.length - 1]
+      : String(state.docName || 'Untitled');
+  return {
+    name: String(state.docName || fileName || 'Untitled'),
+    fileName,
+    path,
+    pathSegments: segments.slice(-8),
+    contentHash: String((fingerprint && fingerprint.contentHash) || ''),
+    textHash: String((fingerprint && fingerprint.textHash) || ''),
+    hashAlgorithm: String((fingerprint && fingerprint.hashAlgorithm) || 'sha256'),
+    hashSource: String((fingerprint && fingerprint.hashSource) || 'text'),
+    size: Number(fingerprint && fingerprint.size) || 0,
+    keywords: extractFootnoteKeywords(currentText()),
+    footnotesCount: state.footnotes.length,
+  };
+}
+
+function normalizeFootnoteName(name) {
+  return String(name || '').trim().toLowerCase();
+}
+
+function footnoteDocumentScore(candidate, context) {
+  let score = 0;
+  const reasons = [];
+  const documentName = normalizeFootnoteName(
+    candidate.fileName || candidate.name || footnotePathSegments(candidate.path).pop()
+  );
+  const currentName = normalizeFootnoteName(context.fileName);
+  if (documentName && currentName) {
+    if (documentName === currentName) {
+      score += 60;
+      reasons.push('file name');
+    } else {
+      const documentStem = documentName.replace(/\.[^.]+$/, '');
+      const currentStem = currentName.replace(/\.[^.]+$/, '');
+      if (documentStem && documentStem === currentStem) {
+        score += 40;
+        reasons.push('file stem');
+      } else if (
+        documentStem.length >= 3 &&
+        currentStem.length >= 3 &&
+        (documentStem.includes(currentStem) || currentStem.includes(documentStem))
+      ) {
+        score += 14;
+        reasons.push('partial name');
+      }
+    }
+  }
+  const rawSegments = Array.isArray(candidate.pathSegments)
+    ? candidate.pathSegments
+    : footnotePathSegments(candidate.path);
+  const documentSegments = rawSegments.map((segment) => normalizeFootnoteName(segment)).filter(Boolean);
+  const currentSegments = context.pathSegments;
+  // Compare the directory tail only; the file name itself has its own score
+  // above, and documents are often renamed while their folders survive.
+  const documentDirectories = documentSegments.slice(
+    0,
+    Math.max(0, documentSegments.length - 1)
+  );
+  const currentDirectories = currentSegments.slice(
+    0,
+    Math.max(0, currentSegments.length - 1)
+  );
+  let suffix = 0;
+  const maxSegments = Math.min(documentDirectories.length, currentDirectories.length);
+  for (let index = 1; index <= maxSegments; index++) {
+    if (
+      documentDirectories[documentDirectories.length - index] ===
+      currentDirectories[currentDirectories.length - index]
+    ) {
+      suffix++;
+    } else {
+      break;
+    }
+  }
+  if (suffix > 0) {
+    score += suffix * 18;
+    reasons.push('path suffix ' + suffix);
+  }
+  const documentSegmentSet = new Set(
+    documentSegments.filter((segment) => segment.length >= 3 && !/^[a-z]:$/.test(segment))
+  );
+  const currentSegmentSet = new Set(
+    currentSegments.filter((segment) => segment.length >= 3 && !/^[a-z]:$/.test(segment))
+  );
+  const sharedSegments = Array.from(documentSegmentSet).filter(
+    (segment) =>
+      currentSegmentSet.has(segment) &&
+      segment !== documentSegments[documentSegments.length - 1]
+  );
+  if (sharedSegments.length) {
+    score += Math.min(sharedSegments.length, 5) * 5;
+    reasons.push('path parts ' + sharedSegments.length);
+  }
+  const keywords = Array.isArray(candidate.keywords)
+    ? Array.from(
+        new Set(
+          candidate.keywords
+            .map((keyword) => normalizeFootnoteName(keyword))
+            .filter(Boolean)
+        )
+      )
+    : [];
+  if (keywords.length && context.text) {
+    const haystack = context.text.toLowerCase();
+    let hits = 0;
+    for (const keyword of keywords) {
+      if (haystack.includes(keyword)) hits++;
+    }
+    if (hits > 0) {
+      score += Math.round(15 + (hits / keywords.length) * 40);
+      reasons.push('keywords ' + hits + '/' + keywords.length);
+    }
+  }
+  if (Number(candidate.size) > 0 && Number(context.size) > 0) {
+    const difference =
+      Math.abs(Number(candidate.size) - Number(context.size)) /
+      Math.max(Number(candidate.size), Number(context.size));
+    if (difference <= 0.03) {
+      score += 10;
+      reasons.push('size');
+    } else if (difference <= 0.15) {
+      score += 4;
+      reasons.push('size near');
+    }
+  }
+  return { score, reasons };
+}
+
+function chooseFootnoteDocument(candidates, context) {
+  if (!Array.isArray(candidates) || !candidates.length) return null;
+  const hashMatches = candidates.filter((candidate) => {
+    const contentHash = String(candidate.contentHash || '');
+    const textHash = String(candidate.textHash || '');
+    return (
+      (contentHash && contentHash === context.contentHash) ||
+      (textHash && textHash === context.textHash)
+    );
+  });
+  if (hashMatches.length) {
+    let best = hashMatches[0];
+    let bestScore = -Infinity;
+    for (const candidate of hashMatches) {
+      const scored = footnoteDocumentScore(candidate, context);
+      if (scored.score > bestScore) {
+        bestScore = scored.score;
+        best = candidate;
+      }
+    }
+    return { document: best, method: 'hash', score: bestScore, reasons: ['SHA-256 content hash'] };
+  }
+  const scored = candidates
+    .map((candidate) => ({
+      document: candidate,
+      ...footnoteDocumentScore(candidate, context),
+    }))
+    .sort((left, right) => right.score - left.score);
+  if (candidates.length === 1) {
+    return {
+      document: scored[0].document,
+      method: 'only',
+      score: scored[0].score,
+      reasons: scored[0].reasons,
+    };
+  }
+  const best = scored[0];
+  const runnerUp = scored[1];
+  if (best.score < 20) return null;
+  if (runnerUp && best.score - runnerUp.score < 5) return null;
+  return {
+    document: best.document,
+    method: 'heuristics',
+    score: best.score,
+    reasons: best.reasons,
+  };
+}
+
+function footnoteDraftFromMarkdownBlock(block) {
+  const meta = block.meta || {};
+  return {
+    id: meta.id || null,
+    quote: String(block.quote || '').trim(),
+    comment: String(block.comment || '').trim(),
+    audios: Array.isArray(meta.audios) ? meta.audios : [],
+    occurrence: meta.occurrence,
+    anchorBefore: meta.anchorBefore,
+    anchorAfter: meta.anchorAfter,
+    anchorRatio: meta.anchorRatio,
+    start: Number.isFinite(Number(meta.start)) ? Number(meta.start) : undefined,
+    end: Number.isFinite(Number(meta.end)) ? Number(meta.end) : undefined,
+    createdAt: Number(meta.createdAt) || 0,
+    updatedAt: Number(meta.updatedAt) || 0,
+    date: block.date || '',
+  };
+}
+
+async function exportFootnotes() {
+  if (!state.footnotes.length) {
+    showToast('There are no footnotes to export', 'error');
+    return;
+  }
+  const files = [];
+  const seen = new Set();
+  for (const footnote of state.footnotes) {
+    for (const audio of footnote.audios || []) {
+      if (!audio.file || seen.has(audio.file)) continue;
+      seen.add(audio.file);
+      try {
+        const entry = await footnoteAudioData(audio);
+        files.push({ file: audio.file, mime: audio.mime || entry.mime, data: entry.data });
+      } catch (error) {
+        // Export the text footnote even if one recording cannot be read.
+      }
+    }
+  }
+  const base = String(state.docName || 'Untitled').replace(/\.[^.]+$/, '');
+  try {
+    const fingerprint = await currentFootnoteFingerprint();
+    const documentMeta = buildFootnoteDocumentMeta(fingerprint);
+    const manifest = {
+      format: 'esp-footnotes',
+      version: 2,
+      createdAt: Date.now(),
+      hashAlgorithm: 'sha256',
+      documents: [
+        Object.assign({}, documentMeta, {
+          footnotes: footnotesForStorage(),
+        }),
+      ],
+      audio: files.map((file) => ({ file: file.file, mime: file.mime })),
+    };
+    const result = await nativeRequest(
+      'footnotes-export-request',
+      {
+        text: buildFootnotesMarkdown(documentMeta),
+        manifest,
+        files,
+        name: base + ' - Footnotes.zip',
+        title: 'Export footnotes archive',
+      },
+      120000
+    );
+    if (result.cancelled) return;
+    showToast('Exported ' + (result.name || 'footnotes zip'), 'success');
+  } catch (error) {
+    showToast('Could not export footnotes: ' + error.message, 'error');
+  }
+}
+
+async function importFootnotes() {
+  if (!currentFootnoteKey()) {
+    showToast('Save the document before importing footnotes', 'error');
+    return;
+  }
+  try {
+    const result = await nativeRequest('footnotes-import-request', {}, 120000);
+    if (result.cancelled) return;
+    const sections = parseFootnotesMarkdown(result.text || '');
+    const manifest =
+      result.manifest && typeof result.manifest === 'object' ? result.manifest : null;
+    const manifestDocuments =
+      manifest && Array.isArray(manifest.documents) ? manifest.documents : [];
+    const candidates = [];
+    if (manifestDocuments.length) {
+      for (const document of manifestDocuments) {
+        const meta = Object.assign({}, document);
+        const matchedSection =
+          sections.find((section) => {
+            const sectionMeta = section.meta || {};
+            if (meta.contentHash && sectionMeta.contentHash === meta.contentHash) {
+              return true;
+            }
+            if (meta.textHash && sectionMeta.textHash === meta.textHash) {
+              return true;
+            }
+            return (
+              meta.name &&
+              section.name === meta.name &&
+              (!meta.path ||
+                !section.path ||
+                normalizeFootnotePath(meta.path) === normalizeFootnotePath(section.path))
+            );
+          }) || (sections.length === 1 ? sections[0] : null);
+        let footnotes = Array.isArray(meta.footnotes) ? meta.footnotes.slice() : [];
+        if (!footnotes.length && matchedSection) {
+          footnotes = matchedSection.footnotes.map(footnoteDraftFromMarkdownBlock);
+        }
+        candidates.push(
+          Object.assign({}, meta, {
+            name: meta.name || (matchedSection && matchedSection.name) || '',
+            path: meta.path || (matchedSection && matchedSection.path) || '',
+            footnotes,
+          })
+        );
+      }
+    } else {
+      for (const section of sections) {
+        const meta = section.meta || {};
+        candidates.push(
+          Object.assign({}, meta, {
+            name: section.name || meta.name || '',
+            path: section.path || meta.path || '',
+            footnotes: section.footnotes.map(footnoteDraftFromMarkdownBlock),
+          })
+        );
+      }
+    }
+    if (!candidates.length) {
+      showToast('No footnotes found in the file', 'error');
+      return;
+    }
+    const fingerprint = await currentFootnoteFingerprint();
+    const currentPath = state.docPath || state.draftPath || '';
+    const currentSegments = footnotePathSegments(currentPath)
+      .map((segment) => normalizeFootnoteName(segment))
+      .filter(Boolean);
+    const currentFileName = currentSegments.length
+      ? currentSegments[currentSegments.length - 1]
+      : String(state.docName || '');
+    const choice = chooseFootnoteDocument(candidates, {
+      contentHash: fingerprint.contentHash,
+      textHash: fingerprint.textHash,
+      fileName: currentFileName,
+      pathSegments: currentSegments,
+      text: currentText(),
+      size: Number(fingerprint.size) || 0,
+    });
+    if (!choice) {
+      showToast(
+        'The archive contains footnotes for several documents; none matches the current document',
+        'error'
+      );
+      return;
+    }
+    const chosen = choice.document;
+    const audioByFile = new Map();
+    for (const entry of result.audioFiles || []) {
+      const name = String(entry.file || '');
+      if (!name) continue;
+      audioByFile.set(name, entry);
+      const base = footnotePathSegments(name).pop();
+      if (base) audioByFile.set(base, entry);
+    }
+    const quoteCounts = new Map();
+    const additions = [];
+    for (const raw of chosen.footnotes || []) {
+      const meta = raw || {};
+      const quote = String(meta.quote || '').trim();
+      const comment = String(meta.comment || '').trim();
+      const metaAudios = Array.isArray(meta.audios) ? meta.audios : [];
+      if (!quote && !comment && !metaAudios.length) continue;
+      let occurrence = Number.isFinite(Number(meta.occurrence)) ? Number(meta.occurrence) : null;
+      if (occurrence === null) occurrence = quoteCounts.get(quote) || 0;
+      quoteCounts.set(quote, Math.max(quoteCounts.get(quote) || 0, occurrence + 1));
+      const anchor = footnoteAnchorFor(quote, {
+        occurrence,
+        anchorBefore: meta.anchorBefore,
+        anchorAfter: meta.anchorAfter,
+        anchorRatio: meta.anchorRatio,
+        preferredStart:
+          Number.isFinite(Number(meta.start)) && Number(meta.start) >= 0
+            ? Number(meta.start)
+            : undefined,
+      });
+      const audios = [];
+      for (const audioMeta of metaAudios) {
+        const original =
+          audioByFile.get(String(audioMeta.file || '')) ||
+          audioByFile.get(footnotePathSegments(audioMeta.file).pop() || '');
+        if (!original) continue;
+        const newId = footnoteId('au');
+        let saved;
+        try {
+          saved = await nativeRequest('footnote-audio-save', {
+            id: newId,
+            mime: original.mime || audioMeta.mime || 'audio/mp4',
+            data: original.data,
+          });
+        } catch (error) {
+          continue;
+        }
+        audios.push({
+          id: newId,
+          file: saved.file,
+          mime: saved.mime || original.mime || audioMeta.mime || 'audio/mp4',
+          duration: Number(audioMeta.duration) || 0,
+          waveform: String(audioMeta.waveform || ''),
+          createdAt: Number(audioMeta.createdAt) || Date.now(),
+        });
+      }
+      let createdAt = Number(meta.createdAt) || 0;
+      if (!createdAt && meta.date) {
+        createdAt = parseFootnoteDate(meta.date) || 0;
+      }
+      if (!createdAt) createdAt = Date.now();
+      const updatedAt = Number(meta.updatedAt) || createdAt;
+      const id =
+        meta.id && !footnoteById(meta.id) && !additions.some((entry) => entry.id === meta.id)
+          ? String(meta.id)
+          : footnoteId('fn');
+      additions.push(
+        Object.assign({ id, quote, comment, audios, createdAt, updatedAt }, anchor)
+      );
+    }
+    if (!additions.length) {
+      showToast('No footnotes found in the file', 'error');
+      return;
+    }
+    state.footnotes = state.footnotes.concat(additions);
+    try {
+      await persistFootnotes();
+    } catch (error) {
+      state.footnotes = state.footnotes.filter(
+        (entry) => !additions.some((added) => added.id === entry.id)
+      );
+      throw error;
+    }
+    renderFootnotesPanel();
+    applyFootnoteMarkers();
+    setFootnotesPanelOpen(true);
+    const matchLabel =
+      choice.method === 'hash'
+        ? ' (SHA-256 match)'
+        : choice.method === 'heuristics' && choice.reasons && choice.reasons.length
+          ? ' (' + choice.reasons.slice(0, 2).join(', ') + ')'
+          : '';
+    showToast(
+      'Imported ' +
+        additions.length +
+        (additions.length === 1 ? ' footnote' : ' footnotes') +
+        ' from ' +
+        (chosen.name || chosen.fileName || 'archive') +
+        matchLabel,
+      'success'
+    );
+  } catch (error) {
+    showToast('Could not import footnotes: ' + error.message, 'error');
   }
 }
 
@@ -8280,7 +10165,7 @@ function editorSearchAvailable() {
     state.hasDoc &&
     editor &&
     state.mode !== 'preview' &&
-    state.kind !== 'code' &&
+    !isCodeViewKind(state.kind) &&
     state.kind !== 'binary'
   );
 }
@@ -8824,6 +10709,7 @@ function setupImageControls() {
  * ------------------------------------------------------------------ */
 let statsTimer = null;
 function updateStats() {
+  syncDocTypeControl();
   updateStatsBase();
   updateImageStatus();
 }
@@ -8866,7 +10752,7 @@ function updateStatsBase() {
     dom.statusRead.textContent = 'HTML';
     return;
   }
-  if (state.kind === 'code') {
+  if (isCodeViewKind(state.kind)) {
     const text = currentText();
     const trimmed = text.trim();
     const words = trimmed ? trimmed.split(/\s+/).length : 0;
@@ -8877,7 +10763,7 @@ function updateStatsBase() {
       ' · ' +
       formatCount(lines) +
       (lines === 1 ? ' line' : ' lines');
-    dom.statusRead.textContent = '';
+    dom.statusRead.textContent = state.kind === 'text' ? 'Plain text' : '';
     return;
   }
   if (state.kind === 'dot') {
@@ -9073,11 +10959,11 @@ function hideDocumentLoading(load) {
 }
 
 function codeText() {
-  return state.kind === 'code' && dom.codeInput ? dom.codeInput.value : '';
+  return isCodeViewKind(state.kind) && dom.codeInput ? dom.codeInput.value : '';
 }
 
 function currentText() {
-  return state.kind === 'code' ? codeText() : (editor ? editor.getValue() : '');
+  return isCodeViewKind(state.kind) ? codeText() : (editor ? editor.getValue() : '');
 }
 
 function codeLineCount(text) {
@@ -9180,7 +11066,7 @@ function codeCaretBox() {
 // Keep the native caret inside the visible part of the shared scroller. The
 // gutter is sticky, so its width is excluded when revealing horizontally.
 function revealCodeCaret() {
-  if (state.kind !== 'code' || !dom.codeScroll || !dom.codeInput) return;
+  if (!isCodeViewKind(state.kind) || !dom.codeScroll || !dom.codeInput) return;
   if (document.activeElement !== dom.codeInput) return;
   const box = codeCaretBox();
   if (!box) return;
@@ -9293,7 +11179,7 @@ function scheduleCodeHighlight() {
 function applyCodeWrap() {
   document.body.classList.toggle(
     'code-wrap-on',
-    state.kind === 'code' && !!state.codeWrap
+    isCodeViewKind(state.kind) && !!state.codeWrap
   );
   renderCodeHighlight();
   scheduleRevealCodeCaret();
@@ -9362,12 +11248,16 @@ function handleCodeKeydown(event) {
 
 function updateCodeControls() {
   const isCode = state.kind === 'code';
-  if (dom.codeEditor) dom.codeEditor.hidden = !isCode;
-  document.body.classList.toggle('code-wrap-on', isCode && !!state.codeWrap);
-  if (dom.codeEncodingWrap) dom.codeEncodingWrap.hidden = !isCode;
+  const isTextView = state.kind === 'text';
+  const isCodeView = isCode || isTextView;
+  if (dom.codeEditor) dom.codeEditor.hidden = !isCodeView;
+  document.body.classList.toggle('code-wrap-on', isCodeView && !!state.codeWrap);
+  if (dom.codeEncodingWrap) dom.codeEncodingWrap.hidden = !isCodeView;
   if (dom.codeLanguageWrap) dom.codeLanguageWrap.hidden = !isCode;
-  if (!isCode) {
+  if (!isCodeView) {
     setEncodingMenuOpen(false);
+  }
+  if (!isCode) {
     setCodeLanguageMenuOpen(false);
   }
   syncEncodingMenu();
@@ -9379,16 +11269,16 @@ function updateCodeControls() {
   if (dom.jqBtn) dom.jqBtn.hidden = !isJson;
   if (!isJson) closeJqPanel();
   if (dom.codeWrap) {
-    dom.codeWrap.hidden = !isCode;
+    dom.codeWrap.hidden = !isCodeView;
     dom.codeWrap.setAttribute('aria-pressed', String(!!state.codeWrap));
     dom.codeWrap.classList.toggle('is-active', !!state.codeWrap);
   }
   if (dom.codeWhitespace) {
-    dom.codeWhitespace.hidden = !isCode;
+    dom.codeWhitespace.hidden = !isCodeView;
     dom.codeWhitespace.setAttribute('aria-pressed', String(!!state.codeWhitespace));
     dom.codeWhitespace.classList.toggle('is-active', !!state.codeWhitespace);
   }
-  if (dom.codeSep) dom.codeSep.hidden = !isCode;
+  if (dom.codeSep) dom.codeSep.hidden = !isCodeView;
 }
 
 function syncCodeLanguageMenu() {
@@ -9440,6 +11330,41 @@ function setCodeLanguage(language) {
   if (state.kind === 'code') setDocumentKind('code');
   syncCodeLanguageMenu();
   updateStats();
+}
+
+const DOC_TYPE_OPTIONS = ['markdown', 'text', 'html', 'csv', 'todo', 'dot'];
+
+// The document type is editable only while a new document is still backed by
+// its extensionless draft. Saved files take their type from the extension.
+function syncDocTypeControl() {
+  if (!dom.docTypeWrap || !dom.statusRead) return;
+  const available = state.hasDoc && state.kind !== 'code';
+  dom.docTypeWrap.hidden = !available;
+  const selectable =
+    available && !state.docPath && DOC_TYPE_OPTIONS.includes(state.kind);
+  dom.statusRead.disabled = !selectable;
+  dom.statusRead.title = selectable
+    ? 'Document type — you can change it until the file is saved'
+    : 'Document type';
+  if (!selectable) setDocTypeMenuOpen(false);
+  if (dom.docTypeMenu) {
+    dom.docTypeMenu.querySelectorAll('[data-doc-kind]').forEach((button) => {
+      button.setAttribute(
+        'aria-selected',
+        String(button.dataset.docKind === state.kind)
+      );
+    });
+  }
+}
+
+function setDocTypeMenuOpen(open) {
+  if (!dom.docTypeMenu) return;
+  const canOpen = !!open && !!dom.statusRead && !dom.statusRead.disabled;
+  dom.docTypeMenu.hidden = !canOpen;
+  if (dom.statusRead) {
+    dom.statusRead.setAttribute('aria-expanded', String(canOpen));
+  }
+  if (canOpen) positionStatusMenu(dom.docTypeMenu, dom.docTypeWrap);
 }
 
 function syncEncodingMenu() {
@@ -9543,11 +11468,13 @@ function setDocumentKind(kind) {
           ? 'dot'
           : kind === 'code'
             ? 'code'
-            : kind === 'binary'
-              ? 'binary'
-              : kind === 'html'
-                ? 'html'
-                : 'markdown';
+            : kind === 'text'
+              ? 'text'
+              : kind === 'binary'
+                ? 'binary'
+                : kind === 'html'
+                  ? 'html'
+                  : 'markdown';
   state.kind = next;
   invalidatePreviewSourceAnchors();
   if (next !== 'markdown') {
@@ -9559,13 +11486,15 @@ function setDocumentKind(kind) {
   const isTodo = next === 'todo';
   const isDot = next === 'dot';
   const isCode = next === 'code';
+  const isText = next === 'text';
+  const isCodeView = isCode || isText;
   const isBinary = next === 'binary';
   const isHtml = next === 'html';
   if (!isHtml) state.runScripts = false;
   if (next !== 'markdown' && state.previewSearch && state.previewSearch.open) {
     closePreviewSearch();
   }
-  if ((isCode || isBinary) && state.editorSearch && state.editorSearch.open) {
+  if ((isCodeView || isBinary) && state.editorSearch && state.editorSearch.open) {
     closeEditorSearch();
   }
   if (next !== 'binary' && dom.byteEditor && !dom.byteEditor.hidden) {
@@ -9592,6 +11521,7 @@ function setDocumentKind(kind) {
   document.body.classList.toggle('document-todo', isTodo);
   document.body.classList.toggle('document-dot', isDot);
   document.body.classList.toggle('document-code', isCode);
+  document.body.classList.toggle('document-text', isText);
   document.body.classList.toggle('document-binary', isBinary);
   document.body.classList.toggle('document-image', !!state.image);
   document.body.classList.toggle('document-html', isHtml);
@@ -9601,7 +11531,7 @@ function setDocumentKind(kind) {
   }
 
   if (editor) {
-    if (!isCode) {
+    if (!isCodeView) {
       editor.setOption(
         'mode',
         next === 'markdown' ? MARKDOWN_MODE : next === 'html' ? HTML_MODE : null
@@ -9626,8 +11556,8 @@ function setDocumentKind(kind) {
     }
     editor.refresh();
   }
-  if (dom.codeEditor) dom.codeEditor.hidden = !isCode;
-  document.body.classList.toggle('code-wrap-on', isCode && !!state.codeWrap);
+  if (dom.codeEditor) dom.codeEditor.hidden = !isCodeView;
+  document.body.classList.toggle('code-wrap-on', isCodeView && !!state.codeWrap);
 
   if (dom.csvSettingsBtn) dom.csvSettingsBtn.hidden = !isCsv;
   syncCsvFilterButton();
@@ -9643,7 +11573,7 @@ function setDocumentKind(kind) {
   if (!isDot) closeDotPanels();
   syncDotControls();
   updateCodeControls();
-  if (isCode) {
+  if (isCodeView) {
     renderCodeHighlight();
     ensureCodeHighlighter();
   }
@@ -9652,9 +11582,38 @@ function setDocumentKind(kind) {
   updateStats();
 }
 
+// Live type switches can cross between the CodeMirror editor and the
+// line-numbered text/code editor. Move the current text across and restore a
+// sensible view mode; loadDocument has its own content and mode pipeline.
+function switchDocumentKind(kind) {
+  const previousKind = state.kind;
+  const previousCodeView = isCodeViewKind(previousKind);
+  const nextCodeView = isCodeViewKind(kind);
+  const text = previousCodeView !== nextCodeView ? currentText() : null;
+  if (kind === 'text') state.codeLanguage = 'text';
+  setDocumentKind(kind);
+  if (text !== null) {
+    if (nextCodeView) {
+      setCodeValue(text, false, null, 0);
+    } else if (editor) {
+      editor.setValue(text);
+      editor.clearHistory();
+    }
+  }
+  if (nextCodeView && !previousCodeView) {
+    state.modeBeforeCode = state.mode;
+    applyMode('edit', { persist: false, notify: false });
+  } else if (!nextCodeView && previousCodeView && state.modeBeforeCode) {
+    const restore = state.modeBeforeCode;
+    state.modeBeforeCode = null;
+    applyMode(restore, { persist: false, notify: false });
+  }
+  updateStats();
+}
+
 function updateCursor() {
   if (!dom.statusPos) return;
-  if (state.kind === 'code' && dom.codeInput) {
+  if (isCodeViewKind(state.kind) && dom.codeInput) {
     const position = codeCursorFromInput();
     dom.statusPos.textContent = `Ln ${position.line + 1}, Col ${position.ch + 1}`;
     return;
@@ -10680,7 +12639,7 @@ function applyMode(mode, opts) {
   const options = opts || {};
   if (!['edit', 'split', 'preview'].includes(mode)) mode = 'split';
   if (!state.image) {
-    if (state.kind === 'code') mode = 'edit';
+    if (isCodeViewKind(state.kind)) mode = 'edit';
     else if (state.kind === 'binary') mode = 'preview';
   }
   if (mode === 'edit' && state.previewSearch && state.previewSearch.open) {
@@ -10697,7 +12656,7 @@ function applyMode(mode, opts) {
   if (options.persist !== false) store(STORE.mode, mode);
 
   window.requestAnimationFrame(() => {
-    if (editor && state.kind !== 'code') editor.refresh();
+    if (editor && !isCodeViewKind(state.kind)) editor.refresh();
     if (state.image && state.kind === 'binary') {
       if (mode === 'preview') {
         if (state.binaryObserver) {
@@ -10718,10 +12677,10 @@ function applyMode(mode, opts) {
         if (mode !== 'edit') dom.previewPane.focus();
         else if (state.kind === 'binary' && state.binaryDom && state.binaryDom.scroll) {
           state.binaryDom.scroll.focus({ preventScroll: true });
-        } else if (state.kind === 'code' && dom.codeInput) {
+        } else if (isCodeViewKind(state.kind) && dom.codeInput) {
           dom.codeInput.focus();
         }
-      } else if (state.kind === 'code' && dom.codeInput) dom.codeInput.focus();
+      } else if (isCodeViewKind(state.kind) && dom.codeInput) dom.codeInput.focus();
       else if (mode === 'preview') dom.previewPane.focus();
       else if (editor) editor.focus();
     }
@@ -12158,7 +14117,7 @@ function applyFontSettings() {
   root.setProperty('--preview-font', previewFontStack());
   root.setProperty('--preview-size', state.previewFontSize + 'px');
   if (editor) editor.refresh();
-  if (state.kind === 'code') {
+  if (isCodeViewKind(state.kind)) {
     renderCodeHighlight();
     scheduleRevealCodeCaret();
   }
@@ -12309,6 +14268,8 @@ function closeOverlays() {
   closeNewDocumentPicker();
   closeRecentDialog();
   closeDotPanels();
+  closeFootnoteEditor();
+  closeFootnotePopup();
 
   if (hadViewer) {
     endViewerDrag(null);
@@ -12578,7 +14539,7 @@ function setupCsvSettings() {
 function setupCodeControls() {
   if (dom.codeInput) {
     dom.codeInput.addEventListener('input', () => {
-      if (state.kind !== 'code') return;
+      if (!isCodeViewKind(state.kind)) return;
       state.rev++;
       scheduleDirtyCheck();
       clearTimeout(statsTimer);
@@ -12694,6 +14655,89 @@ function setupCodeControls() {
   }
 
   updateCodeControls();
+}
+
+/* ------------------------------------------------------------------ *
+ * Document type in the status bar
+ * ------------------------------------------------------------------ */
+function setupDocTypeControl() {
+  if (dom.statusRead) {
+    dom.statusRead.addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (dom.statusRead.disabled) return;
+      setDocTypeMenuOpen(dom.docTypeMenu.hidden);
+    });
+  }
+  if (!dom.docTypeMenu) return;
+  dom.docTypeMenu.addEventListener('click', (event) => {
+    const item = event.target.closest('[data-doc-kind]');
+    if (!item) return;
+    const kind = item.dataset.docKind;
+    setDocTypeMenuOpen(false);
+    if (!kind || kind === state.kind) return;
+    native.send('set-kind', { kind });
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (dom.docTypeMenu.hidden) return;
+    if (dom.docTypeWrap && dom.docTypeWrap.contains(event.target)) return;
+    setDocTypeMenuOpen(false);
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || dom.docTypeMenu.hidden) return;
+    event.preventDefault();
+    setDocTypeMenuOpen(false);
+    if (dom.statusRead) dom.statusRead.focus();
+  });
+}
+
+function setupFootnotes() {
+  if (dom.footnotesBtn) {
+    dom.footnotesBtn.addEventListener('click', () => {
+      setFootnotesPanelOpen(!state.footnotePanelOpen);
+    });
+  }
+  if (dom.footnotesClose) {
+    dom.footnotesClose.addEventListener('click', () => setFootnotesPanelOpen(false));
+  }
+  if (dom.footnotesAdd) {
+    dom.footnotesAdd.addEventListener('mousedown', (event) => event.preventDefault());
+    dom.footnotesAdd.addEventListener('click', openNewFootnoteEditor);
+  }
+  if (dom.footnotesImport) dom.footnotesImport.addEventListener('click', importFootnotes);
+  if (dom.footnotesExport) dom.footnotesExport.addEventListener('click', exportFootnotes);
+  if (dom.footnoteRecord) dom.footnoteRecord.addEventListener('click', toggleFootnoteRecording);
+  if (dom.footnoteSave) dom.footnoteSave.addEventListener('click', saveFootnoteEditor);
+  if (dom.footnoteCancel) dom.footnoteCancel.addEventListener('click', closeFootnoteEditor);
+  if (dom.footnoteDelete) dom.footnoteDelete.addEventListener('click', deleteFootnoteFromEditor);
+  if (dom.footnoteOverlay) {
+    dom.footnoteOverlay.addEventListener('click', (event) => {
+      if (event.target === dom.footnoteOverlay) closeFootnoteEditor();
+    });
+  }
+  if (dom.preview) {
+    dom.preview.addEventListener('click', (event) => {
+      const target = event.target.closest &&
+        event.target.closest('.footnote-marker, .footnote-highlight');
+      if (!target || !dom.preview.contains(target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const id = target.dataset.footnoteId;
+      if (id) openFootnotePopup(id, target);
+    }, true);
+  }
+  document.addEventListener('pointerdown', (event) => {
+    const popup = document.getElementById('footnote-popup');
+    if (!popup || popup.contains(event.target)) return;
+    if (event.target.closest && event.target.closest('.footnote-marker, .footnote-highlight')) {
+      return;
+    }
+    closeFootnotePopup();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && document.getElementById('footnote-popup')) {
+      closeFootnotePopup();
+    }
+  });
 }
 
 /* ------------------------------------------------------------------ *
@@ -13334,10 +15378,18 @@ function showWelcomeScreen() {
   }
   document.body.classList.remove('booting');
   document.body.classList.add('empty');
+  closeFootnoteEditor();
+  closeFootnotePopup();
+  state.footnotes = [];
+  state.footnoteKey = null;
+  state.footnoteLoadedFor = null;
+  renderFootnotesPanel();
+  applyFootnoteMarkers();
   updateStatusDocName();
   dom.welcome.hidden = false;
-  if (dom.openWelcome) {
-    setTimeout(() => { if (!state.hasDoc) dom.openWelcome.focus(); }, 30);
+  if (dom.newWelcome || dom.openWelcome) {
+    const primary = dom.newWelcome || dom.openWelcome;
+    setTimeout(() => { if (!state.hasDoc) primary.focus(); }, 30);
   }
 }
 
@@ -13367,7 +15419,7 @@ function activeUndoEditor() {
 }
 
 function undoDocument() {
-  if (state.kind === 'code' && dom.codeInput) {
+  if (isCodeViewKind(state.kind) && dom.codeInput) {
     dom.codeInput.focus();
     document.execCommand('undo');
     return;
@@ -13388,7 +15440,7 @@ function undoDocument() {
 }
 
 function redoDocument() {
-  if (state.kind === 'code' && dom.codeInput) {
+  if (isCodeViewKind(state.kind) && dom.codeInput) {
     dom.codeInput.focus();
     document.execCommand('redo');
     return;
@@ -13634,6 +15686,7 @@ window.mdtool = {
       data.projectRoot || (state.project ? state.project.root : '') || '';
     state.baseHref = data.baseHref || state.cwdHref || '';
     dom.base.href = state.baseHref;
+    loadFootnotesForCurrentDocument(true);
     const kind =
       data.kind === 'csv'
         ? 'csv'
@@ -13643,11 +15696,13 @@ window.mdtool = {
             ? 'dot'
             : data.kind === 'code'
               ? 'code'
-              : data.kind === 'binary'
-                ? 'binary'
-                : data.kind === 'html'
-                  ? 'html'
-                  : 'markdown';
+              : data.kind === 'text'
+                ? 'text'
+                : data.kind === 'binary'
+                  ? 'binary'
+                  : data.kind === 'html'
+                    ? 'html'
+                    : 'markdown';
     state.codeLanguage = data.language || 'text';
     state.codeEncoding = data.encoding || 'utf-8';
     const previousImage = state.image;
@@ -13680,7 +15735,7 @@ window.mdtool = {
       state.binaryLoading = false;
     }
     const previousKind = state.kind;
-    if (kind === 'code' && previousKind !== 'code' && !state.image) {
+    if (isCodeViewKind(kind) && !isCodeViewKind(previousKind) && !state.image) {
       state.modeBeforeCode = state.mode;
     }
     if (!preserve) state.todoDraft = '';
@@ -13691,19 +15746,19 @@ window.mdtool = {
     setDocumentKind(kind);
     if (state.image) {
       state.modeBeforeCode = null;
-      const openedAsText = previousKind === 'binary' && kind === 'code';
+      const openedAsText = previousKind === 'binary' && isCodeViewKind(kind);
       const nextMode = openedAsText
         ? 'edit'
         : preserve || sameImage
           ? state.mode
           : 'preview';
       applyMode(nextMode, { persist: false, notify: false });
-    } else if (kind === 'code') {
+    } else if (isCodeViewKind(kind)) {
       applyMode('edit', { persist: false, notify: false });
     } else if (kind === 'binary') {
       state.modeBeforeCode = null;
       applyMode('preview', { persist: false, notify: false });
-    } else if (previousKind === 'code' && state.modeBeforeCode) {
+    } else if (isCodeViewKind(previousKind) && state.modeBeforeCode) {
       const restore = state.modeBeforeCode;
       state.modeBeforeCode = null;
       applyMode(restore, { persist: false, notify: false });
@@ -13715,7 +15770,7 @@ window.mdtool = {
     dom.banner.hidden = true;
 
     const content = data.content == null ? '' : data.content;
-    if (kind === 'code') {
+    if (isCodeViewKind(kind)) {
       setCodeValue(content, preserve, oldCodeSelection, oldCodeScroll);
     } else {
       clearDiagnosticMarks();
@@ -13738,7 +15793,7 @@ window.mdtool = {
     if (kind === 'markdown') scheduleMarkdownDiagnostics(0);
 
     if (preserve) {
-      if (kind !== 'code') {
+      if (!isCodeViewKind(kind)) {
         if (oldCursor) editor.setCursor(oldCursor);
         state.pendingPreviewScroll = oldPreviewTop;
         window.requestAnimationFrame(() => {
@@ -13749,7 +15804,7 @@ window.mdtool = {
     } else {
       state.resetScroll = true;
       state.pendingPreviewScroll = null;
-      if (kind === 'code') {
+      if (isCodeViewKind(kind)) {
         if (dom.codeInput) {
           dom.codeInput.selectionStart = 0;
           dom.codeInput.selectionEnd = 0;
@@ -13768,13 +15823,13 @@ window.mdtool = {
 
     updateCursor();
     renderBreadcrumbs();
-    if ((state.image || kind !== 'code') && state.mode !== 'edit') scheduleRender(true);
+    if ((state.image || !isCodeViewKind(kind)) && state.mode !== 'edit') scheduleRender(true);
 
     sendUiState();
     native.send('changed', { dirty: state.dirty });
 
     window.requestAnimationFrame(() => {
-      if (kind === 'code') {
+      if (isCodeViewKind(kind)) {
         renderCodeHighlight();
         ensureCodeHighlighter().then(() => {
           window.requestAnimationFrame(() => hideDocumentLoading(load));
@@ -13820,6 +15875,7 @@ window.mdtool = {
   markSaved(payload) {
     const data = payload || {};
     const oldPath = state.docPath;
+    const oldFootnoteKey = state.docPath || state.draftPath || null;
     // savedText is exactly what reached disk. If the user typed while the save
     // was in flight, the editor is newer and stays dirty, so autosave can catch
     // up with another pass.
@@ -13839,9 +15895,11 @@ window.mdtool = {
             ? 'dot'
             : data.kind === 'code'
               ? 'code'
-              : data.kind === 'html'
-                ? 'html'
-                : (data.kind === 'markdown' ? 'markdown' : state.kind);
+              : data.kind === 'text'
+                ? 'text'
+                : data.kind === 'html'
+                  ? 'html'
+                  : (data.kind === 'markdown' ? 'markdown' : state.kind);
     const kindChanged = nextKind !== state.kind;
     if (data.encoding) {
       state.codeEncoding = data.encoding;
@@ -13859,6 +15917,30 @@ window.mdtool = {
         dom.base.href = data.baseHref;
       }
     }
+    const newFootnoteKey = state.docPath || state.draftPath || null;
+    if (
+      newFootnoteKey &&
+      oldFootnoteKey !== newFootnoteKey &&
+      (oldFootnoteKey || state.footnotes.length)
+    ) {
+      state.footnoteKey = newFootnoteKey;
+      state.footnoteLoadedFor = null;
+      state.footnotes = [];
+      renderFootnotesPanel();
+      applyFootnoteMarkers();
+      nativeRequest('footnotes-move', {
+        from: oldFootnoteKey || '',
+        to: newFootnoteKey,
+      })
+        .then(() => {
+          if (currentFootnoteKey() === newFootnoteKey) {
+            loadFootnotesForCurrentDocument(true);
+          }
+        })
+        .catch((error) => {
+          showToast('Could not move footnotes: ' + error.message, 'error');
+        });
+    }
     if (Object.prototype.hasOwnProperty.call(data, 'image')) {
       state.image = imageFromPayload(data.image);
       state.imageSize = null;
@@ -13875,7 +15957,7 @@ window.mdtool = {
     renderBreadcrumbs();
 
     if (kindChanged) {
-      setDocumentKind(nextKind);
+      switchDocumentKind(nextKind);
     } else if (data.path && data.path !== oldPath && state.kind === 'csv') {
       state.csvSort = null;
       clearCsvFilters();
@@ -13901,6 +15983,26 @@ window.mdtool = {
       updateStats();
       scheduleRender(true);
     }
+  },
+
+  kindChanged(payload) {
+    const data = payload || {};
+    if (!state.hasDoc || state.docPath) return;
+    if (!DOC_TYPE_OPTIONS.includes(data.kind)) return;
+    const changed = data.kind !== state.kind;
+    if (data.name) state.docName = data.name;
+    if (data.language) state.codeLanguage = data.language;
+    if (changed) {
+      switchDocumentKind(data.kind);
+      if (data.kind === 'markdown') scheduleMarkdownDiagnostics(0);
+      scheduleRender(true);
+    }
+    updateDirtyUI();
+    updateStats();
+  },
+
+  footnoteResult(payload) {
+    settleNativeRequest(payload);
   },
 
   getContent(forSave) {
@@ -13958,7 +16060,7 @@ window.mdtool = {
   },
 
   selectAll() {
-    if (state.kind === 'code' && dom.codeInput) {
+    if (isCodeViewKind(state.kind) && dom.codeInput) {
       dom.codeInput.focus();
       dom.codeInput.select();
       return;
@@ -14010,7 +16112,7 @@ window.mdtool = {
       showToast('There is no document to export', 'error');
       return;
     }
-    if (state.kind === 'code') {
+    if (isCodeViewKind(state.kind)) {
       showToast('Code files cannot be exported as HTML', 'error');
       return;
     }
@@ -14117,7 +16219,7 @@ window.mdtool = {
   },
 
   focusEditor() {
-    if (state.kind === 'code' && dom.codeInput) {
+    if (isCodeViewKind(state.kind) && dom.codeInput) {
       dom.codeInput.focus();
     } else if (editor) {
       editor.focus();
@@ -14305,6 +16407,16 @@ function setupKeyboard() {
         closeDotPanels();
         return;
       }
+      if (dom.footnoteOverlay && !dom.footnoteOverlay.hidden) {
+        event.preventDefault();
+        closeFootnoteEditor();
+        return;
+      }
+      if (document.getElementById('footnote-popup')) {
+        event.preventDefault();
+        closeFootnotePopup();
+        return;
+      }
       if (dom.newDocOverlay && !dom.newDocOverlay.hidden) {
         event.preventDefault();
         closeNewDocumentPicker();
@@ -14345,7 +16457,28 @@ function setupKeyboard() {
 function cacheDom() {
   dom.base = document.getElementById('base');
   dom.welcome = document.getElementById('welcome');
+  dom.newWelcome = document.getElementById('new-welcome');
   dom.openWelcome = document.getElementById('open-welcome');
+  dom.footnotesBtn = document.getElementById('footnotes-btn');
+  dom.footnotesCount = document.getElementById('footnotes-count');
+  dom.footnotesPanel = document.getElementById('footnotes-panel');
+  dom.footnotesCountLabel = document.getElementById('footnotes-count-label');
+  dom.footnotesClose = document.getElementById('footnotes-close');
+  dom.footnotesAdd = document.getElementById('footnotes-add');
+  dom.footnotesImport = document.getElementById('footnotes-import');
+  dom.footnotesExport = document.getElementById('footnotes-export');
+  dom.footnotesList = document.getElementById('footnotes-list');
+  dom.footnoteOverlay = document.getElementById('footnote-overlay');
+  dom.footnoteTitle = document.getElementById('footnote-title');
+  dom.footnoteQuoteInput = document.getElementById('footnote-quote-input');
+  dom.footnoteTextInput = document.getElementById('footnote-text-input');
+  dom.footnoteRecord = document.getElementById('footnote-record');
+  dom.footnoteRecordTime = document.getElementById('footnote-record-time');
+  dom.footnoteRecordWaveform = document.getElementById('footnote-record-waveform');
+  dom.footnoteAudioList = document.getElementById('footnote-audio-list');
+  dom.footnoteDelete = document.getElementById('footnote-delete');
+  dom.footnoteCancel = document.getElementById('footnote-cancel');
+  dom.footnoteSave = document.getElementById('footnote-save');
   dom.recentsBlock = document.getElementById('recents-block');
   dom.recentList = document.getElementById('recent-list');
   dom.banner = document.getElementById('banner');
@@ -14387,6 +16520,8 @@ function cacheDom() {
   dom.statusDirty = document.getElementById('status-dirty');
   dom.statusStats = document.getElementById('status-stats');
   dom.statusRead = document.getElementById('status-read');
+  dom.docTypeWrap = document.getElementById('doc-type-wrap');
+  dom.docTypeMenu = document.getElementById('doc-type-menu');
   dom.codeLanguage = document.getElementById('code-language');
   dom.codeLanguageWrap = document.getElementById('code-language-wrap');
   dom.codeLanguageLabel = document.getElementById('code-language-label');
@@ -14531,6 +16666,8 @@ function boot() {
   setupChrome();
   setupCsvSettings();
   setupCodeControls();
+  setupDocTypeControl();
+  setupFootnotes();
   setupCompanion();
   setupBinaryControls();
   setupImageControls();
@@ -14551,7 +16688,13 @@ function boot() {
   updateStats();
   updateCursor();
   updateDirtyUI();
+  renderFootnotesPanel();
 
+  if (dom.newWelcome) {
+    dom.newWelcome.addEventListener('click', () => {
+      native.send('new-request', { kind: 'markdown' });
+    });
+  }
   dom.openWelcome.addEventListener('click', () => native.send('open-request'));
   if (dom.openFolder) {
     dom.openFolder.addEventListener('click', () => native.send('open-folder-request'));
@@ -14611,6 +16754,13 @@ function boot() {
     parseTodoTask,
     serializeTodoTask,
     parseTodoSource,
+    parseFootnotesMarkdown,
+    buildFootnotesMarkdown,
+    chooseFootnoteDocument,
+    extractFootnoteKeywords,
+    loadFootnotesForCurrentDocument,
+    applyFootnoteMarkers,
+    openNewFootnoteEditor,
     get dotNetwork() { return dotNetwork; },
     get dotCurrent() { return dotCurrent; },
   };

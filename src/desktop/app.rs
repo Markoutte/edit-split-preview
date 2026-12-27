@@ -667,6 +667,9 @@ impl App {
             None if tab.has_doc => match tab.untitled_kind {
                 "csv" => "Unsaved CSV document",
                 "todo" => "Unsaved todo.txt document",
+                "dot" => "Unsaved Graphviz DOT document",
+                "html" => "Unsaved HTML document",
+                "text" => "Unsaved plain text document",
                 _ => "Unsaved Markdown document",
             }
             .to_string(),
@@ -728,7 +731,7 @@ impl App {
             .is_some();
         let code_doc = self
             .active_tab()
-            .map(|tab| tab.kind == "code" || tab.kind == "binary")
+            .map(|tab| tab.kind == "code" || tab.kind == "text" || tab.kind == "binary")
             .unwrap_or(false);
         backend::window_set_mode_visible(self.win, !code_doc || image_doc);
         self.update_title();
@@ -1370,7 +1373,7 @@ impl App {
         let rich = files::is_todoish(&path)
             || files::is_dotish(&path)
             || files::is_csvish(&path)
-            || files::is_markdown_source(&path)
+            || files::is_markdownish(&path)
             || files::is_htmlish(&path);
         let kind = if rich {
             files::OpenKind::Auto
@@ -1564,14 +1567,59 @@ impl App {
         self.add_tab(None, true, false);
     }
 
+    /// Change the type of an unsaved document from the status bar. Only the
+    /// document with a draft (no real path yet) can change type; once a file
+    /// is saved its extension determines the type.
+    fn set_untitled_kind(&mut self, id: u64, kind: &'static str) {
+        let changed = match self.tab_mut(id) {
+            Some(tab) if tab.has_doc && tab.path.is_none() && tab.kind != kind => {
+                tab.kind = kind;
+                tab.untitled_kind = kind;
+                tab.language = "text";
+                true
+            }
+            _ => false,
+        };
+        if !changed {
+            return;
+        }
+        self.update_tab_label(id);
+        if self.active == id {
+            self.update_chrome();
+        }
+        self.save_session();
+        if self.project.is_some() && self.active != id {
+            return;
+        }
+        self.js_call(
+            id,
+            "kindChanged",
+            Some(json!({
+                "kind": kind,
+                "name": files::default_untitled_name(kind),
+                "language": "text",
+            })),
+        );
+    }
+
     fn restore_session(&mut self) {
         let restored = session::load();
         if restored.paths.is_empty() {
             return;
         }
-        for path in &restored.paths {
+        for (index, path) in restored.paths.iter().enumerate() {
             if files::is_draft_path(path) {
-                self.add_tab(Some(PendingDoc::DraftPath(path.clone())), true, false);
+                let id = self.add_tab(Some(PendingDoc::DraftPath(path.clone())), true, false);
+                let kind = restored
+                    .kinds
+                    .get(index)
+                    .and_then(|kind| kind.as_deref())
+                    .map(|kind| files::document_kind_from_wire(Some(kind)))
+                    .unwrap_or_else(|| files::document_kind(Some(path)));
+                if let Some(tab) = self.tab_mut(id) {
+                    tab.kind = kind;
+                    tab.untitled_kind = kind;
+                }
             } else {
                 self.open_path(path.clone());
             }
@@ -1643,7 +1691,19 @@ impl App {
             .filter(|tab| tab.path.is_some() || tab.draft_path.is_some())
             .map(|tab| tab.pinned)
             .collect::<Vec<_>>();
-        session::save(&paths, active, &pinned);
+        let kinds = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.path.is_some() || tab.draft_path.is_some())
+            .map(|tab| {
+                if tab.path.is_none() && tab.draft_path.is_some() {
+                    Some(tab.untitled_kind.to_string())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        session::save(&paths, active, &pinned, &kinds);
     }
 
     fn assign_path_kind(&mut self, id: u64, path: PathBuf, kind: files::OpenKind) {
@@ -1746,7 +1806,7 @@ impl App {
     }
 
     fn read_document(path: &Path, kind: &str) -> std::io::Result<(String, String, bool, String)> {
-        if kind == "code" {
+        if kind == "code" || kind == "text" {
             let (raw, encoding) = files::read_text_with_encoding(path)?;
             let (text, eol) = files::normalize_newlines(&raw);
             Ok((text, eol, false, encoding.to_string()))
@@ -1869,7 +1929,12 @@ impl App {
     }
 
     fn load_draft_path(&mut self, id: u64, path: &Path) {
-        let kind = files::document_kind(Some(path));
+        // Draft files have no extension, so their kind comes from the tab
+        // (restored from the session) rather than from the file name.
+        let kind = self
+            .tab(id)
+            .map(|tab| tab.untitled_kind)
+            .unwrap_or_else(|| files::document_kind(Some(path)));
         let (text, eol, encoding) = match Self::read_document(path, kind) {
             Ok((text, eol, _replaced, encoding)) => (text, eol, encoding),
             Err(_) => {
@@ -2236,7 +2301,7 @@ impl App {
         } else {
             text.replace('\n', &eol)
         };
-        let saved = if kind == "code" {
+        let saved = if kind == "code" || kind == "text" {
             files::write_text_with_encoding(path, &disk_text, &encoding)
         } else {
             files::write_text(path, &disk_text)
@@ -2248,15 +2313,26 @@ impl App {
         }
 
         let old_draft = self.tab(id).and_then(|tab| tab.draft_path.clone());
+        // A new document saved for the first time takes its type from the
+        // chosen file name, so “Save As” with notes.csv switches a Markdown
+        // draft to CSV and the status bar follows.
+        let was_untitled = self.tab(id).map(|tab| tab.path.is_none()).unwrap_or(false);
+        let saved_kind = if was_untitled {
+            files::document_kind(Some(path))
+        } else {
+            kind
+        };
         let updated = match self.tab_mut(id) {
             Some(tab) => {
                 if let Some(draft) = old_draft.as_ref() {
                     if draft != path {
                         let _ = std::fs::remove_file(draft);
-                        tab.draft_path = None;
                     }
+                    tab.draft_path = None;
                 }
                 tab.path = Some(path.to_path_buf());
+                tab.kind = saved_kind;
+                tab.untitled_kind = saved_kind;
                 tab.text = text.to_string();
                 tab.saved_text = text.to_string();
                 tab.dirty = false;
@@ -2896,6 +2972,187 @@ impl App {
     }
 
     // ------------------------------------------------------------------
+    // Footnotes and voice notes
+    // ------------------------------------------------------------------
+    fn footnote_reply(&mut self, id: u64, request: u64, result: Result<Value, String>) {
+        let payload = match result {
+            Ok(mut value) => {
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("request".to_string(), json!(request));
+                    object.insert("ok".to_string(), json!(true));
+                }
+                value
+            }
+            Err(error) => json!({ "request": request, "ok": false, "error": error }),
+        };
+        self.js_call(id, "footnoteResult", Some(payload));
+    }
+
+    fn start_footnotes_import(&mut self, id: u64, request: u64) {
+        if self.busy() {
+            self.footnote_reply(id, request, Err("The window is busy".to_string()));
+            return;
+        }
+        let dir = self
+            .active_tab()
+            .and_then(|tab| tab.path.as_ref())
+            .and_then(|path| path.parent())
+            .map(|path| path.to_string_lossy().into_owned())
+            .or_else(|| default_directory().map(|path| path.to_string_lossy().into_owned()));
+        let dialog_request = self.new_request();
+        self.path_callbacks.insert(
+            dialog_request,
+            Box::new(move |app, chosen| {
+                let result = match chosen {
+                    None => Ok(json!({ "cancelled": true })),
+                    Some(path) => crate::footnotes::read_export_bundle(&path),
+                };
+                app.footnote_reply(id, request, result);
+            }),
+        );
+        backend::dialog_open(self.win, dialog_request, dir.as_deref());
+    }
+
+    fn start_footnotes_export(&mut self, id: u64, payload: &Value) {
+        let request = payload.get("request").and_then(Value::as_u64).unwrap_or(0);
+        if self.busy() {
+            self.footnote_reply(id, request, Err("The window is busy".to_string()));
+            return;
+        }
+        let text = payload
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let files = payload.get("files").cloned().unwrap_or_else(|| json!([]));
+        let manifest = payload
+            .get("manifest")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let name = payload
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or("Footnotes.zip")
+            .to_string();
+        let title = payload
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("Export footnotes archive")
+            .to_string();
+        let dir = self
+            .active_tab()
+            .and_then(|tab| tab.path.as_ref())
+            .and_then(|path| path.parent())
+            .map(|path| path.to_string_lossy().into_owned())
+            .or_else(|| default_directory().map(|path| path.to_string_lossy().into_owned()));
+        let dialog_request = self.new_request();
+        self.path_callbacks.insert(
+            dialog_request,
+            Box::new(move |app, chosen| {
+                let Some(mut path) = chosen else {
+                    app.footnote_reply(id, request, Ok(json!({ "cancelled": true })));
+                    return;
+                };
+                if path.extension().is_none() {
+                    path.set_extension("zip");
+                }
+                let result = crate::footnotes::write_export_archive(
+                    &path, &text, &manifest, &files,
+                )
+                .map(|_| {
+                    json!({
+                        "path": path.to_string_lossy(),
+                        "name": path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                    })
+                });
+                app.footnote_reply(id, request, result);
+            }),
+        );
+        backend::dialog_save(
+            self.win,
+            dialog_request,
+            dir.as_deref(),
+            &name,
+            "zip",
+            &title,
+        );
+    }
+
+    fn handle_footnotes_message(&mut self, logical: u64, kind: &str, payload: &Value) -> bool {
+        let request = payload.get("request").and_then(Value::as_u64).unwrap_or(0);
+        match kind {
+            "footnotes-load" => {
+                let key = payload.get("key").and_then(Value::as_str).unwrap_or("");
+                let result = if key.trim().is_empty() {
+                    Err("Missing document key".to_string())
+                } else {
+                    Ok(json!({
+                        "key": key,
+                        "footnotes": crate::footnotes::load_document(key),
+                    }))
+                };
+                self.footnote_reply(logical, request, result);
+                true
+            }
+            "footnotes-fingerprint" => {
+                let path = payload.get("path").and_then(Value::as_str).unwrap_or("");
+                let text = payload.get("text").and_then(Value::as_str).unwrap_or("");
+                let result = Ok(crate::footnotes::document_fingerprint(path, text));
+                self.footnote_reply(logical, request, result);
+                true
+            }
+            "footnotes-save" => {
+                let key = payload.get("key").and_then(Value::as_str).unwrap_or("");
+                let name = payload.get("name").and_then(Value::as_str).unwrap_or("");
+                let path = payload.get("path").and_then(Value::as_str).unwrap_or("");
+                let footnotes = payload
+                    .get("footnotes")
+                    .cloned()
+                    .unwrap_or_else(|| json!([]));
+                let result = crate::footnotes::save_document(key, name, path, &footnotes)
+                    .map(|_| json!({ "key": key }));
+                self.footnote_reply(logical, request, result);
+                true
+            }
+            "footnotes-move" => {
+                let from = payload.get("from").and_then(Value::as_str).unwrap_or("");
+                let to = payload.get("to").and_then(Value::as_str).unwrap_or("");
+                let result = crate::footnotes::move_document(from, to)
+                    .map(|_| json!({ "from": from, "to": to }));
+                self.footnote_reply(logical, request, result);
+                true
+            }
+            "footnote-audio-save" => {
+                let id = payload.get("id").and_then(Value::as_str).unwrap_or("");
+                let mime = payload.get("mime").and_then(Value::as_str).unwrap_or("");
+                let data = payload.get("data").and_then(Value::as_str).unwrap_or("");
+                let result = crate::footnotes::save_audio(id, mime, data);
+                self.footnote_reply(logical, request, result);
+                true
+            }
+            "footnote-audio-load" => {
+                let file = payload.get("file").and_then(Value::as_str).unwrap_or("");
+                let result = crate::footnotes::load_audio(file);
+                self.footnote_reply(logical, request, result);
+                true
+            }
+            "footnotes-import-request" => {
+                self.start_footnotes_import(logical, request);
+                true
+            }
+            "footnotes-export-request" => {
+                self.start_footnotes_export(logical, payload);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    // ------------------------------------------------------------------
     // View state
     // ------------------------------------------------------------------
     fn apply_view_mode(&mut self, mode: &str, source: Option<u64>) {
@@ -3063,6 +3320,10 @@ impl App {
             }
         }
 
+        if self.handle_footnotes_message(logical, kind, &payload) {
+            return;
+        }
+
         match kind {
             "changed" => {
                 let dirty = payload
@@ -3123,6 +3384,11 @@ impl App {
                         }
                     }
                 }
+            }
+            "set-kind" => {
+                let kind =
+                    files::document_kind_from_wire(payload.get("kind").and_then(Value::as_str));
+                self.set_untitled_kind(logical, kind);
             }
             "jq-run" => {
                 let request = payload.get("request").and_then(Value::as_u64).unwrap_or(0);

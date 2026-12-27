@@ -82,6 +82,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <string>public.app-category.productivity</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>ESP records voice notes attached to document footnotes.</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>NSHumanReadableCopyright</key>

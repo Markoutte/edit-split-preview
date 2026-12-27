@@ -652,6 +652,25 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
                   }];
 }
 
+- (void)webView:(WKWebView *)webView
+    requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin
+                          initiatedByFrame:(WKFrameInfo *)frame
+                                       type:(WKMediaCaptureType)type
+                            decisionHandler:(void (^)(WKPermissionDecision))decisionHandler
+    API_AVAILABLE(macos(12.0)) {
+    // Voice notes are recorded by the app's own local page. Only grant the
+    // microphone to that main frame; previews and remote content stay denied.
+    BOOL mainFrame = frame.isMainFrame;
+    BOOL microphone = type == WKMediaCaptureTypeMicrophone;
+    BOOL localOrigin = origin != nil &&
+        ([origin.protocol isEqualToString:@"file"] ||
+         [origin.host isEqualToString:@"127.0.0.1"] ||
+         [origin.host isEqualToString:@"localhost"]);
+    decisionHandler(mainFrame && microphone && localOrigin
+                        ? WKPermissionDecisionGrant
+                        : WKPermissionDecisionDeny);
+}
+
 @end
 
 /* ------------------------------------------------------------------------- *

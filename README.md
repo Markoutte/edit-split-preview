@@ -1,8 +1,8 @@
 # ESP
 
-A small, fast, **native** Markdown, CSV, **todo.txt**, **HTML** and **Graphviz DOT**
-reader and editor for **Linux, macOS and Windows**, written in **Rust**. The
-window is GTK 3 + WebKit2GTK on Linux, AppKit + WKWebView on macOS, and
+A small, fast, **native** Markdown, **plain text**, CSV, **todo.txt**, **HTML**
+and **Graphviz DOT** reader and editor for **Linux, macOS and Windows**, written
+in **Rust**. The window is GTK 3 + WebKit2GTK on Linux, AppKit + WKWebView on macOS, and
 Win32 + WebView2 on Windows. Rendering is powered by bundled Mermaid,
 Graphviz/Vis.js, KaTeX, marked and CodeMirror — no Electron, no Node runtime, no
 network access required.
@@ -102,11 +102,14 @@ network access required.
   preview-tab reuse and single-file replacement.
 - A **New tab** button and **File → New Tab** (<kbd>Ctrl</kbd> <kbd>T</kbd>)
   open the welcome screen with its file chooser and recent-file list.
-- **New Document** (<kbd>Ctrl</kbd> <kbd>N</kbd>) asks whether to create a
-  Markdown, CSV, todo.txt, HTML or Graphviz DOT document. New untitled
-  documents are backed up automatically in the app's temporary drafts folder so
-  they survive closing the app and are restored on the next launch. Saving with
-  **Save As…** (or **Save**) removes the temporary copy.
+- **New File** on the welcome screen creates an untitled document right away;
+  **New Document…** (<kbd>Ctrl</kbd> <kbd>N</kbd>) also lets you pick the
+  initial type (Markdown, plain text, CSV, todo.txt, HTML or Graphviz DOT).
+  New untitled documents are backed up automatically in the app's temporary
+  drafts folder, as extensionless files so they survive closing the app and
+  are restored on the next launch. While the document is unsaved, its type can
+  be changed from the status bar. **Save As…** (or **Save**) picks the type
+  from the chosen file extension and removes the temporary copy.
 - The last open file tabs, their order, pin state and the active tab are
   remembered and reopened on the next launch. Missing files are skipped and a
   launch with an explicit file argument opens that file instead of the saved
@@ -128,15 +131,23 @@ network access required.
 - Automatic reload when a file changes on disk while clean; a banner offers a
   reload when local edits would be lost.
 - Recent files, drag and drop, single-instance handling and opening files from
-  the file manager. Markdown, CSV, TSV, todo.txt, HTML and Graphviz DOT
-  files are supported.
+  the file manager. Markdown, plain text, CSV, TSV, todo.txt, HTML and
+  Graphviz DOT files are supported.
   A file named `todo.txt`, `done.txt`, `*.todo.txt`, `*.todotxt` or `*.todo`
-  opens in the todo view; every other `.txt` file stays a Markdown document.
+  opens in the todo view; every other `.txt` file opens as plain text.
   `.dot` and `.gv` files open in the Graphviz view; `.html`, `.htm` and
   `.xhtml` files open as editable HTML pages.
 - Export the rendered document as one portable HTML file. Local images and
   KaTeX fonts are embedded; remote images stay remote. CSV tables export as
   static HTML tables.
+- **Footnotes** in the status bar open a per-document footnote panel. Select
+  text in the editor or preview, add a text footnote and optionally record
+  voice notes with the microphone. Wavy underlines and numbered markers appear
+  in the Markdown/HTML preview; click one to read it, play its audio or edit it.
+  Footnotes are stored in the application state folder and follow the document
+  through Save As. The panel imports text-viewer's `Footnotes` Markdown export
+  and exports a ZIP archive containing the same-compatible `Footnotes.md`, a
+  fingerprint manifest and the voice recordings.
 
 ![Markdown and CSV documents open in tabs](docs/tabs.png)
 
@@ -154,10 +165,11 @@ network access required.
   persistent tab. Project tabs can be dragged to reorder and pinned/unpinned
   from their context menu just like document tabs.
 - Markdown, CSV, todo.txt, HTML and Graphviz DOT files keep their rich views.
-  Every other readable text or source file opens in a plain code view with
-  local syntax highlighting, line numbers and no split preview. Choose the encoding,
-  syntax type, toggle visible whitespace and wrap long lines from the status
-  bar. Picking the type by hand is useful for extension-less files. Common
+  Plain `.txt` files and every other readable text or source file open in a
+  plain code view with local syntax highlighting, line numbers and no split
+  preview. Choose the encoding, syntax type, toggle visible whitespace and wrap
+  long lines from the status bar. Picking the type by hand is useful for
+  extension-less files. Common
   languages (JavaScript/TypeScript/JSX, HTML, CSS, JSON, XML, Python, Rust,
   Go, C/C++, C#, Java, Kotlin, Swift, PHP, Ruby, Lua, Shell, SQL, YAML, TOML,
   Diff, Dockerfile, CMake and R) are highlighted by the bundled highlight.js
@@ -595,7 +607,7 @@ close it.
 | Open | <kbd>Ctrl</kbd> <kbd>O</kbd> |
 | Save | <kbd>Ctrl</kbd> <kbd>S</kbd> |
 | Save as | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>S</kbd> |
-| New document… (choose Markdown, HTML, CSV, Todo.txt or DOT) | <kbd>Ctrl</kbd> <kbd>N</kbd> |
+| New document… (choose Markdown, Plain text, HTML, CSV, Todo.txt or DOT) | <kbd>Ctrl</kbd> <kbd>N</kbd> |
 | New tab (welcome screen) | <kbd>Ctrl</kbd> <kbd>T</kbd> |
 | Reload from disk | <kbd>Ctrl</kbd> <kbd>R</kbd> |
 | Close tab / close window | <kbd>Ctrl</kbd> <kbd>W</kbd> (closes the window when one tab remains; pinned tabs ignore tab-close until unpinned) |
@@ -636,6 +648,62 @@ launches.
   CSS values such as `url(...)` are removed.
 - Front matter (`---` at the top of a file with `key: value` entries) is not
   rendered.
+
+## Footnotes and voice notes
+
+Footnotes follow text-viewer's document-comment model and can be exchanged
+through its Markdown export format:
+
+```markdown
+# Footnotes
+
+## Document name
+
+File path: /path/to/document.md
+
+_December 27, 2026, 09:58_
+
+> selected text
+
+Footnote text.
+```
+
+ESP exports a ZIP archive named `<document> - Footnotes.zip` containing:
+
+- `Footnotes.md` — the portable, text-viewer-compatible Markdown above. Each
+  document section also carries an `<!-- esp-document: {...} -->` comment and
+  each footnote an `<!-- esp-footnote: {...} -->` comment with its stable id,
+  occurrence, anchor context and audio metadata;
+- `manifest.json` — per-document `name`, `fileName`, `path`, `pathSegments`,
+  `contentHash` (SHA-256 of the saved file bytes, the same content hash used by
+  text-viewer), `textHash` (SHA-256 of the current editor text), `size` and up to
+  16 content-derived `keywords`, plus the document's footnotes;
+- `audio/` — the voice recordings referenced by the footnotes.
+
+Import uses the fingerprint in this order:
+
+1. **SHA-256 content hash** — an exact match with the current saved file (or its
+   editor text) wins even when the path and name changed completely;
+2. **File name / stem** — exact normalized file name, then stem, then a partial
+   name match;
+3. **Partial path** — matching trailing directory segments and shared folder
+   names;
+4. **Keywords and size** — content-derived keywords present in the current
+   document plus a close file size.
+
+When several documents in the archive score ambiguously, ESP refuses to guess
+and reports that none matches. The importer also accepts the Russian and
+Chinese labels used by text-viewer's localized export, multi-line quotes, old
+plain Markdown exports, and archives from the previous ESP version with a
+`<name>.footnotes-audio/` sibling folder next to the Markdown file. Footnote
+audio files use basenames inside the archive and are re-keyed to new local ids
+on import.
+
+Footnote text and audio are stored per document under
+`Application Support/Markdown Viewer/footnotes` (or the platform's equivalent
+state folder) and are separate from the document file itself. Recording uses
+the web view's `MediaRecorder`; macOS asks for microphone permission the first
+time a voice note is recorded.
 
 ## CSV notes
 
@@ -692,6 +760,7 @@ src/
   main.rs          CLI, asset discovery, per-platform entry point
   files.rs         decoding, atomic writes, line endings, URI helpers (shared)
   session.rs       last-open-tab session store (shared)
+  footnotes.rs     per-document footnotes, voice recordings and Markdown exchange (shared)
   exporter.rs      self-contained HTML export (shared)
   window.rs        Linux shell: GTK window, tab strip, dialogs, bridge
   theme.rs         Linux: flat header-bar colours for light and dark themes

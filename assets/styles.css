@@ -581,12 +581,18 @@ body.mode-preview #split { grid-template-columns: 1fr; }
 body.mode-preview #divider,
 body.mode-preview #editor-pane { display: none; }
 
-/* Code documents are always a single editor pane: no split, no preview. */
-body.document-code #split { grid-template-columns: 1fr; }
+/* Code and plain-text documents are always a single editor pane: no split,
+   no preview. */
+body.document-code #split,
+body.document-text #split { grid-template-columns: 1fr; }
 body.document-code #divider,
-body.document-code #preview-pane { display: none; }
-body.document-code #editor-pane { display: flex; }
-body.document-code #editor { display: none; }
+body.document-text #divider,
+body.document-code #preview-pane,
+body.document-text #preview-pane { display: none; }
+body.document-code #editor-pane,
+body.document-text #editor-pane { display: flex; }
+body.document-code #editor,
+body.document-text #editor { display: none; }
 
 /* Plain-text code view: a transparent textarea over a locally highlighted
    <pre>. The gutter, the highlighted text and the editing surface all live
@@ -598,7 +604,8 @@ body.document-code #editor { display: none; }
   min-width: 0;
   min-height: 0;
 }
-body.document-code .code-editor { display: flex; }
+body.document-code .code-editor,
+body.document-text .code-editor { display: flex; }
 .code-scroll {
   position: relative;
   display: flex;
@@ -1195,6 +1202,25 @@ body.mode-preview #status-pos { display: none; }
 .status-select:hover { color: var(--text); background: var(--bg-hover); }
 .status-select[hidden] { display: none; }
 .status-select option { background: var(--bg); color: var(--text); }
+/* The document type is only a selector for an unsaved draft. Once the file
+   has a path its type comes from the extension, so keep the same label but
+   drop the caret and hover affordance. */
+.doc-type-select:disabled {
+  background-image: none;
+  padding-right: 6px;
+  cursor: default;
+  opacity: 1;
+}
+.doc-type-select:disabled:hover {
+  color: var(--text-faint);
+  background-color: transparent;
+}
+.status-menu-hint {
+  margin-left: 8px;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+.status-menu button[aria-selected="true"] .status-menu-hint { color: var(--accent); opacity: 0.75; }
 
 /* In a project window the web view only gets the editor pane; keep the code
    controls usable when the sidebar leaves little horizontal room. */
@@ -4592,3 +4618,379 @@ html[data-theme="dark"] .chrome-icon-moon { display: none; }
   color: var(--success);
   font-style: normal;
 }
+
+/* ---------- Footnotes and voice notes ---------- */
+.status-footnotes-icon { font-size: 12px; line-height: 1; }
+.status-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 700;
+}
+.footnotes-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 320px;
+  width: 320px;
+  min-width: 0;
+  overflow: hidden;
+  padding-top: var(--mdv-top-inset);
+  background: var(--bg-subtle);
+  border-left: 1px solid var(--border);
+}
+.footnotes-panel[hidden] { display: none; }
+@media (max-width: 860px) {
+  .footnotes-panel { flex-basis: 270px; width: 270px; }
+}
+.footnotes-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  padding: 8px 8px 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.footnotes-title {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text);
+}
+.footnotes-count-label {
+  flex: 1;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+.footnotes-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.footnotes-icon-btn:hover { background: var(--bg-hover); color: var(--text); }
+.footnotes-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-shrink: 0;
+  padding: 9px 10px 6px;
+}
+.footnotes-action {
+  flex: 1 1 auto;
+  padding: 6px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.footnotes-action:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border-strong));
+}
+.footnotes-action:disabled { opacity: 0.45; cursor: default; }
+.footnotes-action-primary {
+  flex-basis: 100%;
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+  color: var(--accent);
+  font-weight: 600;
+}
+.footnotes-hint {
+  margin: 0 10px 6px;
+  padding: 8px 9px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.footnotes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 10px 14px;
+}
+.footnotes-empty {
+  margin: 8px 2px;
+  color: var(--text-faint);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.footnote-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  cursor: pointer;
+}
+.footnote-item:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.footnote-item-quote {
+  color: var(--text-dim);
+  font-size: 11.5px;
+  line-height: 1.35;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+.footnote-item-text {
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+.footnote-item-text.is-empty { color: var(--text-faint); font-style: italic; }
+.footnote-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--text-faint);
+  font-size: 10.5px;
+}
+.footnote-item-audio { color: var(--accent); }
+
+.footnote-highlight {
+  text-decoration: underline wavy #e0b100;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 2px;
+  text-decoration-skip-ink: none;
+  -webkit-text-decoration-skip-ink: none;
+  cursor: pointer;
+}
+.footnote-marker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin: 0 1px 0 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, #f5c542 38%, transparent);
+  color: inherit;
+  font: 700 10px var(--font-ui);
+  line-height: 1;
+  vertical-align: super;
+  cursor: pointer;
+}
+.footnote-marker.has-audio { background: color-mix(in srgb, var(--accent) 30%, transparent); color: var(--accent); }
+.footnote-marker:hover { filter: brightness(1.08); }
+
+.footnote-popup {
+  position: fixed;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: min(360px, calc(100vw - 24px));
+  max-height: min(70vh, 520px);
+  overflow-y: auto;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  font: 13px/1.45 var(--font-ui);
+}
+.footnote-popup-quote {
+  color: var(--text-dim);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.footnote-popup-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.footnote-popup-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+  color: var(--text-faint);
+  font-size: 10.5px;
+}
+.footnote-popup-footer .footnote-popup-spacer { flex: 1; }
+.footnote-popup-edit, .footnote-popup-close {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.footnote-popup-edit { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); color: var(--accent); }
+
+.footnote-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(560px, 100%);
+  max-height: calc(100vh - 60px);
+  overflow-y: auto;
+  padding: 26px 28px 20px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+}
+.footnote-card h2 {
+  margin: 0;
+  font-size: 17px;
+  letter-spacing: -0.01em;
+}
+.footnote-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.footnote-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 7px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  color: var(--text);
+  font: 13px/1.45 var(--font-ui);
+}
+.footnote-field textarea:focus { outline: 2px solid var(--selection); outline-offset: 0; }
+.footnote-audio-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-subtle);
+}
+.footnote-audio-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.footnote-audio-title { flex: 1; color: var(--text-dim); font-size: 11.5px; font-weight: 600; }
+.footnote-record-btn {
+  padding: 5px 10px;
+  border: 1px solid color-mix(in srgb, var(--danger) 42%, var(--border-strong));
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--danger);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.footnote-record-btn.is-recording { background: var(--danger); color: #fff; }
+.footnote-record-btn:disabled { opacity: 0.5; cursor: default; }
+.footnote-record-time { color: var(--text-faint); font-size: 11px; font-variant-numeric: tabular-nums; }
+.footnote-record-waveform {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+}
+.footnote-record-waveform span {
+  flex: 1;
+  min-width: 2px;
+  max-width: 5px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.footnote-audio-list { display: flex; flex-direction: column; gap: 7px; }
+.footnote-audio-empty { color: var(--text-faint); font-size: 11px; }
+.footnote-audio-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
+}
+.footnote-audio-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+.footnote-audio-row .footnote-audio-spacer { flex: 1; }
+.footnote-audio-remove {
+  padding: 3px 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.footnote-audio-remove:hover { color: var(--danger); border-color: var(--danger); }
+.footnote-audio-item audio { width: 100%; height: 32px; }
+.footnote-waveform { height: 26px; color: var(--accent); }
+.footnote-waveform svg { display: block; width: 100%; height: 26px; }
+.footnote-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+.footnote-editor-spacer { flex: 1; }
+.footnote-save-btn,
+.footnote-cancel-btn,
+.footnote-danger-btn {
+  padding: 8px 16px;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.footnote-save-btn { border: 0; background: var(--accent); color: var(--accent-fg); }
+.footnote-save-btn:hover { background: var(--accent-hover); }
+.footnote-save-btn:disabled { opacity: 0.55; cursor: default; }
+.footnote-cancel-btn { border: 1px solid var(--border-strong); background: var(--bg-subtle); color: var(--text); }
+.footnote-danger-btn { border: 1px solid color-mix(in srgb, var(--danger) 50%, var(--border)); background: transparent; color: var(--danger); }
+.footnote-danger-btn:hover { background: color-mix(in srgb, var(--danger) 10%, transparent); }

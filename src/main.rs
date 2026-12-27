@@ -13,6 +13,7 @@
 
 mod exporter;
 mod files;
+mod footnotes;
 mod hexview;
 mod jq;
 mod session;

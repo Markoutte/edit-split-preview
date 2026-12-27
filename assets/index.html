@@ -105,10 +105,11 @@
         </svg>
       </div>
       <h1>ESP</h1>
-      <p class="welcome-sub">A fast, native place to read and edit Markdown, CSV, todo.txt and DOT —<br>with live diagrams, math, tables and split preview.</p>
-      <button id="open-welcome" class="primary-btn" type="button">Open a file…</button>
+      <p class="welcome-sub">A fast, native place to read and edit Markdown, plain text, CSV, todo.txt and DOT —<br>with live diagrams, math, tables and split preview.</p>
+      <button id="new-welcome" class="primary-btn" type="button">New File</button>
+      <button id="open-welcome" class="secondary-btn" type="button">Open a file…</button>
       <button id="open-folder" class="secondary-btn" type="button">Open a folder…</button>
-      <p class="welcome-drop">or drop a Markdown, CSV, todo.txt or DOT file anywhere</p>
+      <p class="welcome-drop">or drop a Markdown, plain text, CSV, todo.txt or DOT file anywhere</p>
 
       <div id="recents-block" class="recents" hidden>
         <h2>Recent</h2>
@@ -233,6 +234,23 @@
   <div id="breadcrumb-menu" class="breadcrumb-menu" role="menu" hidden></div>
 
     </div>
+    <aside id="footnotes-panel" class="footnotes-panel" hidden aria-label="Document footnotes">
+      <div class="footnotes-head">
+        <span class="footnotes-title">Footnotes</span>
+        <span id="footnotes-count-label" class="footnotes-count-label"></span>
+        <button id="footnotes-close" class="footnotes-icon-btn" type="button"
+                title="Close footnotes" aria-label="Close footnotes">&times;</button>
+      </div>
+      <div class="footnotes-toolbar">
+        <button id="footnotes-add" class="footnotes-action footnotes-action-primary" type="button">+ Add footnote</button>
+        <button id="footnotes-import" class="footnotes-action" type="button"
+                title="Import footnotes from a text-viewer export or an ESP ZIP archive">Import…</button>
+        <button id="footnotes-export" class="footnotes-action" type="button"
+                title="Export a ZIP archive with footnotes and voice notes">Export…</button>
+      </div>
+      <p id="footnotes-hint" class="footnotes-hint">Select text in the editor or preview, then choose Add footnote.</p>
+      <div id="footnotes-list" class="footnotes-list"></div>
+    </aside>
   </div>
 
     <footer id="statusbar">
@@ -293,7 +311,26 @@
       <span class="status-sep" id="code-sep" aria-hidden="true" hidden>·</span>
       <span id="status-stats">0 words</span>
       <span id="status-read-sep" class="status-sep" aria-hidden="true">·</span>
-      <span id="status-read">Markdown</span>
+      <span id="doc-type-wrap" class="status-menu-wrap" hidden>
+        <button id="status-read" class="status-select doc-type-select" type="button"
+                title="Document type" aria-haspopup="listbox" aria-expanded="false"
+                aria-controls="doc-type-menu">Markdown</button>
+        <div id="doc-type-menu" class="status-menu" role="listbox" aria-label="Document type" hidden>
+          <button type="button" role="option" data-doc-kind="markdown">Markdown <span class="status-menu-hint">.md</span></button>
+          <button type="button" role="option" data-doc-kind="text">Plain text <span class="status-menu-hint">.txt</span></button>
+          <button type="button" role="option" data-doc-kind="html">HTML <span class="status-menu-hint">.html</span></button>
+          <button type="button" role="option" data-doc-kind="csv">CSV <span class="status-menu-hint">.csv</span></button>
+          <button type="button" role="option" data-doc-kind="todo">Todo.txt <span class="status-menu-hint">.todo.txt</span></button>
+          <button type="button" role="option" data-doc-kind="dot">Graphviz DOT <span class="status-menu-hint">.dot</span></button>
+        </div>
+      </span>
+      <button id="footnotes-btn" class="status-btn status-footnotes-btn" type="button" hidden
+              aria-pressed="false" aria-controls="footnotes-panel"
+              title="Document footnotes">
+        <span class="status-footnotes-icon" aria-hidden="true">✎</span>
+        Footnotes
+        <span id="footnotes-count" class="status-count" hidden></span>
+      </button>
       <button id="run-scripts-btn" class="status-btn status-js-btn" type="button" hidden
               aria-pressed="false"
               title="Run scripts in the HTML preview (sandboxed)">
@@ -470,6 +507,36 @@
     </div>
   </div>
 
+  <div id="footnote-overlay" class="overlay" hidden>
+    <div class="footnote-card" role="dialog" aria-modal="true" aria-labelledby="footnote-title">
+      <button id="footnote-editor-close" class="overlay-close" type="button" aria-label="Close footnote editor">&times;</button>
+      <h2 id="footnote-title">Add footnote</h2>
+      <label class="footnote-field" for="footnote-quote-input">
+        <span>Quoted text</span>
+        <textarea id="footnote-quote-input" rows="2" placeholder="No selected text (optional)" spellcheck="false"></textarea>
+      </label>
+      <label class="footnote-field" for="footnote-text-input">
+        <span>Footnote</span>
+        <textarea id="footnote-text-input" rows="5" placeholder="Write a footnote…"></textarea>
+      </label>
+      <div class="footnote-audio-section">
+        <div class="footnote-audio-head">
+          <span class="footnote-audio-title">Voice notes</span>
+          <button id="footnote-record" class="footnote-record-btn" type="button">● Record</button>
+          <span id="footnote-record-time" class="footnote-record-time" hidden>0:00</span>
+        </div>
+        <div id="footnote-record-waveform" class="footnote-record-waveform" hidden aria-hidden="true"></div>
+        <div id="footnote-audio-list" class="footnote-audio-list"></div>
+      </div>
+      <div class="footnote-editor-actions">
+        <button id="footnote-delete" class="footnote-danger-btn" type="button" hidden>Delete</button>
+        <span class="footnote-editor-spacer"></span>
+        <button id="footnote-cancel" class="footnote-cancel-btn" type="button">Cancel</button>
+        <button id="footnote-save" class="footnote-save-btn" type="button">Save</button>
+      </div>
+    </div>
+  </div>
+
   <div id="new-doc-overlay" class="overlay" hidden>
     <div class="new-doc-card" role="dialog" aria-modal="true" aria-labelledby="new-doc-title">
       <button class="overlay-close" type="button" aria-label="Close">&times;</button>
@@ -483,6 +550,14 @@
             <span>Notes, documentation, diagrams and math</span>
           </span>
           <span class="new-doc-ext">.md</span>
+        </button>
+        <button type="button" class="new-doc-option" data-new-kind="text">
+          <span class="new-doc-mark" aria-hidden="true">T</span>
+          <span class="new-doc-text">
+            <strong>Plain text</strong>
+            <span>Unformatted text with line numbers and no preview</span>
+          </span>
+          <span class="new-doc-ext">.txt</span>
         </button>
         <button type="button" class="new-doc-option" data-new-kind="html">
           <span class="new-doc-mark" aria-hidden="true">H</span>

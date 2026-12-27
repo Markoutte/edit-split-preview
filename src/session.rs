@@ -3,8 +3,9 @@
 //! The store is intentionally tiny: an ordered list of file paths, a parallel
 //! list of pinned flags plus the index of the active document. Untitled
 //! documents are represented by their temporary draft files under the app's
-//! drafts folder; welcome tabs have no path and are not restored. Missing or
-//! unsupported files are skipped.
+//! drafts folder; drafts have no file extension, so their document kind is
+//! stored alongside the path. Welcome tabs have no path and are not restored.
+//! Missing or unsupported files are skipped.
 
 use std::collections::HashSet;
 #[cfg(not(target_os = "windows"))]
@@ -18,12 +19,21 @@ use crate::files;
 
 const MAX_SESSION_TABS: usize = 64;
 
+/// Drafts are extensionless and therefore not recognized by extension, but
+/// they are still restored.
+fn restorable(path: &Path) -> bool {
+    files::is_draft_path(path) || files::is_supported(path)
+}
+
 #[derive(Default)]
 pub struct Session {
     pub paths: Vec<PathBuf>,
     pub active: usize,
     /// One flag per path; pinned tabs are restored in the same pinned group.
     pub pinned: Vec<bool>,
+    /// One entry per path. Untitled documents store their kind here because
+    /// the temporary draft file has no extension to infer it from.
+    pub kinds: Vec<Option<String>>,
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -83,6 +93,11 @@ fn load_from(path: &Path) -> Session {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let kind_values = value
+        .get("kinds")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
 
     let mut session = Session::default();
     let mut seen = HashSet::new();
@@ -91,7 +106,7 @@ fn load_from(path: &Path) -> Session {
         let Some(path) = value.as_str().map(PathBuf::from) else {
             continue;
         };
-        if !path.is_file() || !files::is_supported(&path) || !seen.insert(path.clone()) {
+        if !path.is_file() || !restorable(&path) || !seen.insert(path.clone()) {
             continue;
         }
         if index == requested_active {
@@ -104,6 +119,12 @@ fn load_from(path: &Path) -> Session {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         session.pinned.push(pinned);
+        session.kinds.push(
+            kind_values
+                .get(index)
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        );
         if session.paths.len() >= MAX_SESSION_TABS {
             break;
         }
@@ -117,17 +138,24 @@ fn load_from(path: &Path) -> Session {
     session
 }
 
-/// Persist the current ordered document list, the active document index and
-/// which paths are pinned. `active` indexes `paths` (not the tab vector);
-/// `pinned` is aligned with `paths` and missing entries default to false.
-pub fn save(paths: &[PathBuf], active: usize, pinned: &[bool]) {
+/// Persist the current ordered document list, the active document index,
+/// which paths are pinned and the kind of each untitled draft. `active`
+/// indexes `paths` (not the tab vector); `pinned` and `kinds` are aligned with
+/// `paths` and missing entries default to false / no stored kind.
+pub fn save(paths: &[PathBuf], active: usize, pinned: &[bool], kinds: &[Option<String>]) {
     let Some(path) = store_path() else {
         return;
     };
-    save_to(&path, paths, active, pinned);
+    save_to(&path, paths, active, pinned, kinds);
 }
 
-fn save_to(path: &Path, paths: &[PathBuf], active: usize, pinned: &[bool]) {
+fn save_to(
+    path: &Path,
+    paths: &[PathBuf],
+    active: usize,
+    pinned: &[bool],
+    kinds: &[Option<String>],
+) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -135,10 +163,11 @@ fn save_to(path: &Path, paths: &[PathBuf], active: usize, pinned: &[bool]) {
     let mut seen = HashSet::new();
     let mut kept = Vec::new();
     let mut kept_pinned = Vec::new();
+    let mut kept_kinds = Vec::new();
     let mut saved_active = 0;
     let mut active_mapped = false;
     for (index, path) in paths.iter().enumerate() {
-        if !path.is_file() || !files::is_supported(path) || !seen.insert(path.clone()) {
+        if !path.is_file() || !restorable(path) || !seen.insert(path.clone()) {
             continue;
         }
         if index == active {
@@ -147,6 +176,7 @@ fn save_to(path: &Path, paths: &[PathBuf], active: usize, pinned: &[bool]) {
         }
         kept.push(path.clone());
         kept_pinned.push(pinned.get(index).copied().unwrap_or(false));
+        kept_kinds.push(kinds.get(index).cloned().flatten());
         if kept.len() >= MAX_SESSION_TABS {
             break;
         }
@@ -162,6 +192,7 @@ fn save_to(path: &Path, paths: &[PathBuf], active: usize, pinned: &[bool]) {
             .collect::<Vec<_>>(),
         "active": saved_active,
         "pinned": kept_pinned,
+        "kinds": kept_kinds,
     });
     let Ok(text) = serde_json::to_string_pretty(&payload) else {
         return;
@@ -188,11 +219,18 @@ mod tests {
             &[first.clone(), missing, second.clone(), first.clone()],
             2,
             &[true, true, false, false],
+            &[
+                Some("markdown".to_string()),
+                None,
+                None,
+                Some("html".to_string()),
+            ],
         );
         let restored = load_from(&store);
         assert_eq!(restored.paths, vec![first, second]);
         assert_eq!(restored.active, 1);
         assert_eq!(restored.pinned, vec![true, false]);
+        assert_eq!(restored.kinds, vec![Some("markdown".to_string()), None]);
     }
 
     #[test]
@@ -202,10 +240,11 @@ mod tests {
         fs::write(&first, "# first").unwrap();
         let store = dir.path().join("session.json");
 
-        save_to(&store, &[first], 4, &[false]);
+        save_to(&store, &[first], 4, &[false], &[None]);
         let restored = load_from(&store);
         assert_eq!(restored.paths.len(), 1);
         assert_eq!(restored.active, 0);
         assert_eq!(restored.pinned, vec![false]);
+        assert_eq!(restored.kinds, vec![None]);
     }
 }
