@@ -1034,7 +1034,7 @@ impl Window {
                     if let Some(win) = weak.upgrade() {
                         Window::show_error(
                             &win,
-                            "The interface could not be loaded",
+                            crate::i18n::tr("The interface could not be loaded"),
                             &format!("{failing_uri}\n\n{}", error.message()),
                         );
                     }
@@ -1404,18 +1404,34 @@ impl Window {
     }
 
     fn close_tab_by_id(win: &SharedWindow, id: u64) {
-        let (len, index, notebook) = {
+        let (len, index, notebook, is_welcome) = {
             let state = win.borrow();
             let Some(index) = state.tabs.iter().position(|tab| tab.id == id) else {
                 return;
             };
-            (state.tabs.len(), index, state.notebook.clone())
+            let tab = &state.tabs[index];
+            (
+                state.tabs.len(),
+                index,
+                state.notebook.clone(),
+                !tab.has_doc && tab.path.is_none() && tab.draft_path.is_none(),
+            )
         };
-        if len <= 1 || win.borrow().saving || win.borrow().dialog.is_some() {
+        if win.borrow().saving
+            || win.borrow().dialog.is_some()
+            || win.borrow().prompting
+            || win.borrow().closing
+        {
             return;
         }
-        if win.borrow().prompting || win.borrow().closing {
+        if is_welcome && len <= 1 {
+            win.borrow().window.close();
             return;
+        }
+        if !is_welcome && len <= 1 {
+            // Closing the last document must leave the welcome screen behind,
+            // not destroy the window.
+            Window::add_tab(win, None, false, false);
         }
 
         notebook.set_current_page(Some(index as u32));
@@ -1532,24 +1548,31 @@ impl Window {
             content.pack_start(&separator, false, false, 0);
         };
 
-        add_item("New Tab", "new-tab");
-        add_item("New Document…", "new");
-        add_item("Open…", "open");
-        add_item("Open Folder…", "open-folder");
-        add_item("Save", "save");
-        add_item("Save As…", "save-as");
+        add_item(crate::i18n::tr("New Tab"), "new-tab");
+        add_item(crate::i18n::tr("New Document…"), "new");
+        add_item(crate::i18n::tr("Open…"), "open");
+        add_item(crate::i18n::tr("Open Folder…"), "open-folder");
+        add_item(crate::i18n::tr("Save"), "save");
+        add_item(crate::i18n::tr("Save As…"), "save-as");
         add_separator();
-        add_item("Reload from Disk", "reload");
-        add_item("Export as HTML…", "export");
+        add_item(crate::i18n::tr("Reload from Disk"), "reload");
+        add_item(crate::i18n::tr("Export as HTML…"), "export");
         add_separator();
-        add_item("Fullscreen", "fullscreen");
-        add_item("Keyboard Shortcuts", "shortcuts");
-        add_item("Settings…", "settings");
+        add_item(crate::i18n::tr("Fullscreen"), "fullscreen");
+        add_item(crate::i18n::tr("Keyboard Shortcuts"), "shortcuts");
+        add_item(crate::i18n::tr("Settings…"), "settings");
         add_separator();
-        add_item("About ESP", "about");
+        add_item(crate::i18n::tr("About ESP"), "about");
         content.show_all();
 
         win.borrow_mut().menu_popover = Some(popover);
+    }
+
+    fn rebuild_menu(win: &SharedWindow) {
+        if let Some(popover) = win.borrow_mut().menu_popover.take() {
+            popover.popdown();
+        }
+        Window::build_menu(win);
     }
 
     fn action_new(win: &SharedWindow) {
@@ -1608,10 +1631,9 @@ impl Window {
         dialog.set_modal(true);
         dialog.set_program_name(APP_NAME);
         dialog.set_version(Some(VERSION));
-        dialog.set_comments(Some(
-            "A fast, native Markdown, CSV, todo.txt and Graphviz DOT reader and editor with live \
-             Mermaid diagrams, LaTeX math, CSV tables and a split preview.",
-        ));
+        dialog.set_comments(Some(crate::i18n::tr(
+            "A fast, native Markdown, CSV, todo.txt and Graphviz DOT reader and editor with live Mermaid diagrams, LaTeX math, CSV tables and a split preview.",
+        )));
         dialog.set_license_type(gtk::License::MitX11);
         dialog.set_authors(&["ESP contributors"]);
         match gdk_pixbuf::Pixbuf::from_file_at_scale(assets.join("icon.svg"), 96, 96, true) {
@@ -1681,11 +1703,8 @@ impl Window {
             8 => Window::action_shortcuts(win),
             9 => Window::action_about(win),
             10 => {
-                let count = win.borrow().tabs.len();
-                if count > 1 {
-                    if let Some(id) = Window::active_id(win) {
-                        Window::close_tab_by_id(win, id);
-                    }
+                if let Some(id) = Window::active_id(win) {
+                    Window::close_tab_by_id(win, id);
                 } else {
                     Window::action_close(win);
                 }
@@ -2343,11 +2362,11 @@ impl Window {
             return;
         }
         let chooser = gtk::FileChooserNative::new(
-            Some("Open Second File"),
+            Some(crate::i18n::tr("Open Second File")),
             Some(&window),
             gtk::FileChooserAction::Open,
-            Some("Open"),
-            Some("Cancel"),
+            Some(crate::i18n::tr("Open")),
+            Some(crate::i18n::tr("Cancel")),
         );
         chooser.set_modal(true);
         if let Some(start) = start {
@@ -3553,11 +3572,11 @@ impl Window {
             (state.window.clone(), tab.path.clone(), tab.untitled_kind)
         };
         let chooser = gtk::FileChooserNative::new(
-            Some("Save File"),
+            Some(crate::i18n::tr("Save File")),
             Some(&window),
             gtk::FileChooserAction::Save,
-            Some("Save"),
-            Some("Cancel"),
+            Some(crate::i18n::tr("Save")),
+            Some(crate::i18n::tr("Cancel")),
         );
         chooser.set_modal(true);
         chooser.set_do_overwrite_confirmation(true);
@@ -3642,7 +3661,11 @@ impl Window {
         };
         if let Err(error) = saved {
             Window::finish_save(win, false, then);
-            Window::show_error(win, "Could not save the file", &error.to_string());
+            Window::show_error(
+                win,
+                crate::i18n::tr("Could not save the file"),
+                &error.to_string(),
+            );
             return;
         }
 
@@ -4093,11 +4116,11 @@ impl Window {
             return;
         }
         let chooser = gtk::FileChooserNative::new(
-            Some("Open File"),
+            Some(crate::i18n::tr("Open File")),
             Some(&window),
             gtk::FileChooserAction::Open,
-            Some("Open"),
-            Some("Cancel"),
+            Some(crate::i18n::tr("Open")),
+            Some(crate::i18n::tr("Cancel")),
         );
         chooser.set_modal(true);
         if let Some(path) = &current {
@@ -4144,11 +4167,11 @@ impl Window {
             return;
         }
         let chooser = gtk::FileChooserNative::new(
-            Some("Open Folder"),
+            Some(crate::i18n::tr("Open Folder")),
             Some(&window),
             gtk::FileChooserAction::SelectFolder,
-            Some("Open"),
-            Some("Cancel"),
+            Some(crate::i18n::tr("Open")),
+            Some(crate::i18n::tr("Cancel")),
         );
         chooser.set_modal(true);
         if let Some(start) = start {
@@ -4216,20 +4239,27 @@ impl Window {
         };
         win.borrow_mut().prompting = true;
 
+        let description = crate::i18n::tr_owned(description);
         let dialog = gtk::MessageDialog::new(
             Some(&window),
             gtk::DialogFlags::empty(),
             gtk::MessageType::Question,
             gtk::ButtonsType::None,
-            &format!("Save changes to “{name}”?"),
+            &crate::i18n::tr("Save changes to “{name}”?").replace("{name}", &name),
         );
         dialog.set_modal(true);
-        dialog.set_secondary_text(Some(&format!(
-            "Your changes will be lost if you don’t save them before {description}."
-        )));
-        dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-        dialog.add_button("Discard Changes", gtk::ResponseType::Reject);
-        dialog.add_button("Save", gtk::ResponseType::Accept);
+        dialog.set_secondary_text(Some(
+            &crate::i18n::tr(
+                "Your changes will be lost if you don’t save them before {description}.",
+            )
+            .replace("{description}", &description),
+        ));
+        dialog.add_button(crate::i18n::tr("Cancel"), gtk::ResponseType::Cancel);
+        dialog.add_button(
+            crate::i18n::tr("Discard Changes"),
+            gtk::ResponseType::Reject,
+        );
+        dialog.add_button(crate::i18n::tr("Save"), gtk::ResponseType::Accept);
         dialog.set_default_response(gtk::ResponseType::Accept);
 
         let on_proceed = std::cell::RefCell::new(Some(on_proceed));
@@ -4297,11 +4327,13 @@ impl Window {
         win.borrow_mut().closing = true;
 
         let message = if tab_count == 1 {
-            format!("Save changes to “{first_name}” before closing?")
+            crate::i18n::tr("Save changes to “{name}” before closing?")
+                .replace("{name}", &first_name)
         } else if count == 1 {
-            "Save changes to 1 document before closing?".to_string()
+            crate::i18n::tr("Save changes to 1 document before closing?").to_string()
         } else {
-            format!("Save changes to {count} documents before closing?")
+            crate::i18n::tr("Save changes to {count} documents before closing?")
+                .replace("{count}", &count.to_string())
         };
         let dialog = gtk::MessageDialog::new(
             Some(&window),
@@ -4311,18 +4343,24 @@ impl Window {
             &message,
         );
         dialog.set_modal(true);
-        dialog.set_secondary_text(Some("Your changes will be lost if you don’t save them."));
-        dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+        dialog.set_secondary_text(Some(crate::i18n::tr(
+            "Your changes will be lost if you don’t save them.",
+        )));
+        dialog.add_button(crate::i18n::tr("Cancel"), gtk::ResponseType::Cancel);
         dialog.add_button(
             if count == 1 {
-                "Discard Changes"
+                crate::i18n::tr("Discard Changes")
             } else {
-                "Discard All"
+                crate::i18n::tr("Discard All")
             },
             gtk::ResponseType::Reject,
         );
         dialog.add_button(
-            if count == 1 { "Save" } else { "Save All" },
+            if count == 1 {
+                crate::i18n::tr("Save")
+            } else {
+                crate::i18n::tr("Save All")
+            },
             gtk::ResponseType::Accept,
         );
         dialog.set_default_response(gtk::ResponseType::Accept);
@@ -4467,21 +4505,21 @@ impl Window {
 
         let window = win.borrow().window.clone();
         let chooser = gtk::FileChooserNative::new(
-            Some("Export as HTML"),
+            Some(crate::i18n::tr("Export as HTML")),
             Some(&window),
             gtk::FileChooserAction::Save,
-            Some("Export"),
-            Some("Cancel"),
+            Some(crate::i18n::tr("Export")),
+            Some(crate::i18n::tr("Cancel")),
         );
         chooser.set_modal(true);
         chooser.set_do_overwrite_confirmation(true);
         let html_filter = gtk::FileFilter::new();
-        html_filter.set_name(Some("HTML files"));
+        html_filter.set_name(Some(crate::i18n::tr("HTML files")));
         html_filter.add_pattern("*.html");
         html_filter.add_pattern("*.htm");
         chooser.add_filter(html_filter);
         let all_filter = gtk::FileFilter::new();
-        all_filter.set_name(Some("All files"));
+        all_filter.set_name(Some(crate::i18n::tr("All files")));
         all_filter.add_pattern("*");
         chooser.add_filter(all_filter);
 
@@ -4525,7 +4563,11 @@ impl Window {
                 path.set_extension("html");
             }
             if let Err(error) = files::write_text(&path, &document) {
-                Window::show_error(&win, "Could not export the file", &error.to_string());
+                Window::show_error(
+                    &win,
+                    crate::i18n::tr("Could not export the file"),
+                    &error.to_string(),
+                );
                 return;
             }
             Window::toast(
@@ -4590,11 +4632,11 @@ impl Window {
             (state.window.clone(), dir)
         };
         let chooser = gtk::FileChooserNative::new(
-            Some("Import footnotes"),
+            Some(crate::i18n::tr("Import footnotes")),
             Some(&parent),
             gtk::FileChooserAction::Open,
-            Some("Import"),
-            Some("Cancel"),
+            Some(crate::i18n::tr("Import")),
+            Some(crate::i18n::tr("Cancel")),
         );
         chooser.set_modal(true);
         match dir {
@@ -4664,12 +4706,13 @@ impl Window {
                 .or_else(|| std::env::current_dir().ok());
             (state.window.clone(), dir)
         };
+        let title = crate::i18n::tr_owned(&title);
         let chooser = gtk::FileChooserNative::new(
             Some(&title),
             Some(&parent),
             gtk::FileChooserAction::Save,
-            Some("Export"),
-            Some("Cancel"),
+            Some(crate::i18n::tr("Export")),
+            Some(crate::i18n::tr("Cancel")),
         );
         chooser.set_modal(true);
         chooser.set_do_overwrite_confirmation(true);
@@ -5065,11 +5108,12 @@ impl Window {
             "new-tab-request" => Window::new_welcome_tab(win),
             "reload-request" => Window::reload_tab(win, id, true),
             "close-request" => {
-                let count = win.borrow().tabs.len();
-                if count > 1 {
-                    Window::close_tab_by_id(win, id);
-                } else {
-                    win.borrow().window.close();
+                Window::close_tab_by_id(win, id);
+            }
+            "set-ui-language" => {
+                if let Some(locale) = payload.get("locale").and_then(Value::as_str) {
+                    crate::i18n::set_locale(locale);
+                    Window::rebuild_menu(win);
                 }
             }
             "move-tab" => {
@@ -5470,7 +5514,7 @@ fn window_chip(icon: &str, tooltip: &str, extra_class: Option<&str>) -> gtk::But
 
 fn install_filters(chooser: &impl IsA<gtk::FileChooser>) {
     let supported = gtk::FileFilter::new();
-    supported.set_name(Some("Markdown, CSV, Todo and DOT files"));
+    supported.set_name(Some(crate::i18n::tr("Markdown, CSV, Todo and DOT files")));
     for pattern in [
         "*.md",
         "*.markdown",
@@ -5493,35 +5537,35 @@ fn install_filters(chooser: &impl IsA<gtk::FileChooser>) {
     chooser.add_filter(supported);
 
     let markdown = gtk::FileFilter::new();
-    markdown.set_name(Some("Markdown files"));
+    markdown.set_name(Some(crate::i18n::tr("Markdown files")));
     for pattern in ["*.md", "*.markdown", "*.mdown", "*.mkd", "*.mdx", "*.txt"] {
         markdown.add_pattern(pattern);
     }
     chooser.add_filter(markdown);
 
     let csv_filter = gtk::FileFilter::new();
-    csv_filter.set_name(Some("CSV and TSV files"));
+    csv_filter.set_name(Some(crate::i18n::tr("CSV and TSV files")));
     for pattern in ["*.csv", "*.tsv", "*.tab"] {
         csv_filter.add_pattern(pattern);
     }
     chooser.add_filter(csv_filter);
 
     let todo_filter = gtk::FileFilter::new();
-    todo_filter.set_name(Some("Todo.txt files"));
+    todo_filter.set_name(Some(crate::i18n::tr("Todo.txt files")));
     for pattern in ["*.todo", "*.todotxt", "todo.txt", "*.todo.txt", "done.txt"] {
         todo_filter.add_pattern(pattern);
     }
     chooser.add_filter(todo_filter);
 
     let dot_filter = gtk::FileFilter::new();
-    dot_filter.set_name(Some("Graphviz DOT files"));
+    dot_filter.set_name(Some(crate::i18n::tr("Graphviz DOT files")));
     for pattern in ["*.dot", "*.gv"] {
         dot_filter.add_pattern(pattern);
     }
     chooser.add_filter(dot_filter);
 
     let everything = gtk::FileFilter::new();
-    everything.set_name(Some("All files"));
+    everything.set_name(Some(crate::i18n::tr("All files")));
     everything.add_pattern("*");
     chooser.add_filter(everything);
 }

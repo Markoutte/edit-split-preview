@@ -12,6 +12,7 @@
 #ifndef MDVIEW_SHELL_H
 #define MDVIEW_SHELL_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* Commands shared with src/macos/backend.rs. Keep the two lists in sync. */
@@ -56,6 +57,7 @@ void mdv_window_close(uint64_t win);
 void mdv_window_action(uint64_t win, const char *action);
 int mdv_window_is_maximized(uint64_t win);
 void mdv_window_set_title(uint64_t win, const char *title);
+void mdv_set_language(const char *locale);
 void mdv_window_toggle_fullscreen(uint64_t win);
 void mdv_window_set_doc_state(uint64_t win, int has_doc, int has_path, int dirty, int save_enabled);
 void mdv_window_sync_mode(uint64_t win, const char *mode);
@@ -115,5 +117,6 @@ void mdv_rust_window_should_close(uint64_t win);
 int mdv_rust_quit_request(void);
 void mdv_rust_timer(uint64_t req);
 void mdv_rust_system_theme_changed(int dark);
+size_t mdv_rust_translate(const char *key, char *out, size_t out_len);
 
 #endif /* MDVIEW_SHELL_H */

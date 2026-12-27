@@ -56,6 +56,15 @@ const WINDOW_CLASS: PCWSTR = w!("ESP.Mdview.MainWindow");
 const WINDOW_TITLE: PCWSTR = w!("ESP");
 const APP_USER_MODEL_ID: PCWSTR = w!("io.mdtool.MarkdownViewer");
 
+/// Build a NUL-terminated UTF-16 string for Win32 menu APIs.
+fn wide(value: &str) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt as _;
+    std::ffi::OsStr::new(value)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
 /// Posted to the window when a native dialog can run outside the document model.
 const MSG_RUN_DIALOG: u32 = 1;
 /// Posted by the file watcher (`watch.rs`) when a watched folder changed.
@@ -1395,28 +1404,55 @@ fn show_header_menu(hwnd: HWND) {
         let Ok(menu) = CreatePopupMenu() else {
             return;
         };
+        let open_folder = wide(&format!(
+            "{}\tCtrl+Shift+O",
+            crate::i18n::tr("Open Folder…")
+        ));
+        let reload = wide(&format!(
+            "{}\tCtrl+R",
+            crate::i18n::tr("Reload from disk")
+        ));
+        let export = wide(crate::i18n::tr("Export as HTML…"));
+        let shortcuts = wide(&format!("{}\t?", crate::i18n::tr("Keyboard shortcuts")));
+        let settings = wide(crate::i18n::tr("Settings…"));
+        let about = wide(crate::i18n::tr("About ESP"));
         let _ = AppendMenuW(
             menu,
             MF_STRING,
             CMD_OPEN_FOLDER as usize,
-            w!("Open Folder…\tCtrl+Shift+O"),
+            PCWSTR(open_folder.as_ptr()),
         );
         let _ = AppendMenuW(
             menu,
             MF_STRING,
             CMD_RELOAD as usize,
-            w!("Reload from disk\tCtrl+R"),
+            PCWSTR(reload.as_ptr()),
         );
-        let _ = AppendMenuW(menu, MF_STRING, CMD_EXPORT as usize, w!("Export as HTML…"));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_EXPORT as usize,
+            PCWSTR(export.as_ptr()),
+        );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(
             menu,
             MF_STRING,
             CMD_SHORTCUTS as usize,
-            w!("Keyboard shortcuts\t?"),
+            PCWSTR(shortcuts.as_ptr()),
         );
-        let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS as usize, w!("Settings…"));
-        let _ = AppendMenuW(menu, MF_STRING, CMD_ABOUT as usize, w!("About ESP"));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_SETTINGS as usize,
+            PCWSTR(settings.as_ptr()),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_ABOUT as usize,
+            PCWSTR(about.as_ptr()),
+        );
         let mut point = POINT::default();
         let _ = GetCursorPos(&mut point);
         let selected = TrackPopupMenu(

@@ -130,6 +130,10 @@ and Graphviz `.gv` files with the space bar in Finder.
   reachable from the keyboard when the row is focused). Closing the active
   document shows the next open document, or the welcome screen when none are
   left. The refresh button reloads a folder's children.
+- Closing the last open document with <kbd>Ctrl</kbd> <kbd>W</kbd> leaves the
+  window open on the welcome screen instead of closing the window. Pressing
+  <kbd>Ctrl</kbd> <kbd>W</kbd> again on the welcome screen closes the window.
+  The same rule applies to the Linux tab strip.
 - **New File** (the welcome-screen button, or <kbd>Ctrl</kbd> <kbd>T</kbd>)
   creates an untitled Markdown document right away; **New Document…**
   (<kbd>Ctrl</kbd> <kbd>N</kbd>) also lets you pick the initial type (Markdown,
@@ -161,6 +165,11 @@ and Graphviz `.gv` files with the space bar in Finder.
   and still ask for a real path on Save.
 - Editor and preview font families and sizes can be changed in **Settings** and
   are remembered between sessions.
+- **Interface language** in **Settings** offers **System**, **English**,
+  **Русский** and **中文**. System follows the operating-system locale. The
+  choice applies immediately to the web UI and native menus; native dialogs
+  and file choosers follow the same language. Document text, file names and
+  preview content are never translated, and the choice is remembered per user.
 - Automatic reload when a file changes on disk while clean; a banner offers a
   reload when local edits would be lost.
 - Recent files, drag and drop, single-instance handling and opening files from
@@ -175,8 +184,11 @@ and Graphviz `.gv` files with the space bar in Finder.
   KaTeX fonts are embedded; remote images stay remote. CSV tables export as
   static HTML tables.
 - **Footnotes** in the status bar open a per-document footnote panel. Select
-  text in the editor or preview, add a text footnote and optionally record
-  voice notes with the microphone. Wavy underlines and numbered markers appear
+  text in the editor or preview, right-click it and choose **Add footnote** (or
+  open the panel and click **Add footnote**), add a text footnote and
+  optionally record voice notes with the microphone. The selection menu also
+  offers Cut, Copy, Paste and Select All where the surface supports editing.
+  Wavy underlines and numbered markers appear
   in the Markdown/HTML preview; click one to read it, play its audio or edit it.
   Footnotes are stored in the application state folder and follow the document
   through Save As. The panel imports text-viewer's `Footnotes` Markdown export
@@ -707,7 +719,7 @@ maximise, and use <kbd>Alt</kbd> <kbd>F4</kbd> to close it.
 | New document… (choose Markdown, Plain text, HTML, CSV, Todo.txt or DOT) | <kbd>Ctrl</kbd> <kbd>N</kbd> |
 | New file (untitled Markdown) | <kbd>Ctrl</kbd> <kbd>T</kbd> |
 | Reload from disk | <kbd>Ctrl</kbd> <kbd>R</kbd> |
-| Close document / close window | <kbd>Ctrl</kbd> <kbd>W</kbd> (closes the active document; closes the window when it is the last one) |
+| Close document / close window | <kbd>Ctrl</kbd> <kbd>W</kbd> (closes the active document; when the last document closes, the welcome screen stays open. On the welcome screen it closes the window.) |
 | Reorder / pin tabs (Linux only) | Drag a tab; right-click it to Pin / Unpin |
 | Quit | <kbd>Ctrl</kbd> <kbd>Q</kbd> |
 | Editor only | <kbd>Ctrl</kbd> <kbd>1</kbd> |
@@ -750,6 +762,10 @@ launches.
 
 Footnotes follow text-viewer's document-comment model and can be exchanged
 through its Markdown export format:
+
+Select text in the editor or preview and use the **Add footnote** item in the
+right-click menu to open the footnote editor with that quote already filled
+in. The status bar's **Footnotes** panel offers the same command.
 
 ```markdown
 # Footnotes
@@ -856,6 +872,7 @@ time a voice note is recorded.
 src/
   main.rs          CLI, asset discovery, per-platform entry point
   files.rs         decoding, atomic writes, line endings, URI helpers (shared)
+  i18n.rs          native menu and dialog strings for English, Russian and Chinese
   session.rs       workspace session store: open documents, folders, active document (shared)
   footnotes.rs     per-document footnotes, voice recordings and Markdown exchange (shared)
   exporter.rs      self-contained HTML export (shared)
@@ -893,6 +910,9 @@ assets/
   index.html       UI shell (including the Windows header and window controls)
   styles.css       themes, typography and the Windows chrome
   app.js           editor, Markdown preview, CSV/todo.txt viewers and settings
+  i18n.js          runtime localization: system locale, Settings choice and DOM translation
+  i18n-ru.js       Russian UI catalog and dynamic-message patterns
+  i18n-zh.js       Chinese UI catalog and dynamic-message patterns
   export.css       export-only layout overrides
   icon.svg         Ubuntu/Linux application artwork
   icon.icns        macOS bundle icon (Dock/Finder)
@@ -923,6 +943,7 @@ examples/
 tools/
   make-macos-icon.py  regenerates the macOS Dock icon (Pillow)
   make-windows-icon.py regenerates the Windows 11 icon and assets/icon.ico (Pillow)
+  make-i18n.py        regenerates assets/i18n-ru.js and assets/i18n-zh.js
   screenshot.ps1      captures the app window for UI checks
   click.ps1           clicks/drags inside the app window for UI checks
 install.ps1 / install.cmd         Windows installer (per user, no admin)
@@ -967,6 +988,12 @@ through WebView2's `window.chrome.webview.postMessage` on Windows, plus a small
 is used; the UI is loaded over `file://`. Both macOS and Windows grant the web
 view access to local files so relative images work; navigation away from the UI
 shell is intercepted and handed back to Rust.
+
+The interface language is chosen in **Settings** (or follows the system locale
+by default). `assets/i18n.js` translates the UI chrome at runtime, while
+document text and file names are excluded. The page sends `set-ui-language` to
+the shell so native menus and dialogs use the same language; the native strings
+live in `src/i18n.rs` (and the Objective-C menu bridge on macOS).
 
 Heavy libraries are loaded lazily: Mermaid, KaTeX and highlight.js are only
 fetched when a document needs them. Mermaid output is cached by source and

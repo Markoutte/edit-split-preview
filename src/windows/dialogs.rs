@@ -62,15 +62,30 @@ pub enum Dialog {
 /// Save filters for the save panel, keyed by document extension.
 fn save_filters(extension: &str) -> Vec<(HSTRING, HSTRING)> {
     let rows: [(&str, &str); 2] = match extension {
-        "md" => [("Markdown", "*.md;*.markdown;*.txt"), ("All files", "*.*")],
-        "csv" => [("CSV tables", "*.csv;*.tsv"), ("All files", "*.*")],
-        "todo.txt" => [
-            ("Todo.txt", "*.todo.txt;*.todotxt;*.todo"),
-            ("All files", "*.*"),
+        "md" => [
+            (crate::i18n::tr("Markdown"), "*.md;*.markdown;*.txt"),
+            (crate::i18n::tr("All files"), "*.*"),
         ],
-        "dot" => [("Graphviz DOT", "*.dot;*.gv"), ("All files", "*.*")],
-        "html" => [("HTML", "*.html;*.htm"), ("All files", "*.*")],
-        _ => [("All files", "*.*"), ("All files", "*.*")],
+        "csv" => [
+            (crate::i18n::tr("CSV tables"), "*.csv;*.tsv"),
+            (crate::i18n::tr("All files"), "*.*"),
+        ],
+        "todo.txt" => [
+            (crate::i18n::tr("Todo.txt"), "*.todo.txt;*.todotxt;*.todo"),
+            (crate::i18n::tr("All files"), "*.*"),
+        ],
+        "dot" => [
+            (crate::i18n::tr("Graphviz DOT"), "*.dot;*.gv"),
+            (crate::i18n::tr("All files"), "*.*"),
+        ],
+        "html" => [
+            (crate::i18n::tr("HTML"), "*.html;*.htm"),
+            (crate::i18n::tr("All files"), "*.*"),
+        ],
+        _ => [
+            (crate::i18n::tr("All files"), "*.*"),
+            (crate::i18n::tr("All files"), "*.*"),
+        ],
     };
     rows.iter()
         .map(|(name, spec)| (HSTRING::from(*name), HSTRING::from(*spec)))
@@ -131,7 +146,7 @@ unsafe fn folder_dialog(hwnd: HWND, request: u64, dir: Option<&str>) {
         let options =
             dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_PICKFOLDERS;
         dialog.SetOptions(options)?;
-        let title = HSTRING::from("Open Folder");
+        let title = HSTRING::from(crate::i18n::tr("Open Folder"));
         let _ = dialog.SetTitle(&title);
         if let Some(dir) = dir.filter(|dir| !dir.is_empty()) {
             if let Ok(item) = folder_item(dir) {
@@ -320,11 +335,16 @@ pub fn run(hwnd: HWND, dialog: Dialog) {
             Dialog::Alert { title, detail } => message_dialog(hwnd, &title, &detail),
             Dialog::About { version } => {
                 let detail = format!(
-                    "Version {version}\n\n\
-                     A fast, native Markdown, CSV, todo.txt and Graphviz DOT reader and editor.\n\n\
-                     Rendering: marked, DOMPurify, KaTeX, Mermaid, Graphviz, Vis.js and CodeMirror.\n\
-                     Web view: Microsoft Edge WebView2.\n\n\
-                     MIT licensed."
+                    "{}\n\n{}\n\n{}\n{}\n\n{}",
+                    crate::i18n::tr("Version {version}").replace("{version}", version),
+                    crate::i18n::tr(
+                        "A fast, native Markdown, CSV, todo.txt and Graphviz DOT reader and editor."
+                    ),
+                    crate::i18n::tr(
+                        "Rendering: marked, DOMPurify, KaTeX, Mermaid, Graphviz, Vis.js and CodeMirror."
+                    ),
+                    crate::i18n::tr("Web view: Microsoft Edge WebView2."),
+                    crate::i18n::tr("MIT licensed.")
                 );
                 message_dialog(hwnd, "ESP", &detail);
             }

@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 use crate::exporter::build_export;
 use crate::files;
+use crate::i18n;
 #[cfg(target_os = "macos")]
 use crate::macos::{backend, recents, PLATFORM};
 use crate::session;
@@ -244,16 +245,44 @@ impl App {
             // MDVIEW_SMOKE=1 prints a JSON summary and exits; "close" and "quit"
             // exercise the native window/termination paths.
             let mode = std::env::var("MDVIEW_SMOKE").unwrap_or_default();
+            let close_document = mode == "close-doc";
+            let timer_mode = mode.clone();
             let request = self.new_request();
             self.timers.insert(
                 request,
-                Box::new(move |app| match mode.as_str() {
+                Box::new(move |app| match timer_mode.as_str() {
                     "close" => app.close_window_soon(),
                     "quit" => backend::app_terminate(),
                     _ => App::run_smoke(app),
                 }),
             );
             backend::later(request, 2500);
+            if close_document {
+                let request = self.new_request();
+                self.timers.insert(
+                    request,
+                    Box::new(|app| {
+                        let id = app.active;
+                        app.close_tab_by_id(id);
+                    }),
+                );
+                backend::later(request, 1000);
+            }
+            if mode == "close-key" {
+                let request = self.new_request();
+                self.timers.insert(
+                    request,
+                    Box::new(|app| {
+                        let id = app.active;
+                        app.eval_js(
+                            id,
+                            "document.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', code: 'KeyW', ctrlKey: true, bubbles: true, cancelable: true }));",
+                            Box::new(|_, _| {}),
+                        );
+                    }),
+                );
+                backend::later(request, 1000);
+            }
         }
     }
 
@@ -279,6 +308,9 @@ impl App {
             openFiles: window.__mdview ? window.__mdview.state.workspaceFiles.length : -1, \
             sidebar: document.getElementById('project-sidebar') \
                 ? !document.getElementById('project-sidebar').hidden : false, \
+            welcome: document.getElementById('welcome') \
+                ? !document.getElementById('welcome').hidden : false, \
+            welcomeClass: document.body.classList.contains('empty'), \
             tabsHidden: document.getElementById('tabs-panel') \
                 ? document.getElementById('tabs-panel').hidden : false, \
             modKeys: Array.from(document.querySelectorAll('#shortcuts kbd')) \
@@ -810,13 +842,48 @@ impl App {
         }
     }
 
+    fn is_welcome_tab(tab: &Tab) -> bool {
+        !tab.has_doc && tab.path.is_none() && tab.draft_path.is_none()
+    }
+
+    fn is_document_tab(tab: &Tab) -> bool {
+        !Self::is_welcome_tab(tab)
+    }
+
+    fn ensure_welcome_tab(&mut self) -> u64 {
+        if let Some(id) = self
+            .tabs
+            .iter()
+            .find(|tab| Self::is_welcome_tab(tab))
+            .map(|tab| tab.id)
+        {
+            return id;
+        }
+        self.add_tab(None, false, false)
+    }
+
     fn close_tab_by_id(&mut self, id: u64) {
-        if self.tabs.len() <= 1 {
-            self.request_close();
+        let Some(tab) = self.tab(id) else {
+            return;
+        };
+        if Self::is_welcome_tab(tab) {
+            // Closing a document is not the same as closing the window. With
+            // no documents left the window stays on the welcome screen.
+            if self.tabs.len() <= 1 {
+                self.request_close();
+            }
             return;
         }
-        if self.busy() || self.tab(id).is_none() {
+        if self.busy() {
             return;
+        }
+        let other_documents = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.id != id && Self::is_document_tab(tab))
+            .count();
+        if other_documents == 0 {
+            self.ensure_welcome_tab();
         }
         let dirty = self.tab(id).map(|tab| tab.dirty).unwrap_or(false);
         if !dirty {
@@ -845,11 +912,11 @@ impl App {
         backend::dialog_confirm(
             self.win,
             request,
-            &format!("Save changes to “{name}”?"),
-            "Your changes will be lost if you don’t save them before closing this tab.",
-            "Save",
-            "Discard Changes",
-            "Cancel",
+            &i18n::tr("Save changes to “{name}”?").replace("{name}", &name),
+            i18n::tr("Your changes will be lost if you don’t save them before closing this tab."),
+            i18n::tr("Save"),
+            i18n::tr("Discard Changes"),
+            i18n::tr("Cancel"),
         );
     }
 
@@ -1416,11 +1483,14 @@ impl App {
         backend::dialog_confirm(
             self.win,
             request,
-            &format!("Save changes to “{name}” before opening another file?"),
-            "Your changes will be lost if you don’t save them before opening another file.",
-            "Save",
-            "Discard Changes",
-            "Cancel",
+            &i18n::tr("Save changes to “{name}” before opening another file?")
+                .replace("{name}", &name),
+            i18n::tr(
+                "Your changes will be lost if you don’t save them before opening another file.",
+            ),
+            i18n::tr("Save"),
+            i18n::tr("Discard Changes"),
+            i18n::tr("Cancel"),
         );
     }
 
@@ -1883,7 +1953,7 @@ impl App {
         if self.debug {
             eprintln!("mdview: tab {id} failed: {message}");
         }
-        self.show_error("The interface could not be loaded", message);
+        self.show_error(i18n::tr("The interface could not be loaded"), message);
     }
 
     // ------------------------------------------------------------------
@@ -2105,7 +2175,7 @@ impl App {
             dir_text.as_deref(),
             &name,
             &extension,
-            "Save File",
+            i18n::tr("Save File"),
         );
     }
 
@@ -2134,7 +2204,7 @@ impl App {
         };
         if let Err(error) = saved {
             self.finish_save(false, then);
-            self.show_error("Could not save the file", &error.to_string());
+            self.show_error(i18n::tr("Could not save the file"), &error.to_string());
             return;
         }
 
@@ -2265,11 +2335,14 @@ impl App {
             backend::dialog_confirm(
                 self.win,
                 request,
-                &format!("Save changes to “{name}” before reloading from disk?"),
-                "Your changes will be lost if you don’t save them before reloading from disk.",
-                "Save",
-                "Discard Changes",
-                "Cancel",
+                &i18n::tr("Save changes to “{name}” before reloading from disk?")
+                    .replace("{name}", &name),
+                i18n::tr(
+                    "Your changes will be lost if you don’t save them before reloading from disk.",
+                ),
+                i18n::tr("Save"),
+                i18n::tr("Discard Changes"),
+                i18n::tr("Cancel"),
             );
         } else {
             self.reload_tab_now(id, &path);
@@ -2561,15 +2634,21 @@ impl App {
         let count = dirty.len();
         let first_id = dirty[0].0;
         let message = if count == 1 {
-            format!("Save changes to “{}” before closing?", dirty[0].1)
+            i18n::tr("Save changes to “{name}” before closing?")
+                .replace("{name}", &dirty[0].1)
         } else {
-            format!("Save changes to {count} documents before closing?")
+            i18n::tr("Save changes to {count} documents before closing?")
+                .replace("{count}", &count.to_string())
         };
-        let accept = if count == 1 { "Save" } else { "Save All" };
-        let reject = if count == 1 {
-            "Discard Changes"
+        let accept = if count == 1 {
+            i18n::tr("Save")
         } else {
-            "Discard All"
+            i18n::tr("Save All")
+        };
+        let reject = if count == 1 {
+            i18n::tr("Discard Changes")
+        } else {
+            i18n::tr("Discard All")
         };
 
         self.closing = true;
@@ -2609,10 +2688,10 @@ impl App {
             self.win,
             request,
             &message,
-            "Your changes will be lost if you don’t save them.",
+            i18n::tr("Your changes will be lost if you don’t save them."),
             accept,
             reject,
-            "Cancel",
+            i18n::tr("Cancel"),
         );
     }
 
@@ -2664,11 +2743,17 @@ impl App {
 
         let count = dirty.len();
         let message = if count == 1 {
-            format!("Save changes to “{}” before quitting?", dirty[0].1)
+            i18n::tr("Save changes to “{name}” before quitting?")
+                .replace("{name}", &dirty[0].1)
         } else {
-            format!("Save changes to {count} documents before quitting?")
+            i18n::tr("Save changes to {count} documents before quitting?")
+                .replace("{count}", &count.to_string())
         };
-        let accept = if count == 1 { "Save" } else { "Save All" };
+        let accept = if count == 1 {
+            i18n::tr("Save")
+        } else {
+            i18n::tr("Save All")
+        };
 
         self.closing = true;
         self.quitting = false;
@@ -2697,10 +2782,10 @@ impl App {
             self.win,
             request,
             &message,
-            "Your changes will be lost if you don’t save them.",
+            i18n::tr("Your changes will be lost if you don’t save them."),
             accept,
-            "Discard Changes",
-            "Cancel",
+            i18n::tr("Discard Changes"),
+            i18n::tr("Cancel"),
         );
         0
     }
@@ -2790,7 +2875,7 @@ impl App {
                     path.set_extension("html");
                 }
                 if let Err(error) = files::write_text(&path, &document) {
-                    app.show_error("Could not export the file", &error.to_string());
+                    app.show_error(i18n::tr("Could not export the file"), &error.to_string());
                     return;
                 }
                 let name = path
@@ -2806,7 +2891,7 @@ impl App {
             dir.as_deref(),
             &name,
             "html",
-            "Export as HTML",
+            i18n::tr("Export as HTML"),
         );
     }
 
@@ -2879,6 +2964,11 @@ impl App {
             .and_then(Value::as_str)
             .unwrap_or("Export footnotes archive")
             .to_string();
+        let title = if title == "Export footnotes archive" {
+            i18n::tr("Export footnotes archive").to_string()
+        } else {
+            title
+        };
         let dir = self
             .active_tab()
             .and_then(|tab| tab.path.as_ref())
@@ -3356,11 +3446,7 @@ impl App {
             "new-tab-request" => self.new_document("markdown"),
             "reload-request" => self.reload_tab(logical, true),
             "close-request" => {
-                if self.tabs.len() > 1 {
-                    self.close_tab_by_id(logical);
-                } else {
-                    self.request_close();
-                }
+                self.close_tab_by_id(logical);
             }
             "select-tab" => {
                 if let Some(tab) = payload.get("tab").and_then(Value::as_u64) {
@@ -3409,6 +3495,15 @@ impl App {
             "quit-request" => {
                 if self.request_quit() == 1 {
                     backend::app_terminate();
+                }
+            }
+            "set-ui-language" => {
+                if let Some(locale) = payload.get("locale").and_then(Value::as_str) {
+                    crate::i18n::set_locale(locale);
+                    if self.debug {
+                        eprintln!("mdview: ui language -> {locale}");
+                    }
+                    backend::set_language(locale);
                 }
             }
             "close-root" => {
@@ -3501,11 +3596,7 @@ impl App {
             backend::CMD_SETTINGS => self.js_call_active("showSettings", None),
             backend::CMD_CLOSE_TAB => {
                 let id = if tab != 0 { tab } else { self.active };
-                if self.tabs.len() > 1 {
-                    self.close_tab_by_id(id);
-                } else {
-                    self.request_close();
-                }
+                self.close_tab_by_id(id);
             }
             backend::CMD_SELECT_TAB => {
                 if tab != 0 {

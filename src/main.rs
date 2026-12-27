@@ -15,6 +15,7 @@ mod exporter;
 mod files;
 mod footnotes;
 mod hexview;
+mod i18n;
 mod jq;
 mod session;
 

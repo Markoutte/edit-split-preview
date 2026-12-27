@@ -40,6 +40,9 @@ pub fn create_window(win: u64) {
     shell::create_window(win);
 }
 
+/// The Windows menu is built on demand, so it reads the shared locale directly.
+pub fn set_language(_locale: &str) {}
+
 pub fn present(win: u64) {
     shell::present(win);
 }

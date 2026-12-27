@@ -49,6 +49,7 @@ const STORE = {
   previewFontSize: 'mdview.previewFontSize',
   binaryBuffer: 'mdview.binaryBuffer',
   jqFilter: 'mdview.jqFilter',
+  language: 'mdview.language',
 };
 
 // Autosave waits for this quiet period after the last edit before writing.
@@ -210,32 +211,6 @@ function isLinuxPlatform() {
 
 function modLabel() {
   return isMacPlatform() ? '⌘' : 'Ctrl';
-}
-
-function platformLabel(text) {
-  if (!isMacPlatform()) return text;
-  return text.replace(/Ctrl-click/g, '⌘-click').replace(/Ctrl\+/g, '⌘');
-}
-
-// Rewrite the static shortcut sheet and hints for macOS (⌘ instead of Ctrl).
-function localizePlatformLabels() {
-  if (!isMacPlatform()) return;
-  document.querySelectorAll('kbd').forEach((el) => {
-    const text = el.textContent.trim();
-    if (text === 'Ctrl') el.textContent = '⌘';
-    else if (text === 'F11') el.textContent = '⌃⌘F';
-  });
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-  const nodes = [];
-  while (walker.nextNode()) nodes.push(walker.currentNode);
-  nodes.forEach((node) => {
-    const value = node.nodeValue;
-    if (!value || !/Ctrl[-+]/.test(value)) return;
-    // Never rewrite document text: only the app's own labels and hints.
-    const parent = node.parentElement;
-    if (parent && parent.closest('.CodeMirror, #preview, #viewer-content')) return;
-    node.nodeValue = platformLabel(value);
-  });
 }
 
 /* ------------------------------------------------------------------ *
@@ -2110,7 +2085,7 @@ function renderCsvPreview(source) {
   }
   if (messages.length) {
     const notice = document.createElement('div');
-    notice.className = 'csv-notice';
+    notice.className = 'csv-notice i18n-ui';
     messages.forEach((message) => {
       const line = document.createElement('div');
       line.textContent = message;
@@ -2122,7 +2097,7 @@ function renderCsvPreview(source) {
   const filtering = hasActiveCsvFilters();
   if (filtering) {
     const bar = document.createElement('div');
-    bar.className = 'csv-filter-bar';
+    bar.className = 'csv-filter-bar i18n-ui';
     const summary = document.createElement('span');
     summary.className = 'csv-filter-summary';
     summary.textContent =
@@ -2142,7 +2117,7 @@ function renderCsvPreview(source) {
 
   if (!data.rows.length || data.cols === 0) {
     const empty = document.createElement('div');
-    empty.className = 'csv-empty';
+    empty.className = 'csv-empty i18n-ui';
     empty.textContent = 'No rows to preview. Start typing CSV above.';
     view.appendChild(empty);
   } else {
@@ -2178,7 +2153,7 @@ function renderCsvPreview(source) {
 
       const sortButton = document.createElement('button');
       sortButton.type = 'button';
-      sortButton.className = 'csv-sort';
+      sortButton.className = 'csv-sort i18n-ui';
       sortButton.setAttribute('data-column', String(column));
       sortButton.title =
         'Sort by ' + label + ' · ' + modLabel() + '-click to compare columns';
@@ -2199,7 +2174,7 @@ function renderCsvPreview(source) {
         filterWrap.className = 'csv-filter-wrap';
         const filterInput = document.createElement('input');
         filterInput.type = 'search';
-        filterInput.className = 'csv-filter';
+        filterInput.className = 'csv-filter i18n-ui';
         filterInput.placeholder = 'Filter';
         const filterValue =
           state.csvFilters && state.csvFilters[column] != null
@@ -2260,7 +2235,7 @@ function renderCsvPreview(source) {
     view.appendChild(table);
     if (filtering && !shownRows.length) {
       const empty = document.createElement('div');
-      empty.className = 'csv-empty';
+      empty.className = 'csv-empty i18n-ui';
       empty.textContent = 'No rows match the current filters.';
       view.appendChild(empty);
     }
@@ -2926,7 +2901,7 @@ function buildTodoHeader() {
   const tabButtons = {};
   const tabCounts = {};
   [
-    ['open', 'Open'],
+    ['open', 'Open tasks'],
     ['today', 'Today'],
     ['done', 'Done'],
     ['all', 'All'],
@@ -3157,14 +3132,14 @@ function renderTodoPreview(source) {
   view.className = 'todo-view';
 
   const fixed = document.createElement('div');
-  fixed.className = 'todo-fixed';
+  fixed.className = 'todo-fixed i18n-ui';
   fixed.append(buildTodoHeader(), buildTodoAddForm());
 
   const scroll = document.createElement('div');
   scroll.className = 'todo-scroll';
 
   const hint = document.createElement('p');
-  hint.className = 'todo-hint';
+  hint.className = 'todo-hint i18n-ui';
   hint.textContent =
     'Type (A) for priority, +project, @context or key:value like due:2026-12-31. ' +
     'Editing a chip or typing @, + or a key suggests existing tags. Click a chip to change it.';
@@ -3226,7 +3201,7 @@ function renderTodoList() {
   const fragment = document.createDocumentFragment();
   if (!sorted.length) {
     const empty = document.createElement('li');
-    empty.className = 'todo-empty';
+    empty.className = 'todo-empty i18n-ui';
     empty.textContent = entries.length
       ? settings.filter === 'today'
         ? 'No tasks due today.'
@@ -4973,7 +4948,7 @@ function validateMarkdownSyntax(source) {
 
 function buildSyntaxIssuesPanel(diagnostics) {
   const panel = document.createElement('aside');
-  panel.className = 'syntax-issues';
+  panel.className = 'syntax-issues i18n-ui';
   panel.setAttribute('aria-label', 'HTML and CSS syntax check');
   const title = document.createElement('div');
   title.className = 'syntax-issues-title';
@@ -5619,7 +5594,7 @@ function mermaidError(host, error, source) {
   host.classList.add('error');
   host.textContent = '';
   const title = document.createElement('div');
-  title.className = 'mermaid-error-title';
+  title.className = 'mermaid-error-title i18n-ui';
   title.textContent = 'Mermaid diagram error';
   const detail = document.createElement('div');
   detail.className = 'mermaid-error-detail';
@@ -5702,7 +5677,7 @@ function decorateCodeBlocks() {
 
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'copy-btn';
+    btn.className = 'copy-btn i18n-ui';
     btn.textContent = 'Copy';
     btn.addEventListener('click', async (event) => {
       event.preventDefault();
@@ -7557,7 +7532,7 @@ function renderBinaryPreview() {
 
   if (!bin.fileSize) {
     const empty = document.createElement('div');
-    empty.className = 'binary-empty';
+    empty.className = 'binary-empty i18n-ui';
     empty.textContent = 'This file is empty.';
     view.appendChild(empty);
     binaryViewHost().replaceChildren(view);
@@ -7926,7 +7901,7 @@ async function renderPreview(force, options) {
   try {
     html = renderMarkdownWithSources(extracted.text, taskSource.offset);
   } catch (e) {
-    html = '<p class="math-error">Could not parse this document: ' + escapeHtml(e.message) + '</p>';
+    html = '<p class="math-error i18n-ui">Could not parse this document: ' + escapeHtml(e.message) + '</p>';
   }
   allowPreviewStyles = true;
   try {
@@ -8029,7 +8004,7 @@ function editorOffsetAt(position) {
   return offset + position.ch;
 }
 
-function readFootnoteSelection() {
+function previewFootnoteSelection() {
   const selection = window.getSelection ? window.getSelection() : null;
   if (
     selection &&
@@ -8040,8 +8015,12 @@ function readFootnoteSelection() {
   ) {
     const raw = String(selection.toString() || '');
     const quote = raw.trim();
-    if (quote) return { quote, start: -1, end: -1, source: 'preview' };
+    if (quote) return { quote, raw, start: -1, end: -1, source: 'preview' };
   }
+  return null;
+}
+
+function editorFootnoteSelection() {
   if (editor && editor.somethingSelected()) {
     const raw = editor.getSelection();
     const quote = raw.trim();
@@ -8049,9 +8028,13 @@ function readFootnoteSelection() {
       const lead = raw.length - raw.replace(/^\s+/, '').length;
       const from = editor.getCursor('from');
       const start = editorOffsetAt(from) + lead;
-      return { quote, start, end: start + quote.length, source: 'editor' };
+      return { quote, raw, start, end: start + quote.length, source: 'editor' };
     }
   }
+  return null;
+}
+
+function codeFootnoteSelection() {
   if (
     isCodeViewKind(state.kind) &&
     dom.codeInput &&
@@ -8062,10 +8045,21 @@ function readFootnoteSelection() {
     if (quote) {
       const lead = raw.length - raw.replace(/^\s+/, '').length;
       const start = dom.codeInput.selectionStart + lead;
-      return { quote, start, end: start + quote.length, source: 'editor' };
+      return { quote, raw, start, end: start + quote.length, source: 'editor' };
     }
   }
   return null;
+}
+
+function readFootnoteSelection(surface) {
+  if (surface === 'preview') return previewFootnoteSelection();
+  if (surface === 'editor') return editorFootnoteSelection();
+  if (surface === 'code') return codeFootnoteSelection();
+  return (
+    previewFootnoteSelection() ||
+    editorFootnoteSelection() ||
+    codeFootnoteSelection()
+  );
 }
 
 function commonPrefixLength(left, right) {
@@ -8291,7 +8285,7 @@ function renderFootnotesPanel() {
   if (!state.footnotes.length) {
     const empty = document.createElement('p');
     empty.className = 'footnotes-empty';
-    empty.textContent = 'No footnotes yet. Select text in the editor or preview and choose “Add footnote”.';
+    empty.textContent = 'No footnotes yet. Select text, then right-click and choose “Add footnote”.';
     dom.footnotesList.appendChild(empty);
     return;
   }
@@ -8712,11 +8706,14 @@ function openFootnoteEditor(footnote) {
 }
 
 function openNewFootnoteEditor() {
+  openNewFootnoteEditorWith(readFootnoteSelection());
+}
+
+function openNewFootnoteEditorWith(selection) {
   if (!currentFootnoteKey()) {
     showToast('Save the document before adding footnotes', 'error');
     return;
   }
-  const selection = readFootnoteSelection();
   const draft = footnoteEditorDraft(null);
   if (selection) {
     draft.quote = selection.quote;
@@ -8728,6 +8725,270 @@ function openNewFootnoteEditor() {
     );
   }
   openFootnoteEditor(draft);
+}
+
+let textContextMenuState = null;
+
+function textContextMenuButton(label, hint, onSelect, primary) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.setAttribute('role', 'menuitem');
+  button.tabIndex = -1;
+  if (primary) button.classList.add('text-context-primary');
+  const name = document.createElement('span');
+  name.textContent = label;
+  button.appendChild(name);
+  if (hint) {
+    const key = document.createElement('span');
+    key.className = 'text-context-hint';
+    key.textContent = hint;
+    button.appendChild(key);
+  }
+  button.addEventListener('click', onSelect);
+  return button;
+}
+
+function textContextMenuSeparator() {
+  const separator = document.createElement('div');
+  separator.className = 'text-context-sep';
+  separator.setAttribute('role', 'separator');
+  return separator;
+}
+
+async function copyTextToClipboard(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (error) {
+    // Fall through to the selection-based copy used by older web views.
+  }
+  try {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.left = '-9999px';
+    area.style.top = '0';
+    document.body.appendChild(area);
+    area.select();
+    const copied = document.execCommand('copy');
+    area.remove();
+    return copied;
+  } catch (error) {
+    return false;
+  }
+}
+
+async function readTextFromClipboard() {
+  if (!navigator.clipboard || !navigator.clipboard.readText) return null;
+  try {
+    return await navigator.clipboard.readText();
+  } catch (error) {
+    return null;
+  }
+}
+
+function cutContextSelection(surface, selection) {
+  copyTextToClipboard(selection.raw || selection.quote);
+  if (surface === 'editor' && editor && editor.somethingSelected()) {
+    editor.replaceSelection('');
+    editor.focus();
+    return;
+  }
+  if (surface === 'code' && dom.codeInput) {
+    const start = dom.codeInput.selectionStart;
+    const end = dom.codeInput.selectionEnd;
+    if (start === end) return;
+    dom.codeInput.focus();
+    dom.codeInput.setRangeText('', start, end, 'end');
+    dom.codeInput.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+}
+
+async function pasteContextSelection(surface) {
+  const text = await readTextFromClipboard();
+  if (text === null) {
+    showToast('Could not read the clipboard', 'error');
+    return;
+  }
+  if (!text) return;
+  if (surface === 'editor' && editor) {
+    editor.focus();
+    editor.replaceSelection(text);
+    return;
+  }
+  if (surface === 'code' && dom.codeInput) {
+    const start = dom.codeInput.selectionStart;
+    const end = dom.codeInput.selectionEnd;
+    dom.codeInput.focus();
+    dom.codeInput.setRangeText(text, start, end, 'end');
+    dom.codeInput.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+}
+
+function selectAllContextSurface(surface) {
+  if (surface === 'editor' && editor) {
+    editor.focus();
+    editor.execCommand('selectAll');
+    return;
+  }
+  if (surface === 'code' && dom.codeInput) {
+    dom.codeInput.focus();
+    dom.codeInput.select();
+  }
+}
+
+function closeTextContextMenu(restoreFocus) {
+  const current = textContextMenuState;
+  textContextMenuState = null;
+  if (dom.textContextMenu) {
+    dom.textContextMenu.hidden = true;
+    dom.textContextMenu.textContent = '';
+  }
+  if (!restoreFocus || !current) return;
+  if (current.surface === 'editor' && editor) {
+    editor.focus();
+  } else if (current.surface === 'code' && dom.codeInput) {
+    dom.codeInput.focus();
+  } else if (current.surface === 'preview' && dom.preview) {
+    dom.preview.focus({ preventScroll: true });
+  }
+}
+
+function positionTextContextMenu(menu, x, y) {
+  menu.style.visibility = 'hidden';
+  menu.hidden = false;
+  const rect = menu.getBoundingClientRect();
+  const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+  const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+  menu.style.left = Math.min(Math.max(8, x), maxLeft) + 'px';
+  menu.style.top = Math.min(Math.max(8, y), maxTop) + 'px';
+  menu.style.visibility = '';
+}
+
+function showTextContextMenu(event, surface) {
+  const menu = dom.textContextMenu;
+  if (!menu) return false;
+  if (!currentFootnoteKey() || isReaderKind(state.kind)) return false;
+  const selection = readFootnoteSelection(surface);
+  if (!selection) return false;
+  event.preventDefault();
+  event.stopPropagation();
+  closeTextContextMenu(false);
+  textContextMenuState = { surface, selection };
+  menu.textContent = '';
+  const mod = isMacPlatform() ? '⌘' : 'Ctrl+';
+
+  menu.appendChild(
+    textContextMenuButton(
+      'Add footnote',
+      '',
+      () => {
+        const current = textContextMenuState;
+        closeTextContextMenu(false);
+        if (current) openNewFootnoteEditorWith(current.selection);
+      },
+      true
+    )
+  );
+  menu.appendChild(textContextMenuSeparator());
+
+  if (surface === 'editor' || surface === 'code') {
+    menu.appendChild(
+      textContextMenuButton('Cut', mod + 'X', () => {
+        const current = textContextMenuState;
+        if (!current) return;
+        closeTextContextMenu(true);
+        cutContextSelection(current.surface, current.selection);
+      })
+    );
+  }
+  menu.appendChild(
+    textContextMenuButton('Copy', mod + 'C', () => {
+      const current = textContextMenuState;
+      if (!current) return;
+      closeTextContextMenu(true);
+      copyTextToClipboard(current.selection.raw || current.selection.quote).then((copied) => {
+        if (!copied) showToast('Could not copy to the clipboard', 'error');
+      });
+    })
+  );
+
+  if (surface === 'editor' || surface === 'code') {
+    menu.appendChild(
+      textContextMenuButton('Paste', mod + 'V', () => {
+        const current = textContextMenuState;
+        if (!current) return;
+        closeTextContextMenu(true);
+        pasteContextSelection(current.surface);
+      })
+    );
+    menu.appendChild(textContextMenuSeparator());
+    menu.appendChild(
+      textContextMenuButton('Select All', mod + 'A', () => {
+        const current = textContextMenuState;
+        if (!current) return;
+        closeTextContextMenu(true);
+        selectAllContextSurface(current.surface);
+      })
+    );
+  }
+
+  positionTextContextMenu(menu, event.clientX, event.clientY);
+  const first = menu.querySelector('button');
+  if (first) first.focus({ preventScroll: true });
+  return true;
+}
+
+function setupTextContextMenu() {
+  const menu = dom.textContextMenu;
+  if (!menu) return;
+  document.addEventListener(
+    'pointerdown',
+    (event) => {
+      if (menu.hidden || menu.contains(event.target)) return;
+      closeTextContextMenu(false);
+    },
+    true
+  );
+  document.addEventListener(
+    'keydown',
+    (event) => {
+      if (menu.hidden) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeTextContextMenu(true);
+        return;
+      }
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+      const items = Array.from(menu.querySelectorAll('button'));
+      if (!items.length) return;
+      event.preventDefault();
+      const index = items.indexOf(document.activeElement);
+      const next =
+        event.key === 'ArrowDown'
+          ? (index + 1 + items.length) % items.length
+          : (index - 1 + items.length) % items.length;
+      items[next].focus();
+    },
+    true
+  );
+  window.addEventListener('resize', () => closeTextContextMenu(false));
+  window.addEventListener('blur', () => closeTextContextMenu(false));
+  const bind = (node, surface) => {
+    if (!node) return;
+    node.addEventListener(
+      'contextmenu',
+      (event) => showTextContextMenu(event, surface),
+      true
+    );
+  };
+  bind(dom.editor, 'editor');
+  bind(dom.preview, 'preview');
+  bind(dom.codeInput, 'code');
 }
 
 function closeFootnoteEditor() {
@@ -9853,7 +10114,7 @@ async function ensurePdfJs() {
 function readerButton(label, title, onClick) {
   const button = document.createElement('button');
   button.type = 'button';
-  button.className = 'reader-toolbar-btn';
+  button.className = 'reader-toolbar-btn i18n-ui';
   button.textContent = label;
   if (title) button.title = title;
   if (title) button.setAttribute('aria-label', title);
@@ -9863,7 +10124,7 @@ function readerButton(label, title, onClick) {
 
 function readerMessage(text, error) {
   const host = document.createElement('div');
-  host.className = 'reader-message' + (error ? ' is-error' : '');
+  host.className = 'reader-message i18n-ui' + (error ? ' is-error' : '');
   if (!error) {
     const spinner = document.createElement('span');
     spinner.className = 'doc-loading-spinner';
@@ -10159,7 +10420,7 @@ function renderCbzViewer(reader) {
   pageInput.min = '1';
   pageInput.max = String(reader.pages.length);
   pageInput.value = '1';
-  pageInput.className = 'reader-page-input';
+  pageInput.className = 'reader-page-input i18n-ui';
   pageInput.setAttribute('aria-label', 'Page number');
   const pageLabel = document.createElement('span');
   pageLabel.className = 'reader-page-label';
@@ -10638,7 +10899,7 @@ function renderEpubViewer(reader) {
   toolbar.appendChild(spacer);
   if (reader.toc && reader.toc.length) {
     const toc = document.createElement('select');
-    toc.className = 'reader-epub-toc';
+    toc.className = 'reader-epub-toc i18n-ui';
     toc.setAttribute('aria-label', 'Table of contents');
     toc.title = 'Table of contents';
     for (const entry of reader.toc) {
@@ -10949,7 +11210,7 @@ function renderPdfViewer(reader) {
   pageInput.min = '1';
   pageInput.max = String(reader.numPages);
   pageInput.value = '1';
-  pageInput.className = 'reader-page-input';
+  pageInput.className = 'reader-page-input i18n-ui';
   pageInput.setAttribute('aria-label', 'Page number');
   const pageCount = document.createElement('span');
   pageCount.className = 'reader-page-label';
@@ -18848,12 +19109,33 @@ function openSettings() {
   syncAutosaveControl();
   syncFontControls();
   syncBinaryBufferControl();
+  syncLanguageControl();
   dom.settings.hidden = false;
   if (dom.autosaveToggle) dom.autosaveToggle.focus({ preventScroll: true });
 }
 
 function closeSettings() {
   if (dom.settings) dom.settings.hidden = true;
+}
+
+function syncLanguageControl() {
+  if (!dom.languageSelect || !window.espI18n) return;
+  dom.languageSelect.value = window.espI18n.preference;
+}
+
+function sendLanguageToNative() {
+  if (!window.espI18n) return;
+  native.send('set-ui-language', {
+    locale: window.espI18n.locale,
+    preference: window.espI18n.preference,
+  });
+}
+
+function applyLanguagePreference(value) {
+  if (!window.espI18n) return;
+  window.espI18n.setPreference(value);
+  syncLanguageControl();
+  sendLanguageToNative();
 }
 
 function syncAutosaveControl() {
@@ -19119,6 +19401,11 @@ function setupOverlays() {
   if (dom.autosaveToggle) {
     dom.autosaveToggle.addEventListener('change', () => {
       setAutosave(dom.autosaveToggle.checked);
+    });
+  }
+  if (dom.languageSelect) {
+    dom.languageSelect.addEventListener('change', () => {
+      applyLanguagePreference(dom.languageSelect.value);
     });
   }
   if (dom.statusDocName) {
@@ -20570,7 +20857,10 @@ window.mdtool = {
     }
     document.documentElement.dataset.platform =
       data.platform === 'macos' ? 'mac' : data.platform === 'windows' ? 'windows' : 'linux';
-    localizePlatformLabels();
+    if (window.espI18n) {
+      window.espI18n.setPlatform(document.documentElement.dataset.platform || '');
+    }
+    sendLanguageToNative();
     setupChrome();
     setupWindowResize();
     applyTopInset(data.topInset);
@@ -21243,7 +21533,27 @@ window.mdtool = {
   },
 
   showWelcome() {
+    state.hasDoc = false;
+    state.dirty = false;
+    state.docPath = null;
+    state.draftPath = null;
+    state.docName = '';
+    state.docProjectRoot = '';
+    state.baseHref = state.cwdHref || '';
+    state.savedText = '';
+    state.companion = null;
+    state.binary = null;
+    if (editor) {
+      editor.setValue('');
+      editor.clearHistory();
+    }
+    if (dom.codeInput) dom.codeInput.value = '';
+    if (dom.codeHighlight) dom.codeHighlight.textContent = '';
+    if (dom.preview) dom.preview.replaceChildren();
+    setDocumentKind('markdown');
     showWelcomeScreen();
+    updateDirtyUI();
+    updateCompanionUI();
     hideDocumentLoading({ token: documentLoadToken, started: performance.now() - 1000 });
   },
 
@@ -21630,6 +21940,7 @@ function cacheDom() {
   dom.codePanelFilter = document.getElementById('code-panel-filter');
   dom.codePanelList = document.getElementById('code-panel-list');
   dom.footnoteOverlay = document.getElementById('footnote-overlay');
+  dom.textContextMenu = document.getElementById('text-context-menu');
   dom.footnoteTitle = document.getElementById('footnote-title');
   dom.footnoteQuoteInput = document.getElementById('footnote-quote-input');
   dom.footnoteTextInput = document.getElementById('footnote-text-input');
@@ -21739,6 +22050,7 @@ function cacheDom() {
   dom.viewerClose = document.getElementById('viewer-close');
   dom.shortcuts = document.getElementById('shortcuts');
   dom.settings = document.getElementById('settings');
+  dom.languageSelect = document.getElementById('setting-language');
   dom.autosaveToggle = document.getElementById('setting-autosave');
   dom.editorFontFamily = document.getElementById('setting-font-family');
   dom.editorFontSize = document.getElementById('setting-font-size');
@@ -21837,6 +22149,7 @@ function boot() {
   setupCodeNavPanel();
   setupDocTypeControl();
   setupFootnotes();
+  setupTextContextMenu();
   setupCompanion();
   setupBinaryControls();
   setupImageControls();
@@ -21851,6 +22164,7 @@ function boot() {
   setupDotControls();
   syncDotControls();
   applyFontSettings();
+  syncLanguageControl();
 
   setSplit(state.split, false);
   applyMode(state.mode, { persist: false, notify: false });

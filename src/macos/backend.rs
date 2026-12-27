@@ -43,6 +43,7 @@ extern "C" {
     fn mdv_window_action(win: u64, action: *const c_char);
     fn mdv_window_is_maximized(win: u64) -> c_int;
     fn mdv_window_set_title(win: u64, title: *const c_char);
+    fn mdv_set_language(locale: *const c_char);
     fn mdv_window_toggle_fullscreen(win: u64);
     fn mdv_window_set_doc_state(
         win: u64,
@@ -132,6 +133,11 @@ pub fn window_is_maximized(win: u64) -> bool {
 pub fn window_set_title(win: u64, title: &str) {
     let title = c_string(title);
     unsafe { mdv_window_set_title(win, title.as_ptr()) }
+}
+
+pub fn set_language(locale: &str) {
+    let locale = c_string(locale);
+    unsafe { mdv_set_language(locale.as_ptr()) }
 }
 
 pub fn window_toggle_fullscreen(win: u64) {

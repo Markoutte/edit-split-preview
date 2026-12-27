@@ -31,6 +31,21 @@
 
 static BOOL gDebug = NO;
 
+static NSString *MDVTr(NSString *key) {
+    if (key.length == 0) {
+        return key;
+    }
+    char buffer[4096];
+    size_t length = mdv_rust_translate(key.UTF8String, buffer, sizeof(buffer));
+    if (length == 0) {
+        return key;
+    }
+    NSString *value = [[NSString alloc] initWithBytes:buffer
+                                               length:length
+                                             encoding:NSUTF8StringEncoding];
+    return value ?: key;
+}
+
 /* ------------------------------------------------------------------------- *
  * Colours
  * ------------------------------------------------------------------------- */
@@ -633,7 +648,7 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
         return;
     }
     NSString *message = [NSString stringWithFormat:@"%@\n\n%@", failing,
-                                                   error.localizedDescription ?: @"Could not load the interface"];
+                                                   error.localizedDescription ?: MDVTr(@"Could not load the interface")];
     mdv_rust_tab_failed(self.winId, self.tabId, message.UTF8String);
 }
 
@@ -645,7 +660,7 @@ static void MDVWriteSnapshot(NSView *view, NSString *path) {
                      completionHandler:(void (^)(void))completionHandler {
     NSAlert *alert = [[NSAlert alloc] init];
     alert.messageText = message;
-    [alert addButtonWithTitle:@"OK"];
+    [alert addButtonWithTitle:MDVTr(@"OK")];
     [alert beginSheetModalForWindow:webView.window
                   completionHandler:^(NSModalResponse response) {
                       (void)response;
@@ -1354,6 +1369,7 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
 @property (nonatomic, assign) BOOL launched;
 @property (nonatomic, assign) NSInteger lastSystemDark;
 @property (nonatomic, strong) dispatch_source_t appearanceTimer;
+- (void)buildMenu;
 @end
 
 @implementation MDVAppDelegate
@@ -1378,7 +1394,9 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
                         key:(NSString *)key
                         tag:(int)tag
                   modifiers:(NSEventModifierFlags)modifiers {
-    NSMenuItem *item = [menu addItemWithTitle:title action:@selector(rustCommand:) keyEquivalent:key ?: @""];
+    NSMenuItem *item = [menu addItemWithTitle:MDVTr(title)
+                                       action:@selector(rustCommand:)
+                                keyEquivalent:key ?: @""];
     item.target = self;
     item.tag = tag;
     if (key.length > 0) {
@@ -1397,24 +1415,24 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
     [self addRustItem:appMenu title:@"About ESP" key:@"" tag:MDV_CMD_ABOUT];
     [self addRustItem:appMenu title:@"Settings…" key:@"," tag:MDV_CMD_SETTINGS];
     [appMenu addItem:[NSMenuItem separatorItem]];
-    NSMenuItem *servicesItem = [[NSMenuItem alloc] initWithTitle:@"Services" action:nil keyEquivalent:@""];
+    NSMenuItem *servicesItem = [[NSMenuItem alloc] initWithTitle:MDVTr(@"Services") action:nil keyEquivalent:@""];
     NSMenu *servicesMenu = [[NSMenu alloc] init];
     servicesItem.submenu = servicesMenu;
     [appMenu addItem:servicesItem];
     NSApp.servicesMenu = servicesMenu;
     [appMenu addItem:[NSMenuItem separatorItem]];
-    [appMenu addItemWithTitle:@"Hide ESP" action:@selector(hide:) keyEquivalent:@"h"];
-    NSMenuItem *hideOthers = [appMenu addItemWithTitle:@"Hide Others"
+    [appMenu addItemWithTitle:MDVTr(@"Hide ESP") action:@selector(hide:) keyEquivalent:@"h"];
+    NSMenuItem *hideOthers = [appMenu addItemWithTitle:MDVTr(@"Hide Others")
                                                 action:@selector(hideOtherApplications:)
                                          keyEquivalent:@"h"];
     hideOthers.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
-    [appMenu addItemWithTitle:@"Show All" action:@selector(unhideAllApplications:) keyEquivalent:@""];
+    [appMenu addItemWithTitle:MDVTr(@"Show All") action:@selector(unhideAllApplications:) keyEquivalent:@""];
     [appMenu addItem:[NSMenuItem separatorItem]];
-    [appMenu addItemWithTitle:@"Quit ESP" action:@selector(terminate:) keyEquivalent:@"q"];
+    [appMenu addItemWithTitle:MDVTr(@"Quit ESP") action:@selector(terminate:) keyEquivalent:@"q"];
 
     NSMenuItem *fileItem = [[NSMenuItem alloc] init];
     [mainMenu addItem:fileItem];
-    NSMenu *fileMenu = [[NSMenu alloc] initWithTitle:@"File"];
+    NSMenu *fileMenu = [[NSMenu alloc] initWithTitle:MDVTr(@"File")];
     fileItem.submenu = fileMenu;
     [self addRustItem:fileMenu title:@"New File" key:@"t" tag:MDV_CMD_NEW_TAB];
     [self addRustItem:fileMenu title:@"New Document…" key:@"n" tag:MDV_CMD_NEW];
@@ -1442,7 +1460,7 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
 
     NSMenuItem *editItem = [[NSMenuItem alloc] init];
     [mainMenu addItem:editItem];
-    NSMenu *editMenu = [[NSMenu alloc] initWithTitle:@"Edit"];
+    NSMenu *editMenu = [[NSMenu alloc] initWithTitle:MDVTr(@"Edit")];
     editItem.submenu = editMenu;
     [self addRustItem:editMenu title:@"Undo" key:@"z" tag:MDV_CMD_UNDO];
     [self addRustItem:editMenu
@@ -1451,14 +1469,14 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
                   tag:MDV_CMD_REDO
             modifiers:NSEventModifierFlagCommand | NSEventModifierFlagShift];
     [editMenu addItem:[NSMenuItem separatorItem]];
-    [editMenu addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
-    [editMenu addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
-    [editMenu addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+    [editMenu addItemWithTitle:MDVTr(@"Cut") action:@selector(cut:) keyEquivalent:@"x"];
+    [editMenu addItemWithTitle:MDVTr(@"Copy") action:@selector(copy:) keyEquivalent:@"c"];
+    [editMenu addItemWithTitle:MDVTr(@"Paste") action:@selector(paste:) keyEquivalent:@"v"];
     [self addRustItem:editMenu title:@"Select All" key:@"a" tag:MDV_CMD_SELECT_ALL];
 
     NSMenuItem *viewItem = [[NSMenuItem alloc] init];
     [mainMenu addItem:viewItem];
-    NSMenu *viewMenu = [[NSMenu alloc] initWithTitle:@"View"];
+    NSMenu *viewMenu = [[NSMenu alloc] initWithTitle:MDVTr(@"View")];
     viewItem.submenu = viewMenu;
     [self addRustItem:viewMenu title:@"Editor Only" key:@"1" tag:MDV_CMD_MODE_EDIT];
     [self addRustItem:viewMenu title:@"Split View" key:@"2" tag:MDV_CMD_MODE_SPLIT];
@@ -1488,17 +1506,17 @@ static MDVWindow *MDVWindowFor(uint64_t win) {
 
     NSMenuItem *windowItem = [[NSMenuItem alloc] init];
     [mainMenu addItem:windowItem];
-    NSMenu *windowMenu = [[NSMenu alloc] initWithTitle:@"Window"];
+    NSMenu *windowMenu = [[NSMenu alloc] initWithTitle:MDVTr(@"Window")];
     windowItem.submenu = windowMenu;
-    [windowMenu addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
-    [windowMenu addItemWithTitle:@"Zoom" action:@selector(performZoom:) keyEquivalent:@""];
+    [windowMenu addItemWithTitle:MDVTr(@"Minimize") action:@selector(performMiniaturize:) keyEquivalent:@"m"];
+    [windowMenu addItemWithTitle:MDVTr(@"Zoom") action:@selector(performZoom:) keyEquivalent:@""];
     [windowMenu addItem:[NSMenuItem separatorItem]];
-    [windowMenu addItemWithTitle:@"Bring All to Front" action:@selector(arrangeInFront:) keyEquivalent:@""];
+    [windowMenu addItemWithTitle:MDVTr(@"Bring All to Front") action:@selector(arrangeInFront:) keyEquivalent:@""];
     NSApp.windowsMenu = windowMenu;
 
     NSMenuItem *helpItem = [[NSMenuItem alloc] init];
     [mainMenu addItem:helpItem];
-    NSMenu *helpMenu = [[NSMenu alloc] initWithTitle:@"Help"];
+    NSMenu *helpMenu = [[NSMenu alloc] initWithTitle:MDVTr(@"Help")];
     helpItem.submenu = helpMenu;
     [self addRustItem:helpMenu title:@"Keyboard Shortcuts" key:@"" tag:MDV_CMD_SHORTCUTS];
 
@@ -1692,6 +1710,17 @@ void mdv_run_app(int debug) {
     }
 }
 
+void mdv_set_language(const char *locale) {
+    (void)locale;
+    if (gDebug) {
+        fprintf(stderr, "mdview: native menu language -> %s (File=%s)\n",
+                locale ?: "en", MDVTr(@"File").UTF8String);
+    }
+    if (gDelegate) {
+        [gDelegate buildMenu];
+    }
+}
+
 void mdv_window_create(uint64_t win) {
     if (!gWindows) {
         gWindows = [NSMutableDictionary dictionary];
@@ -1768,17 +1797,17 @@ void mdv_window_action(uint64_t win, const char *action) {
         NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
         [menu setAutoenablesItems:NO];
         NSArray<NSArray *> *entries = @[
-            @[ @"New File", @(MDV_CMD_NEW_TAB) ],
-            @[ @"New Document…", @(MDV_CMD_NEW) ],
-            @[ @"Open…", @(MDV_CMD_OPEN) ],
-            @[ @"Open Folder…", @(MDV_CMD_OPEN_FOLDER) ],
-            @[ @"Save", @(MDV_CMD_SAVE) ],
-            @[ @"Save As…", @(MDV_CMD_SAVE_AS) ],
-            @[ @"Reload from Disk", @(MDV_CMD_RELOAD) ],
-            @[ @"Export as HTML…", @(MDV_CMD_EXPORT) ],
-            @[ @"Settings…", @(MDV_CMD_SETTINGS) ],
-            @[ @"Keyboard Shortcuts", @(MDV_CMD_SHORTCUTS) ],
-            @[ @"About ESP", @(MDV_CMD_ABOUT) ],
+            @[ MDVTr(@"New File"), @(MDV_CMD_NEW_TAB) ],
+            @[ MDVTr(@"New Document…"), @(MDV_CMD_NEW) ],
+            @[ MDVTr(@"Open…"), @(MDV_CMD_OPEN) ],
+            @[ MDVTr(@"Open Folder…"), @(MDV_CMD_OPEN_FOLDER) ],
+            @[ MDVTr(@"Save"), @(MDV_CMD_SAVE) ],
+            @[ MDVTr(@"Save As…"), @(MDV_CMD_SAVE_AS) ],
+            @[ MDVTr(@"Reload from Disk"), @(MDV_CMD_RELOAD) ],
+            @[ MDVTr(@"Export as HTML…"), @(MDV_CMD_EXPORT) ],
+            @[ MDVTr(@"Settings…"), @(MDV_CMD_SETTINGS) ],
+            @[ MDVTr(@"Keyboard Shortcuts"), @(MDV_CMD_SHORTCUTS) ],
+            @[ MDVTr(@"About ESP"), @(MDV_CMD_ABOUT) ],
         ];
         for (NSArray *entry in entries) {
             NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:entry[0]
@@ -1973,7 +2002,7 @@ void mdv_dialog_folder(uint64_t win, uint64_t req, const char *dir) {
     panel.canChooseFiles = NO;
     panel.canChooseDirectories = YES;
     panel.allowsMultipleSelection = NO;
-    panel.title = @"Open Folder";
+    panel.title = MDVTr(@"Open Folder");
     NSString *directory = MDVString(dir);
     if (directory.isAbsolutePath) {
         panel.directoryURL = [NSURL fileURLWithPath:directory isDirectory:YES];
@@ -1993,7 +2022,7 @@ void mdv_dialog_save(uint64_t win, uint64_t req, const char *dir, const char *na
         return;
     }
     NSSavePanel *panel = [NSSavePanel savePanel];
-    panel.title = MDVString(title) ?: @"Save";
+    panel.title = MDVString(title) ?: MDVTr(@"Save");
     NSString *suggested = MDVString(name) ?: @"Untitled.md";
     panel.nameFieldStringValue = suggested;
     (void)ext;
@@ -2021,9 +2050,9 @@ void mdv_dialog_confirm(uint64_t win, uint64_t req, const char *title, const cha
     alert.messageText = MDVString(title) ?: @"";
     alert.informativeText = MDVString(detail) ?: @"";
     alert.alertStyle = NSAlertStyleWarning;
-    [alert addButtonWithTitle:MDVString(accept) ?: @"Save"];
-    [alert addButtonWithTitle:MDVString(reject) ?: @"Discard"];
-    [alert addButtonWithTitle:MDVString(cancel) ?: @"Cancel"];
+    [alert addButtonWithTitle:MDVString(accept) ?: MDVTr(@"Save")];
+    [alert addButtonWithTitle:MDVString(reject) ?: MDVTr(@"Discard")];
+    [alert addButtonWithTitle:MDVString(cancel) ?: MDVTr(@"Cancel")];
     [alert beginSheetModalForWindow:window.window
                   completionHandler:^(NSModalResponse response) {
                       int answer = 0;
@@ -2042,7 +2071,7 @@ void mdv_dialog_alert(uint64_t win, const char *title, const char *detail) {
     alert.messageText = MDVString(title) ?: @"";
     alert.informativeText = MDVString(detail) ?: @"";
     alert.alertStyle = NSAlertStyleWarning;
-    [alert addButtonWithTitle:@"OK"];
+    [alert addButtonWithTitle:MDVTr(@"OK")];
     if (window) {
         [alert beginSheetModalForWindow:window.window
                       completionHandler:^(NSModalResponse response) {
@@ -2058,9 +2087,10 @@ void mdv_show_about(const char *version) {
         NSAboutPanelOptionApplicationName : @"ESP",
         NSAboutPanelOptionApplicationVersion : MDVString(version) ?: @"",
         NSAboutPanelOptionCredits : [[NSAttributedString alloc]
-            initWithString:@"A fast, native Markdown, CSV, todo.txt and Graphviz DOT reader and editor with live "
-                             @"Mermaid diagrams, LaTeX math, CSV tables and a split preview.\n\n"
-                             @"MIT licensed."],
+            initWithString:[NSString
+                stringWithFormat:@"%@\n\n%@",
+                                 MDVTr(@"A fast, native Markdown, CSV, todo.txt and Graphviz DOT reader and editor with live Mermaid diagrams, LaTeX math, CSV tables and a split preview."),
+                                 MDVTr(@"MIT licensed.")]],
     };
     [NSApp orderFrontStandardAboutPanelWithOptions:options];
 }

@@ -272,7 +272,7 @@
         <button id="footnotes-export" class="footnotes-action" type="button"
                 title="Export a ZIP archive with footnotes and voice notes">Export…</button>
       </div>
-      <p id="footnotes-hint" class="footnotes-hint">Select text in the editor or preview, then choose Add footnote.</p>
+      <p id="footnotes-hint" class="footnotes-hint">Select text in the editor or preview, then right-click and choose Add footnote.</p>
       <div id="footnotes-list" class="footnotes-list"></div>
     </aside>
     <aside id="code-panel" class="code-panel" hidden aria-label="Code navigation">
@@ -675,6 +675,20 @@
       <button class="overlay-close" type="button" aria-label="Close">&times;</button>
       <h2>Settings</h2>
       <div class="settings-list">
+        <label class="settings-row" for="setting-language">
+          <span class="settings-text">
+            <strong>Interface language</strong>
+            <span>Follows the system language unless you choose one. Changes apply to this window immediately.</span>
+          </span>
+          <span class="settings-font-controls">
+            <select id="setting-language" class="settings-input settings-select">
+              <option value="system">System</option>
+              <option value="en">English</option>
+              <option value="ru">Русский</option>
+              <option value="zh">中文</option>
+            </select>
+          </span>
+        </label>
         <label class="settings-row" for="setting-autosave">
           <span class="settings-text">
             <strong>Autosave changes</strong>
@@ -766,7 +780,7 @@
             <div><dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>O</kbd></dt><dd>Open folder</dd></div>
             <div><dt><kbd>Ctrl</kbd> <kbd>S</kbd></dt><dd>Save</dd></div>
             <div><dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>S</kbd></dt><dd>Save as…</dd></div>
-            <div><dt><kbd>Ctrl</kbd> <kbd>W</kbd></dt><dd>Close window</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>W</kbd></dt><dd>Close document</dd></div>
           </dl>
         </section>
         <section>
@@ -801,12 +815,17 @@
   </div>
 </div>
 
+<div id="text-context-menu" class="text-context-menu" role="menu" aria-label="Selected text" hidden></div>
+
 <script src="vendor/cm/codemirror.js"></script>
 <script src="vendor/cm/xml.js"></script>
 <script src="vendor/cm/markdown.js"></script>
 <script src="vendor/cm/closebrackets.js"></script>
 <script src="vendor/cm/matchbrackets.js"></script>
 <script src="vendor/cm/active-line.js"></script>
+<script src="i18n-ru.js"></script>
+<script src="i18n-zh.js"></script>
+<script src="i18n.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

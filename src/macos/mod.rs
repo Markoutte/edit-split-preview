@@ -61,6 +61,24 @@ unsafe fn text(pointer: *const c_char) -> Option<String> {
     Some(CStr::from_ptr(pointer).to_string_lossy().into_owned())
 }
 
+/// Translate an English native-UI key for Objective-C callers. Writes a
+/// NUL-terminated UTF-8 string into `out` and returns its byte length.
+#[no_mangle]
+pub extern "C" fn mdv_rust_translate(key: *const c_char, out: *mut c_char, out_len: usize) -> usize {
+    if key.is_null() || out.is_null() || out_len == 0 {
+        return 0;
+    }
+    let key = unsafe { CStr::from_ptr(key) }.to_string_lossy();
+    let value = crate::i18n::tr_owned(&key);
+    let bytes = value.as_bytes();
+    let copy = bytes.len().min(out_len - 1);
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out as *mut u8, copy);
+        *out.add(copy) = 0;
+    }
+    copy
+}
+
 /* ------------------------------------------------------------------------- *
  * Callbacks from shell.m
  * ------------------------------------------------------------------------- */
