@@ -336,7 +336,7 @@ pub fn run(hwnd: HWND, dialog: Dialog) {
             Dialog::About { version } => {
                 let detail = format!(
                     "{}\n\n{}\n\n{}\n{}\n\n{}",
-                    crate::i18n::tr("Version {version}").replace("{version}", version),
+                    crate::i18n::tr("Version {version}").replace("{version}", &version),
                     crate::i18n::tr(
                         "A fast, native Markdown, CSV, todo.txt and Graphviz DOT reader and editor."
                     ),
