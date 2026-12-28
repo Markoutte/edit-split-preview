@@ -4640,7 +4640,9 @@ impl Window {
         );
         chooser.set_modal(true);
         match dir {
-            Some(dir) => chooser.set_current_folder(dir),
+            Some(dir) => {
+                chooser.set_current_folder(dir);
+            }
             None => {
                 if let Ok(cwd) = std::env::current_dir() {
                     chooser.set_current_folder(cwd);
