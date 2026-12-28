@@ -324,7 +324,7 @@ pub fn dialog_alert(win: u64, title: &str, detail: &str) {
     unsafe { mdv_dialog_alert(win, title.as_ptr(), detail.as_ptr()) }
 }
 
-pub fn show_about(version: &str) {
+pub fn show_about(_win: u64, version: &str) {
     let version = c_string(version);
     unsafe { mdv_show_about(version.as_ptr()) }
 }
@@ -342,6 +342,6 @@ pub fn app_terminate() {
     unsafe { mdv_app_terminate() }
 }
 
-pub fn later(request: u64, ms: u32) {
+pub fn later(_win: u64, request: u64, ms: u32) {
     unsafe { mdv_later(request, ms as c_int) }
 }

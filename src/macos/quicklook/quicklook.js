@@ -877,6 +877,17 @@ function parseTodoTask(raw) {
   };
 }
 
+function todoRelationNumber(task, key) {
+  for (const token of task.meta) {
+    const colon = token.indexOf(':');
+    if (colon <= 0) continue;
+    if (token.slice(0, colon).toLowerCase() !== key) continue;
+    const value = token.slice(colon + 1);
+    if (/^\d+$/.test(value) && Number(value) > 0) return String(Number(value));
+  }
+  return null;
+}
+
 function renderTodo(source) {
   const entries = [];
   String(source)
@@ -902,9 +913,49 @@ function renderTodo(source) {
   view.appendChild(summary);
   const list = document.createElement('ul');
   list.className = 'todo-list';
-  for (const { task } of entries) {
+
+  const byLine = new Map();
+  const idMap = new Map();
+  entries.forEach((entry) => {
+    byLine.set(entry.line, entry);
+    const id = todoRelationNumber(entry.task, 'id');
+    if (id && !idMap.has(id)) idMap.set(id, entry);
+  });
+  const parentOf = new Map();
+  entries.forEach((entry) => {
+    const parentId = todoRelationNumber(entry.task, 'p');
+    if (!parentId) return;
+    const parent = idMap.get(parentId);
+    if (!parent || parent.line === entry.line) return;
+    parentOf.set(entry.line, parent.line);
+  });
+  entries.forEach((entry) => {
+    let current = parentOf.get(entry.line);
+    const seen = new Set([entry.line]);
+    while (current != null) {
+      if (seen.has(current)) {
+        parentOf.delete(entry.line);
+        break;
+      }
+      seen.add(current);
+      current = parentOf.get(current);
+    }
+  });
+  const childrenOf = new Map();
+  entries.forEach((entry) => childrenOf.set(entry.line, []));
+  const roots = [];
+  entries.forEach((entry) => {
+    const parentLine = parentOf.get(entry.line);
+    if (parentLine != null && byLine.has(parentLine)) childrenOf.get(parentLine).push(entry);
+    else roots.push(entry);
+  });
+
+  const appendEntry = (entry, depth) => {
+    const { task } = entry;
     const item = document.createElement('li');
-    item.className = 'todo-item' + (task.completed ? ' is-done' : '');
+    item.className =
+      'todo-item' + (task.completed ? ' is-done' : '') + (depth ? ' is-subtask' : '');
+    item.style.setProperty('--todo-depth', String(depth));
     const check = document.createElement('span');
     check.className = 'todo-check';
     check.setAttribute('aria-hidden', 'true');
@@ -954,7 +1005,10 @@ function renderTodo(source) {
     item.appendChild(check);
     item.appendChild(body);
     list.appendChild(item);
-  }
+    const children = childrenOf.get(entry.line) || [];
+    children.forEach((child) => appendEntry(child, depth + 1));
+  };
+  roots.forEach((entry) => appendEntry(entry, 0));
   view.appendChild(list);
   content.replaceChildren(view);
 }

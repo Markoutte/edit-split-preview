@@ -383,7 +383,7 @@ impl App {
                         );
                     }),
                 );
-                backend::later(request, 900);
+                backend::later(self.win, request, 900);
             }
             let request = self.new_request();
             self.timers.insert(
@@ -395,7 +395,7 @@ impl App {
                     _ => App::run_smoke(app),
                 }),
             );
-            backend::later(request, 2500);
+            backend::later(self.win, request, 2500);
             if close_document {
                 let request = self.new_request();
                 self.timers.insert(
@@ -405,7 +405,7 @@ impl App {
                         app.close_tab_by_id(id);
                     }),
                 );
-                backend::later(request, 1000);
+                backend::later(self.win, request, 1000);
             }
             if mode == "close-key" {
                 let request = self.new_request();
@@ -420,7 +420,7 @@ impl App {
                         );
                     }),
                 );
-                backend::later(request, 1000);
+                backend::later(self.win, request, 1000);
             }
             if mode == "new-window-key" {
                 let request = self.new_request();
@@ -435,7 +435,7 @@ impl App {
                         );
                     }),
                 );
-                backend::later(request, 1000);
+                backend::later(self.win, request, 1000);
             }
             if mode == "new-window-command" {
                 let request = self.new_request();
@@ -445,7 +445,7 @@ impl App {
                         app.on_command(app.win, 0, backend::CMD_NEW_WINDOW);
                     }),
                 );
-                backend::later(request, 1000);
+                backend::later(self.win, request, 1000);
             }
         }
     }
@@ -2815,6 +2815,7 @@ impl App {
     /// inside a native `should-close` callback would re-enter the shell's close
     /// handling (AppKit) or destroy the window mid-message (Win32).
     fn close_window_soon(&mut self) {
+        self.save_session();
         let request = self.new_request();
         self.timers.insert(
             request,
@@ -2823,7 +2824,7 @@ impl App {
                 backend::close_window(app.win);
             }),
         );
-        backend::later(request, 0);
+        backend::later(self.win, request, 0);
     }
 
     fn request_close(&mut self) {
@@ -2919,7 +2920,7 @@ impl App {
         }
         #[cfg(target_os = "windows")]
         {
-            backend::app_terminate();
+            crate::windows::quit_window_ready(self.win);
         }
     }
 
@@ -2927,6 +2928,10 @@ impl App {
         #[cfg(target_os = "macos")]
         {
             crate::macos::quit_cancelled();
+        }
+        #[cfg(target_os = "windows")]
+        {
+            crate::windows::quit_cancelled();
         }
     }
 
@@ -2946,6 +2951,10 @@ impl App {
         {
             crate::macos::request_new_window();
         }
+        #[cfg(target_os = "windows")]
+        {
+            crate::windows::request_new_window();
+        }
     }
 
     /// Start an app-wide quit from web UI code. Native macOS menu commands go
@@ -2957,9 +2966,7 @@ impl App {
         }
         #[cfg(target_os = "windows")]
         {
-            if self.request_quit() == 1 {
-                backend::app_terminate();
-            }
+            crate::windows::request_quit_from_web();
         }
     }
 
@@ -3885,7 +3892,7 @@ impl App {
             backend::CMD_UNDO => self.js_call_active("undo", None),
             backend::CMD_REDO => self.js_call_active("redo", None),
             backend::CMD_SELECT_ALL => self.js_call_active("selectAll", None),
-            backend::CMD_ABOUT => backend::show_about(VERSION),
+            backend::CMD_ABOUT => backend::show_about(self.win, VERSION),
             _ => {}
         }
     }

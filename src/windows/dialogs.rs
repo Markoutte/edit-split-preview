@@ -302,9 +302,9 @@ pub fn queue(win: u64, dialog: Dialog) {
     crate::windows::shell::queue_dialog(win, dialog);
 }
 
-pub fn show_about(version: &str) {
+pub fn show_about(win: u64, version: &str) {
     queue(
-        0,
+        win,
         Dialog::About {
             version: version.to_string(),
         },

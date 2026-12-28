@@ -79,12 +79,14 @@ fn store_path() -> Option<PathBuf> {
 }
 
 /// Read the last session, dropping duplicates and paths that no longer exist.
+#[allow(dead_code)]
 pub fn load() -> Session {
     store_path()
         .map(|path| load_from(&path))
         .unwrap_or_default()
 }
 
+#[allow(dead_code)]
 fn load_from(path: &Path) -> Session {
     let Ok(raw) = fs::read_to_string(path) else {
         return Session::default();
@@ -215,6 +217,7 @@ fn load_windows_from(path: &Path) -> Vec<Session> {
 /// indexes `paths` (not the tab vector); `pinned` and `kinds` are aligned with
 /// `paths` and missing entries default to false / no stored kind.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[allow(dead_code)]
 pub fn save(paths: &[PathBuf], active: usize, pinned: &[bool], kinds: &[Option<String>]) {
     let Some(path) = store_path() else {
         return;
@@ -223,6 +226,7 @@ pub fn save(paths: &[PathBuf], active: usize, pinned: &[bool], kinds: &[Option<S
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[allow(dead_code)]
 pub fn save_workspace(
     paths: &[PathBuf],
     active: usize,
@@ -280,6 +284,7 @@ fn workspace_payload(session: &Session) -> Value {
     )
 }
 
+#[allow(dead_code)]
 fn save_to(
     path: &Path,
     paths: &[PathBuf],

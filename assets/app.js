@@ -772,6 +772,7 @@ const state = {
   todoQuery: '',
   todoSuppressRender: false,
   todoFocusLine: null,
+  todoCollapsed: new Set(),
   mermaidTheme: null,
   resetScroll: true,
   pendingPreviewScroll: null,
@@ -2442,6 +2443,181 @@ function todoDueDate(task) {
   return null;
 }
 
+// Subtasks are stored as ordinary todo.txt metadata: a parent gets `id:N`
+// only while it has children, and every child points back with `p:N`.
+function todoMetaNumber(task, key) {
+  if (!task || !Array.isArray(task.meta)) return null;
+  for (const token of task.meta) {
+    const colon = token.indexOf(':');
+    if (colon <= 0) continue;
+    if (token.slice(0, colon).toLowerCase() !== key) continue;
+    const value = token.slice(colon + 1);
+    if (/^\d+$/.test(value) && Number(value) > 0) return String(Number(value));
+  }
+  return null;
+}
+
+function todoTaskId(task) {
+  return todoMetaNumber(task, 'id');
+}
+
+function todoTaskParentId(task) {
+  return todoMetaNumber(task, 'p');
+}
+
+function setTodoMetaKey(task, key, value) {
+  if (!task || !Array.isArray(task.meta)) return false;
+  const before = task.meta.join('\u0000');
+  const pattern = new RegExp('^' + key + ':', 'i');
+  const token = value == null || value === '' ? null : key + ':' + String(value);
+  const next = [];
+  let placed = false;
+  task.meta.forEach((item) => {
+    if (!pattern.test(item)) {
+      next.push(item);
+      return;
+    }
+    if (token && !placed) {
+      next.push(token);
+      placed = true;
+    }
+  });
+  if (token && !placed) next.push(token);
+  task.meta = next;
+  return task.meta.join('\u0000') !== before;
+}
+
+function removeTodoMetaKey(task, key) {
+  return setTodoMetaKey(task, key, null);
+}
+
+function todoUsedIds(entries) {
+  const used = new Set();
+  entries.forEach(({ task }) => {
+    task.meta.forEach((token) => {
+      const colon = token.indexOf(':');
+      if (colon <= 0) return;
+      const key = token.slice(0, colon).toLowerCase();
+      if (key !== 'id' && key !== 'p') return;
+      const value = token.slice(colon + 1);
+      if (/^\d+$/.test(value)) used.add(String(Number(value)));
+    });
+  });
+  return used;
+}
+
+function takeNextTodoId(used) {
+  let value = 1;
+  while (used.has(String(value))) value++;
+  used.add(String(value));
+  return String(value);
+}
+
+function buildTodoTree(entries) {
+  const byLine = new Map();
+  const idMap = new Map();
+  entries.forEach((entry) => {
+    byLine.set(entry.line, entry);
+    const id = todoTaskId(entry.task);
+    if (id && !idMap.has(id)) idMap.set(id, entry);
+  });
+
+  const parentOf = new Map();
+  entries.forEach((entry) => {
+    const parentId = todoTaskParentId(entry.task);
+    if (!parentId) return;
+    const parent = idMap.get(parentId);
+    if (!parent || parent.line === entry.line) return;
+    parentOf.set(entry.line, parent.line);
+  });
+
+  // Drop the edge that closes a parent cycle so malformed files still render.
+  entries.forEach((entry) => {
+    let current = parentOf.get(entry.line);
+    const seen = new Set([entry.line]);
+    while (current != null) {
+      if (seen.has(current)) {
+        parentOf.delete(entry.line);
+        break;
+      }
+      seen.add(current);
+      current = parentOf.get(current);
+    }
+  });
+
+  const childrenOf = new Map();
+  entries.forEach((entry) => childrenOf.set(entry.line, []));
+  const roots = [];
+  entries.forEach((entry) => {
+    const parentLine = parentOf.get(entry.line);
+    if (parentLine != null && childrenOf.has(parentLine)) {
+      childrenOf.get(parentLine).push(entry);
+    } else {
+      parentOf.delete(entry.line);
+      roots.push(entry);
+    }
+  });
+  return { entries, byLine, idMap, parentOf, childrenOf, roots };
+}
+
+function todoSubtreeLines(tree, line) {
+  const result = [];
+  const stack = [line];
+  while (stack.length) {
+    const current = stack.pop();
+    result.push(current);
+    const children = tree.childrenOf.get(current) || [];
+    children.forEach((child) => stack.push(child.line));
+  }
+  return result;
+}
+
+function reconcileTodoLines(lines) {
+  const entries = parseTodoSource(lines.join('\n'));
+  if (!entries.length) return lines;
+  const tree = buildTodoTree(entries);
+  const used = todoUsedIds(entries);
+  const touched = new Set();
+
+  // A task keeps exactly one id while it is referenced by subtasks, and no
+  // id at all as soon as its last subtask goes away.
+  entries.forEach((entry) => {
+    const children = tree.childrenOf.get(entry.line) || [];
+    if (children.length) {
+      const id = todoTaskId(entry.task);
+      const nextId = id || takeNextTodoId(used);
+      if (setTodoMetaKey(entry.task, 'id', nextId)) touched.add(entry.line);
+    } else if (removeTodoMetaKey(entry.task, 'id')) {
+      touched.add(entry.line);
+    }
+  });
+
+  // Every p tag must point at an existing parent; dangling links become
+  // ordinary top-level tasks.
+  entries.forEach((entry) => {
+    const parentLine = tree.parentOf.get(entry.line);
+    if (parentLine == null) {
+      if (removeTodoMetaKey(entry.task, 'p')) touched.add(entry.line);
+      return;
+    }
+    const parent = tree.byLine.get(parentLine);
+    const parentId = parent ? todoTaskId(parent.task) : null;
+    if (!parentId) {
+      if (removeTodoMetaKey(entry.task, 'p')) touched.add(entry.line);
+      return;
+    }
+    if (setTodoMetaKey(entry.task, 'p', parentId)) touched.add(entry.line);
+  });
+
+  if (!touched.size) return lines;
+  const nextLines = lines.slice();
+  touched.forEach((line) => {
+    const entry = tree.byLine.get(line);
+    if (entry) nextLines[line] = serializeTodoTask(entry.task);
+  });
+  return nextLines;
+}
+
 function todoSummary(entries) {
   const today = todoToday();
   let open = 0;
@@ -2504,6 +2680,54 @@ function todoEntryMatches(entry, filter, query) {
   if (filter === 'today' && (task.completed || todoDueDate(task) !== todoToday())) return false;
   if (query && !entry.raw.toLowerCase().includes(query)) return false;
   return true;
+}
+
+function todoViewNodes(entries, settings, query) {
+  const tree = buildTodoTree(entries);
+  const sortSiblings = (list) => sortTodoEntries(list, settings.sort);
+  const roots = sortSiblings(tree.roots);
+  const childrenByLine = new Map();
+  tree.childrenOf.forEach((list, line) => {
+    childrenByLine.set(line, sortSiblings(list));
+  });
+
+  if (!state.todoCollapsed) state.todoCollapsed = new Set();
+  const activeIds = new Set();
+  tree.entries.forEach((entry) => {
+    const children = tree.childrenOf.get(entry.line) || [];
+    if (!children.length) return;
+    const id = todoTaskId(entry.task);
+    if (id) activeIds.add(id);
+  });
+  Array.from(state.todoCollapsed).forEach((id) => {
+    if (!activeIds.has(id)) state.todoCollapsed.delete(id);
+  });
+
+  const nodes = [];
+  const visit = (entry, depth, visibleParentLine) => {
+    const matched = todoEntryMatches(entry, settings.filter, query);
+    const children = childrenByLine.get(entry.line) || [];
+    const hasChildren = children.length > 0;
+    const id = hasChildren ? todoTaskId(entry.task) : null;
+    const collapsed = !!(hasChildren && id && state.todoCollapsed.has(id));
+    if (matched) {
+      nodes.push({
+        entry,
+        depth,
+        parentLine: visibleParentLine,
+        hasChildren,
+        childCount: children.length,
+        id,
+        collapsed,
+      });
+      if (collapsed) return;
+      children.forEach((child) => visit(child, depth + 1, entry.line));
+    } else {
+      children.forEach((child) => visit(child, depth, visibleParentLine));
+    }
+  };
+  roots.forEach((entry) => visit(entry, 0, null));
+  return { tree, nodes };
 }
 
 function makeTodoSvg(pathData, viewBox) {
@@ -2589,8 +2813,10 @@ function makeTodoTagChip(line, token) {
   const chip = document.createElement('span');
   chip.className = 'todo-chip todo-' + kind + '-chip';
   const colon = token.indexOf(':');
+  const keyLower = kind === 'key' && colon > 0 ? token.slice(0, colon).toLowerCase() : '';
   const dateValue = kind === 'key' && colon > 0 ? token.slice(colon + 1) : '';
   const isDateTag = TODO_ISO_DATE_RE.test(dateValue);
+  if (keyLower === 'id' || keyLower === 'p') chip.classList.add('todo-relation-chip');
   const label = document.createElement('button');
   label.type = 'button';
   label.className = 'todo-chip-label';
@@ -3138,7 +3364,8 @@ function renderTodoPreview(source) {
   hint.className = 'todo-hint i18n-ui';
   hint.textContent =
     'Type (A) for priority, +project, @context or key:value like due:2026-12-31. ' +
-    'Editing a chip or typing @, + or a key suggests existing tags. Click a chip to change it.';
+    'Editing a chip or typing @, + or a key suggests existing tags. Click a chip to change it. ' +
+    'Use + on a task to add a subtask; parents get id:N and subtasks get p:N.';
   scroll.appendChild(hint);
 
   const list = document.createElement('ul');
@@ -3189,13 +3416,10 @@ function renderTodoList() {
   state.todoDom.summary.classList.toggle('has-overdue', stats.overdue > 0);
 
   const query = state.todoQuery.trim().toLowerCase();
-  const filtered = entries.filter((entry) =>
-    todoEntryMatches(entry, settings.filter, query)
-  );
-  const sorted = sortTodoEntries(filtered, settings.sort);
+  const { nodes } = todoViewNodes(entries, settings, query);
 
   const fragment = document.createDocumentFragment();
-  if (!sorted.length) {
+  if (!nodes.length) {
     const empty = document.createElement('li');
     empty.className = 'todo-empty i18n-ui';
     empty.textContent = entries.length
@@ -3205,7 +3429,7 @@ function renderTodoList() {
       : 'No tasks yet \u2014 add your first one above.';
     fragment.appendChild(empty);
   } else {
-    sorted.forEach((entry) => fragment.appendChild(makeTodoRow(entry)));
+    nodes.forEach((node) => fragment.appendChild(makeTodoRow(node)));
   }
   state.todoDom.list.replaceChildren(fragment);
   state.todoDom.list.querySelectorAll('.todo-text').forEach(autoSizeTodoTextarea);
@@ -3217,11 +3441,16 @@ function renderTodoList() {
   }
 }
 
-function makeTodoRow(entry) {
+function makeTodoRow(node) {
+  const entry = node.entry;
   const task = entry.task;
+  const depth = node.depth || 0;
   const row = document.createElement('li');
-  row.className = 'todo-item' + (task.completed ? ' is-done' : '');
+  row.className =
+    'todo-item' + (task.completed ? ' is-done' : '') + (depth > 0 ? ' is-subtask' : '');
   row.setAttribute('data-todo-line', String(entry.line));
+  row.setAttribute('data-todo-depth', String(depth));
+  row.style.setProperty('--todo-depth', String(depth));
 
   const drag = document.createElement('button');
   drag.type = 'button';
@@ -3254,6 +3483,26 @@ function makeTodoRow(entry) {
       renderTodoList();
       showToast('Switched to File order — drag tasks to reorder', '', 1600);
     });
+  }
+
+  let toggle;
+  if (node.hasChildren) {
+    toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'todo-collapse';
+    toggle.setAttribute('data-todo-action', 'toggle-subtasks');
+    toggle.setAttribute('data-todo-id', node.id || '');
+    toggle.setAttribute('aria-expanded', String(!node.collapsed));
+    toggle.title = node.collapsed ? 'Expand subtasks' : 'Collapse subtasks';
+    toggle.setAttribute(
+      'aria-label',
+      node.collapsed ? 'Expand subtasks' : 'Collapse subtasks'
+    );
+    toggle.appendChild(makeTodoSvg('M6 3.5 10 8l-4 4.5', '0 0 16 16'));
+  } else {
+    toggle = document.createElement('span');
+    toggle.className = 'todo-collapse-spacer';
+    toggle.setAttribute('aria-hidden', 'true');
   }
 
   const check = document.createElement('button');
@@ -3325,6 +3574,13 @@ function makeTodoRow(entry) {
 
   const actions = document.createElement('div');
   actions.className = 'todo-actions';
+  const addSubtask = document.createElement('button');
+  addSubtask.type = 'button';
+  addSubtask.className = 'todo-icon-btn todo-add-subtask';
+  addSubtask.setAttribute('data-todo-action', 'add-subtask');
+  addSubtask.title = 'Add subtask';
+  addSubtask.setAttribute('aria-label', 'Add subtask');
+  addSubtask.appendChild(makeTodoSvg('M8 3.5v9M3.5 8h9', '0 0 16 16'));
   const remove = document.createElement('button');
   remove.type = 'button';
   remove.className = 'todo-icon-btn todo-delete';
@@ -3337,7 +3593,7 @@ function makeTodoRow(entry) {
       '0 0 16 16'
     )
   );
-  actions.appendChild(remove);
+  actions.append(addSubtask, remove);
 
   main.append(text, actions);
   body.appendChild(main);
@@ -3371,7 +3627,7 @@ function makeTodoRow(entry) {
   meta.appendChild(addTag);
   body.appendChild(meta);
 
-  row.append(drag, check, priority, body);
+  row.append(drag, toggle, check, priority, body);
   return row;
 }
 
@@ -3401,56 +3657,73 @@ function updateTodoLine(line, mutate) {
   return writeTodoLine(line, serializeTodoTask(found.task));
 }
 
-function moveTodoTask(fromLine, targetLine, after) {
-  if (!editor || fromLine === targetLine) return false;
-  const items = editor
-    .getValue()
-    .split('\n')
-    .map((text, line) => ({ text, line }));
-  const sourceIndex = items.findIndex((item) => item.line === fromLine);
-  if (sourceIndex === -1) return false;
-  const moved = items[sourceIndex];
-  const target = items.find((item) => item.line === targetLine);
-  if (!target) return false;
-
-  items.splice(sourceIndex, 1);
-  let targetIndex = items.indexOf(target);
-  if (targetIndex === -1) return false;
-  if (after) targetIndex += 1;
-  items.splice(targetIndex, 0, moved);
-
-  const next = items.map((item) => item.text).join('\n');
+function writeTodoDocumentLines(lines, focusLine) {
+  if (!editor) return false;
+  const next = lines.join('\n');
   if (next === editor.getValue()) return false;
-
   const last = editor.lastLine();
   const lastLength = (editor.getLine(last) || '').length;
   state.todoSuppressRender = true;
   editor.replaceRange(next, { line: 0, ch: 0 }, { line: last, ch: lastLength });
   state.todoSuppressRender = false;
   requestImmediateTodoSave();
-
-  const newLine = items.indexOf(moved);
-  state.todoFocusLine = newLine >= 0 ? newLine : null;
+  if (focusLine !== undefined) state.todoFocusLine = focusLine;
   refreshTodoList();
+  return true;
+}
+
+function moveTodoTask(fromLine, targetLine, after) {
+  if (!editor || fromLine === targetLine) return false;
+  const lines = editor.getValue().split('\n');
+  const entries = parseTodoSource(lines.join('\n'));
+  const tree = buildTodoTree(entries);
+  if (!tree.byLine.has(fromLine) || !tree.byLine.has(targetLine)) return false;
+  const movedLines = new Set(todoSubtreeLines(tree, fromLine));
+  if (movedLines.has(targetLine)) return false;
+
+  const movedItems = [];
+  const remaining = [];
+  lines.forEach((text, line) => {
+    const item = { text, line };
+    if (movedLines.has(line)) movedItems.push(item);
+    else remaining.push(item);
+  });
+  const targetIndex = remaining.findIndex((item) => item.line === targetLine);
+  if (targetIndex === -1) return false;
+  const insertAt = after ? targetIndex + 1 : targetIndex;
+  const nextItems = remaining
+    .slice(0, insertAt)
+    .concat(movedItems, remaining.slice(insertAt));
+  const next = nextItems.map((item) => item.text).join('\n');
+  if (next === editor.getValue()) return false;
+
+  const newLine = nextItems.findIndex((item) => item.line === fromLine);
+  state.todoFocusLine = newLine >= 0 ? newLine : null;
+  writeTodoDocumentLines(
+    nextItems.map((item) => item.text),
+    state.todoFocusLine
+  );
   showToast('Task reordered', '', 1200);
   return true;
 }
 
-function visibleTodoEntries() {
+function reorderTodoAdjacent(line, delta) {
   const settings = todoSettings();
   const query = state.todoQuery.trim().toLowerCase();
-  const filtered = state.todoEntries.filter((entry) =>
-    todoEntryMatches(entry, settings.filter, query)
-  );
-  return sortTodoEntries(filtered, settings.sort);
-}
-
-function reorderTodoAdjacent(line, delta) {
-  const tasks = visibleTodoEntries();
-  const index = tasks.findIndex((entry) => entry.line === line);
-  const target = index === -1 ? null : tasks[index + delta];
-  if (!target) return;
-  moveTodoTask(line, target.line, delta > 0);
+  const { tree, nodes } = todoViewNodes(state.todoEntries, settings, query);
+  const index = nodes.findIndex((node) => node.entry.line === line);
+  if (index === -1) return;
+  const parentLine = tree.parentOf.get(line) ?? null;
+  let next = index + delta;
+  while (next >= 0 && next < nodes.length) {
+    const candidate = nodes[next];
+    const candidateParent = tree.parentOf.get(candidate.entry.line) ?? null;
+    if (candidateParent === parentLine) {
+      moveTodoTask(line, candidate.entry.line, delta > 0);
+      return;
+    }
+    next += delta;
+  }
 }
 
 let todoDrag = null;
@@ -3606,38 +3879,14 @@ function toggleTodoComplete(line) {
 
 function deleteTodoLine(line) {
   if (!editor) return;
-  const lineCount = editor.lineCount();
-  state.todoSuppressRender = true;
-  if (lineCount <= 1) {
-    editor.replaceRange('', { line, ch: 0 }, { line, ch: (editor.getLine(line) || '').length });
-  } else if (line >= lineCount - 1) {
-    const previous = editor.getLine(line - 1) || '';
-    const current = editor.getLine(line) || '';
-    editor.replaceRange(
-      '',
-      { line: line - 1, ch: previous.length },
-      { line, ch: current.length }
-    );
-  } else {
-    editor.replaceRange('', { line, ch: 0 }, { line: line + 1, ch: 0 });
-  }
-  state.todoSuppressRender = false;
-  requestImmediateTodoSave();
-  state.todoFocusLine = Math.max(0, line - (line >= lineCount - 1 && lineCount > 1 ? 1 : 0));
-  refreshTodoList();
+  const lines = editor.getValue().split('\n');
+  const entries = parseTodoSource(lines.join('\n'));
+  if (!entries.some((entry) => entry.line === line)) return;
+  lines.splice(line, 1);
+  const reconciled = reconcileTodoLines(lines);
+  const focusLine = reconciled.length ? Math.min(line, reconciled.length - 1) : null;
+  writeTodoDocumentLines(reconciled, focusLine);
   showToast('Task deleted', '', 1500);
-}
-
-function appendTodoLine(lineText) {
-  if (!editor) return null;
-  const last = editor.lastLine();
-  const lastText = editor.getLine(last) || '';
-  const prefix = lastText.length ? '\n' : '';
-  state.todoSuppressRender = true;
-  editor.replaceRange(prefix + lineText, { line: last, ch: lastText.length });
-  state.todoSuppressRender = false;
-  requestImmediateTodoSave();
-  return lastText.length ? last + 1 : last;
 }
 
 function addTodoTask() {
@@ -3652,18 +3901,118 @@ function addTodoTask() {
   } else if (!task.creationDate) {
     task.creationDate = todoToday();
   }
-  const newLine = appendTodoLine(serializeTodoTask(task));
+  const lines = editor.getValue().split('\n');
+  const last = lines.length - 1;
+  const lastText = lines[last] || '';
+  const newLine = lastText.length ? lines.length : last;
+  if (lastText.length) lines.push(serializeTodoTask(task));
+  else lines[last] = serializeTodoTask(task);
+  const reconciled = reconcileTodoLines(lines);
   input.value = '';
   state.todoDraft = '';
   hideTodoAddSuggestions();
   if (state.todoDom.addButton) state.todoDom.addButton.disabled = true;
   if (todoSettings().filter === 'done') {
-    setTodoFilter('open');
+    todoSettings().filter = 'open';
+    saveTodoSettings();
   } else if (todoSettings().filter === 'today' && todoDueDate(task) !== todoToday()) {
-    setTodoFilter('open');
+    todoSettings().filter = 'open';
+    saveTodoSettings();
   }
-  refreshTodoList();
+  writeTodoDocumentLines(reconciled, newLine);
   if (newLine != null) scrollTodoLineIntoView(newLine);
+  input.focus({ preventScroll: true });
+}
+
+function addTodoSubtask(parentLine, raw) {
+  if (!editor) return null;
+  const text = String(raw == null ? '' : raw).trim();
+  if (!text) return null;
+  const lines = editor.getValue().split('\n');
+  const entries = parseTodoSource(lines.join('\n'));
+  const parent = entries.find((entry) => entry.line === parentLine);
+  if (!parent) return null;
+  const child = parseTodoTask(text);
+  if (!child) return null;
+  const tree = buildTodoTree(entries);
+  const used = todoUsedIds(entries);
+  let parentId = todoTaskId(parent.task);
+  if (parentId) {
+    used.add(parentId);
+  } else {
+    parentId = takeNextTodoId(used);
+  }
+  if (setTodoMetaKey(parent.task, 'id', parentId)) {
+    lines[parentLine] = serializeTodoTask(parent.task);
+  }
+  if (child.completed) {
+    if (!child.completionDate) child.completionDate = todoToday();
+  } else if (!child.creationDate) {
+    child.creationDate = todoToday();
+  }
+  setTodoMetaKey(child, 'p', parentId);
+  const afterLine = Math.max(...todoSubtreeLines(tree, parentLine));
+  const newLine = afterLine + 1;
+  lines.splice(newLine, 0, serializeTodoTask(child));
+  const reconciled = reconcileTodoLines(lines);
+  if (state.todoCollapsed) state.todoCollapsed.delete(parentId);
+  if (todoSettings().filter === 'done') {
+    todoSettings().filter = 'open';
+    saveTodoSettings();
+  } else if (
+    todoSettings().filter === 'today' &&
+    (child.completed || todoDueDate(child) !== todoToday())
+  ) {
+    todoSettings().filter = 'open';
+    saveTodoSettings();
+  }
+  state.todoFocusLine = newLine;
+  writeTodoDocumentLines(reconciled, newLine);
+  scrollTodoLineIntoView(newLine);
+  return newLine;
+}
+
+function openTodoSubtaskForm(row, line, depth) {
+  if (!state.todoDom || !state.todoDom.list) return;
+  state.todoDom.list.querySelectorAll('.todo-subadd').forEach((el) => el.remove());
+  const item = document.createElement('li');
+  item.className = 'todo-subadd i18n-ui';
+  item.style.setProperty('--todo-depth', String(depth + 1));
+  const form = document.createElement('form');
+  form.className = 'todo-subadd-form';
+  form.setAttribute('autocomplete', 'off');
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'todo-subadd-input';
+  input.placeholder = 'Add a subtask\u2026';
+  input.setAttribute('aria-label', 'New subtask');
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  const submit = document.createElement('button');
+  submit.type = 'submit';
+  submit.className = 'todo-add-btn';
+  submit.textContent = 'Add';
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const value = input.value.trim();
+    if (!value) {
+      input.focus({ preventScroll: true });
+      return;
+    }
+    const added = addTodoSubtask(line, value);
+    if (added == null && item.isConnected) input.focus({ preventScroll: true });
+  });
+  input.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (line != null) state.todoFocusLine = line;
+    refreshTodoList();
+  });
+  form.append(input, submit);
+  item.appendChild(form);
+  row.after(item);
+  item.scrollIntoView({ block: 'nearest' });
   input.focus({ preventScroll: true });
 }
 
@@ -3692,6 +4041,47 @@ function replaceTodoMeta(task, oldToken, newToken) {
   } else if (task.meta.indexOf(newToken) === -1) {
     task.meta.push(newToken);
   }
+}
+
+function applyTodoMetaEdit(line, oldToken, newToken) {
+  if (!editor) return;
+  const lines = editor.getValue().split('\n');
+  const entries = parseTodoSource(lines.join('\n'));
+  const target = entries.find((entry) => entry.line === line);
+  if (!target) return;
+  const oldId = String(oldToken || '').match(/^id:(\d+)$/i);
+  const newId = String(newToken || '').match(/^id:(\d+)$/i);
+  const oldIdValue = oldId ? String(Number(oldId[1])) : null;
+  const newIdValue = newId ? String(Number(newId[1])) : null;
+  if (newIdValue) {
+    const duplicate = entries.some(
+      (entry) => entry.line !== line && todoTaskId(entry.task) === newIdValue
+    );
+    if (duplicate) {
+      state.todoFocusLine = line;
+      refreshTodoList();
+      showToast('This ID is already in use', 'error', 2000);
+      return;
+    }
+  }
+  if (oldIdValue && newIdValue && oldIdValue !== newIdValue) {
+    entries.forEach((entry) => {
+      if (entry.line === line) return;
+      if (todoTaskParentId(entry.task) !== oldIdValue) return;
+      if (setTodoMetaKey(entry.task, 'p', newIdValue)) {
+        lines[entry.line] = serializeTodoTask(entry.task);
+      }
+    });
+  }
+  replaceTodoMeta(target.task, oldToken, newToken);
+  lines[line] = serializeTodoTask(target.task);
+  const reconciled = reconcileTodoLines(lines);
+  state.todoFocusLine = line;
+  if (reconciled.join('\n') === editor.getValue()) {
+    refreshTodoList();
+    return;
+  }
+  writeTodoDocumentLines(reconciled, line);
 }
 
 function beginTodoTagEdit(label, line, token) {
@@ -3724,9 +4114,8 @@ function beginTodoTagEdit(label, line, token) {
       return;
     }
     const next = normalizeTodoTagInput(input.value);
-    updateTodoLine(line, (task) => replaceTodoMeta(task, token, next));
     state.todoFocusLine = line;
-    refreshTodoList();
+    applyTodoMetaEdit(line, token, next);
   };
 
   const suggestions = setupTodoTagSuggestions(
@@ -3781,10 +4170,11 @@ function beginTodoAddTag(button, line) {
     }
     const token = normalizeTodoTagInput(input.value);
     if (token) {
-      updateTodoLine(line, (task) => replaceTodoMeta(task, '', token));
       state.todoFocusLine = line;
+      applyTodoMetaEdit(line, '', token);
+    } else {
+      refreshTodoList();
     }
-    refreshTodoList();
   };
 
   const suggestions = setupTodoTagSuggestions(input, suggestionsBox, (value) => {
@@ -4247,6 +4637,16 @@ function handleTodoPreviewClick(event) {
 
   if (action === 'toggle') {
     toggleTodoComplete(line);
+  } else if (action === 'toggle-subtasks') {
+    if (!state.todoCollapsed) state.todoCollapsed = new Set();
+    const id = actionElement.getAttribute('data-todo-id') || '';
+    if (!id) return false;
+    if (state.todoCollapsed.has(id)) state.todoCollapsed.delete(id);
+    else state.todoCollapsed.add(id);
+    renderTodoList();
+  } else if (action === 'add-subtask') {
+    const depth = Number(row.getAttribute('data-todo-depth')) || 0;
+    openTodoSubtaskForm(row, line, depth);
   } else if (action === 'delete') {
     if (actionElement.getAttribute('data-confirm') !== '1') {
       actionElement.setAttribute('data-confirm', '1');
@@ -4287,9 +4687,8 @@ function handleTodoPreviewClick(event) {
     }
   } else if (action === 'remove-tag') {
     const token = actionElement.getAttribute('data-todo-token') || '';
-    updateTodoLine(line, (task) => replaceTodoMeta(task, token, ''));
     state.todoFocusLine = line;
-    refreshTodoList();
+    applyTodoMetaEdit(line, token, '');
   } else if (action === 'add-tag') {
     beginTodoAddTag(actionElement, line);
   } else {
@@ -16605,6 +17004,7 @@ function setDocumentKind(kind) {
     state.todoEntries = [];
     state.todoDom = null;
     state.todoFocusLine = null;
+    if (state.todoCollapsed) state.todoCollapsed.clear();
   }
   if (!isDot) closeDotPanels();
   syncDotControls();

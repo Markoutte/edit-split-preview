@@ -30,22 +30,23 @@ struct Watcher {
     thread: Option<JoinHandle<()>>,
 }
 
-static WATCHERS: Mutex<Option<HashMap<u64, Watcher>>> = Mutex::new(None);
+static WATCHERS: Mutex<Option<HashMap<(u64, u64), Watcher>>> = Mutex::new(None);
 
-pub fn watch(_win: u64, tab: u64, path: &str) {
+pub fn watch(win: u64, tab: u64, path: &str) {
     let path = PathBuf::from(path);
-    let Some(hwnd) = shell::hwnd_handle() else {
+    let Some(hwnd) = shell::hwnd_handle(win) else {
         return;
     };
+    let key = (win, tab);
     let mut guard = WATCHERS.lock().unwrap();
     let watchers = guard.get_or_insert_with(HashMap::new);
 
-    if let Some(existing) = watchers.get(&tab) {
+    if let Some(existing) = watchers.get(&key) {
         if existing.path == path && existing.thread.is_some() {
             return;
         }
     }
-    stop_and_join(watchers, tab);
+    stop_and_join(watchers, key);
 
     let Some(stop) = unsafe { CreateEventW(None, true, false, None) }.ok() else {
         return;
@@ -61,7 +62,7 @@ pub fn watch(_win: u64, tab: u64, path: &str) {
         .ok();
 
     watchers.insert(
-        tab,
+        key,
         Watcher {
             path,
             stop: stop_raw,
@@ -70,25 +71,39 @@ pub fn watch(_win: u64, tab: u64, path: &str) {
     );
 }
 
-pub fn unwatch(tab: u64) {
+pub fn unwatch(win: u64, tab: u64) {
     let mut guard = WATCHERS.lock().unwrap();
     if let Some(watchers) = guard.as_mut() {
-        stop_and_join(watchers, tab);
+        stop_and_join(watchers, (win, tab));
+    }
+}
+
+pub fn unwatch_window(win: u64) {
+    let mut guard = WATCHERS.lock().unwrap();
+    if let Some(watchers) = guard.as_mut() {
+        let keys: Vec<(u64, u64)> = watchers
+            .keys()
+            .filter(|(watched_win, _)| *watched_win == win)
+            .copied()
+            .collect();
+        for key in keys {
+            stop_and_join(watchers, key);
+        }
     }
 }
 
 pub fn shutdown() {
     let mut guard = WATCHERS.lock().unwrap();
     if let Some(mut watchers) = guard.take() {
-        let tabs: Vec<u64> = watchers.keys().copied().collect();
-        for tab in tabs {
-            stop_and_join(&mut watchers, tab);
+        let keys: Vec<(u64, u64)> = watchers.keys().copied().collect();
+        for key in keys {
+            stop_and_join(&mut watchers, key);
         }
     }
 }
 
-fn stop_and_join(watchers: &mut HashMap<u64, Watcher>, tab: u64) {
-    let Some(watcher) = watchers.remove(&tab) else {
+fn stop_and_join(watchers: &mut HashMap<(u64, u64), Watcher>, key: (u64, u64)) {
+    let Some(watcher) = watchers.remove(&key) else {
         return;
     };
     unsafe {

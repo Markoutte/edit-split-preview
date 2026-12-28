@@ -255,6 +255,7 @@ pub fn tr(key: &'static str) -> &'static str {
 }
 
 /// Same lookup for keys whose lifetime is not static (native bridge payloads).
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn tr_owned(key: &str) -> String {
     let found = match LOCALE.load(Ordering::Relaxed) {
         RUSSIAN => russian(key),

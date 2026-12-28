@@ -268,8 +268,10 @@ img { max-width: 100%; height: auto; }
   gap: 10px;
   align-items: flex-start;
   padding: 10px 2px;
+  margin-left: calc(var(--todo-depth, 0) * 18px);
   border-bottom: 1px solid var(--border);
 }
+.todo-item.is-subtask { border-left: 2px solid var(--border); padding-left: 8px; }
 .todo-check {
   display: inline-flex;
   flex: none;

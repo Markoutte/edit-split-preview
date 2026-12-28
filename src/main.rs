@@ -23,8 +23,6 @@ mod session;
 mod desktop;
 
 #[cfg(target_os = "linux")]
-mod project;
-#[cfg(target_os = "linux")]
 mod theme;
 #[cfg(target_os = "linux")]
 mod window;
@@ -137,6 +135,7 @@ fn main() -> glib::ExitCode {
             app.set_accels_for_action("win.fullscreen", &["F11"]);
             app.set_accels_for_action("win.new-tab", &["<Primary>t"]);
             app.set_accels_for_action("win.new", &["<Primary>n"]);
+            app.set_accels_for_action("win.new-window", &["<Primary><Shift>n"]);
             app.set_accels_for_action("win.open-folder", &["<Primary><Shift>o"]);
         });
     }
@@ -145,7 +144,7 @@ fn main() -> glib::ExitCode {
         let windows = windows.clone();
         let assets = assets.clone();
         app.connect_activate(move |app| {
-            let win = ensure_default_window(app, &windows, &assets, debug, true);
+            let win = ensure_workspace_window(app, &windows, &assets, debug);
             window::Window::present_window(&win);
         });
     }
@@ -155,23 +154,17 @@ fn main() -> glib::ExitCode {
         let assets = assets.clone();
         app.connect_open(move |app, files, _hint| {
             let paths: Vec<PathBuf> = files.iter().filter_map(|file| file.path()).collect();
+            let win = ensure_workspace_window(app, &windows, &assets, debug);
+            window::Window::present_window(&win);
             if paths.is_empty() {
-                let win = ensure_default_window(app, &windows, &assets, debug, false);
-                window::Window::present_window(&win);
                 window::Window::toast(&win, "Only local files can be opened", "error");
                 return;
             }
 
-            let mut opened_default = false;
             for path in paths {
                 if path.is_dir() {
-                    open_project_window(app, &windows, &assets, debug, path);
+                    window::Window::add_folder_root(&win, path);
                 } else {
-                    let win = ensure_default_window(app, &windows, &assets, debug, false);
-                    if !opened_default {
-                        window::Window::present_window(&win);
-                        opened_default = true;
-                    }
                     window::Window::open_path(&win, path);
                 }
             }
@@ -181,69 +174,65 @@ fn main() -> glib::ExitCode {
     app.run()
 }
 
-/// Create (or return) the ordinary document window that is not tied to a
-/// folder. Project windows are separate and never reuse this one.
+/// Restore the saved workspace windows once, or create a blank window when
+/// there is no session yet.
 #[cfg(target_os = "linux")]
-fn ensure_default_window(
+fn restore_windows(
     app: &gtk::Application,
     windows: &window::WindowRegistry,
     assets: &std::path::Path,
     debug: bool,
-    restore_session: bool,
+) {
+    let mut workspaces = session::load_windows();
+    if workspaces.is_empty() {
+        workspaces.push(session::Session::default());
+    }
+    window::seed_window_sessions(&workspaces);
+    for workspace in workspaces {
+        let win = window::Window::new(
+            app,
+            assets,
+            debug,
+            workspace,
+            std::rc::Rc::downgrade(windows),
+        );
+        register_window(app, windows, &win);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn ensure_workspace_window(
+    app: &gtk::Application,
+    windows: &window::WindowRegistry,
+    assets: &std::path::Path,
+    debug: bool,
 ) -> window::SharedWindow {
-    if let Some(win) = windows
-        .borrow()
-        .iter()
-        .find(|win| win.borrow().project.is_none())
-        .cloned()
-    {
+    if let Some(win) = windows.borrow().first().cloned() {
         return win;
     }
+    restore_windows(app, windows, assets, debug);
+    windows
+        .borrow()
+        .first()
+        .cloned()
+        .expect("a workspace window is always created")
+}
+
+/// Open an additional workspace window from the web shortcut or the menu.
+#[cfg(target_os = "linux")]
+pub fn open_new_window(
+    app: &gtk::Application,
+    windows: &window::WindowRegistry,
+    assets: &std::path::Path,
+    debug: bool,
+) -> window::SharedWindow {
     let win = window::Window::new(
         app,
         assets,
         debug,
-        restore_session,
+        session::Session::default(),
         std::rc::Rc::downgrade(windows),
     );
-    register_window(app, windows, &win);
-    win
-}
-
-/// Open a folder in its own window. Asking for a folder that is already open
-/// presents the existing window instead of creating a second one.
-#[cfg(target_os = "linux")]
-pub fn open_project_window(
-    app: &gtk::Application,
-    windows: &window::WindowRegistry,
-    assets: &std::path::Path,
-    debug: bool,
-    root: PathBuf,
-) -> window::SharedWindow {
-    let root = files::normalize_path(&root.to_string_lossy());
-    if !root.is_dir() {
-        let win = ensure_default_window(app, windows, assets, debug, false);
-        window::Window::present_window(&win);
-        window::Window::toast(
-            &win,
-            &format!("Folder not found: {}", root.display()),
-            "error",
-        );
-        return win;
-    }
-
-    if let Some(win) = windows
-        .borrow()
-        .iter()
-        .find(|win| win.borrow().project.as_deref() == Some(root.as_path()))
-        .cloned()
-    {
-        window::Window::present_window(&win);
-        return win;
-    }
-
-    let win =
-        window::Window::new_project(app, assets, debug, root, std::rc::Rc::downgrade(windows));
     register_window(app, windows, &win);
     window::Window::present_window(&win);
     win

@@ -68,11 +68,13 @@ pub fn window_is_maximized(win: u64) -> bool {
     shell::is_maximized(win)
 }
 
-pub fn window_frame(_win: u64) -> Option<[f64; 4]> {
-    None
+pub fn window_frame(win: u64) -> Option<[f64; 4]> {
+    shell::window_frame(win)
 }
 
-pub fn window_set_frame(_win: u64, _frame: [f64; 4]) {}
+pub fn window_set_frame(win: u64, frame: [f64; 4]) {
+    shell::window_set_frame(win, frame);
+}
 
 /// Whether the header should fade into the document. The web UI derives this
 /// from the active document kind, so nothing native is needed beyond state.
@@ -140,8 +142,8 @@ pub fn tab_watch(win: u64, tab: u64, path: &str) {
     watch::watch(win, tab, path);
 }
 
-pub fn tab_unwatch(_win: u64, tab: u64) {
-    watch::unwatch(tab);
+pub fn tab_unwatch(win: u64, tab: u64) {
+    watch::unwatch(win, tab);
 }
 
 pub fn dialog_open(win: u64, request: u64, dir: Option<&str>) {
@@ -209,8 +211,8 @@ pub fn dialog_alert(win: u64, title: &str, detail: &str) {
     );
 }
 
-pub fn show_about(version: &str) {
-    dialogs::show_about(version);
+pub fn show_about(win: u64, version: &str) {
+    dialogs::show_about(win, version);
 }
 
 pub fn open_external(uri: &str) {
@@ -225,6 +227,6 @@ pub fn app_terminate() {
     shell::app_terminate();
 }
 
-pub fn later(request: u64, ms: u32) {
-    shell::later(request, ms);
+pub fn later(win: u64, request: u64, ms: u32) {
+    shell::later(win, request, ms);
 }

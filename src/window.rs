@@ -1,6 +1,6 @@
 //! Native window: GTK 3 shell + tabbed WebKit2 documents + file/dialog bridge.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -34,6 +34,81 @@ pub type WindowRegistry = Rc<RefCell<Vec<SharedWindow>>>;
 type SaveThen = Option<Box<dyn FnOnce(bool)>>;
 type ActionCallback = fn(&SharedWindow);
 
+thread_local! {
+    /// Persisted workspaces of every open Linux window, keyed by window id.
+    static WINDOW_SESSIONS: RefCell<Vec<(u64, session::Session)>> =
+        const { RefCell::new(Vec::new()) };
+    static NEXT_WINDOW_ID: Cell<u64> = const { Cell::new(1) };
+    static APP_QUITTING: Cell<bool> = const { Cell::new(false) };
+}
+
+fn write_window_sessions(windows: &[(u64, session::Session)]) {
+    let ordered = windows
+        .iter()
+        .map(|(_, workspace)| workspace.clone())
+        .collect::<Vec<_>>();
+    session::save_windows(&ordered);
+}
+
+/// Pre-register restored workspaces before creating their native windows so an
+/// early save from the first window cannot drop the others from the session.
+pub fn seed_window_sessions(sessions: &[session::Session]) {
+    WINDOW_SESSIONS.with(|slot| {
+        let mut windows = slot.borrow_mut();
+        windows.clear();
+        for (index, workspace) in sessions.iter().enumerate() {
+            windows.push((index as u64 + 1, workspace.clone()));
+        }
+        windows.sort_by_key(|(id, _)| *id);
+    });
+}
+
+fn allocate_window_id() -> u64 {
+    NEXT_WINDOW_ID.with(|slot| {
+        let value = slot.get();
+        slot.set(value + 1);
+        value
+    })
+}
+
+fn register_window_session(id: u64, workspace: session::Session) {
+    WINDOW_SESSIONS.with(|slot| {
+        let mut windows = slot.borrow_mut();
+        if let Some(entry) = windows.iter_mut().find(|(window, _)| *window == id) {
+            entry.1 = workspace;
+        } else {
+            windows.push((id, workspace));
+        }
+        windows.sort_by_key(|(window, _)| *window);
+        write_window_sessions(&windows);
+    });
+}
+
+fn update_window_session(id: u64, workspace: session::Session) {
+    WINDOW_SESSIONS.with(|slot| {
+        let mut windows = slot.borrow_mut();
+        if let Some(entry) = windows.iter_mut().find(|(window, _)| *window == id) {
+            entry.1 = workspace;
+            write_window_sessions(&windows);
+        }
+    });
+}
+
+/// Drop a closed window from the saved set unless it was the last window;
+/// closing the last window is how the app exits, so its workspace survives.
+fn forget_closed_window_session(id: u64) {
+    if APP_QUITTING.with(|flag| flag.get()) {
+        return;
+    }
+    WINDOW_SESSIONS.with(|slot| {
+        let mut windows = slot.borrow_mut();
+        if windows.len() > 1 {
+            windows.retain(|(window, _)| *window != id);
+            write_window_sessions(&windows);
+        }
+    });
+}
+
 #[derive(Clone, Copy)]
 struct WindowGeometry {
     width: i32,
@@ -50,6 +125,22 @@ enum PendingDoc {
     /// A binary or otherwise unsupported file opened in the read-only hex view.
     BinaryPath(PathBuf),
     Empty(&'static str),
+}
+
+fn pending_doc_for_path(path: &Path) -> PendingDoc {
+    let rich = files::is_todoish(path)
+        || files::is_dotish(path)
+        || files::is_csvish(path)
+        || files::is_markdownish(path)
+        || files::is_htmlish(path)
+        || files::is_document_viewer(path);
+    if rich {
+        PendingDoc::Path(path.to_path_buf())
+    } else if files::is_probably_text_file(path) {
+        PendingDoc::CodePath(path.to_path_buf())
+    } else {
+        PendingDoc::BinaryPath(path.to_path_buf())
+    }
 }
 
 struct Companion {
@@ -112,7 +203,6 @@ pub struct Window {
     save_button: gtk::Button,
     theme_button: gtk::Button,
     max_button: gtk::Button,
-    menu_button: gtk::MenuButton,
     menu_popover: Option<gtk::Popover>,
     mode_box: gtk::Box,
     mode_buttons: HashMap<&'static str, gtk::ToggleButton>,
@@ -141,16 +231,9 @@ pub struct Window {
     tab_menu: Option<gtk::Menu>,
     geometry: WindowGeometry,
 
-    /// `Some` for a folder-based project window.
-    pub project: Option<PathBuf>,
-    sidebar: Option<gtk::Box>,
-    paned: Option<gtk::Paned>,
-    tree: Option<gtk::TreeView>,
-    sidebar_button: Option<gtk::Button>,
-    sidebar_anim: Option<glib::SourceId>,
-    sidebar_width: i32,
-    sidebar_animating: bool,
-    sidebar_open: bool,
+    window_id: u64,
+    /// Folder roots shown in the workspace sidebar.
+    roots: Vec<PathBuf>,
     windows: std::rc::Weak<RefCell<Vec<SharedWindow>>>,
 }
 
@@ -177,50 +260,42 @@ impl Window {
         app: &gtk::Application,
         assets: &Path,
         debug: bool,
-        restore_session: bool,
+        initial: session::Session,
         windows: std::rc::Weak<RefCell<Vec<SharedWindow>>>,
     ) -> SharedWindow {
-        Window::build(app, assets, debug, restore_session, None, windows)
-    }
-
-    pub fn new_project(
-        app: &gtk::Application,
-        assets: &Path,
-        debug: bool,
-        root: PathBuf,
-        windows: std::rc::Weak<RefCell<Vec<SharedWindow>>>,
-    ) -> SharedWindow {
-        Window::build(app, assets, debug, false, Some(root), windows)
+        Window::build(app, assets, debug, initial, windows)
     }
 
     fn build(
         app: &gtk::Application,
         assets: &Path,
         debug: bool,
-        restore_session: bool,
-        project: Option<PathBuf>,
+        initial: session::Session,
         windows: std::rc::Weak<RefCell<Vec<SharedWindow>>>,
     ) -> SharedWindow {
-        let project = project.map(|root| {
-            let text = root.to_string_lossy();
-            crate::files::normalize_path(&text)
-        });
+        let window_id = allocate_window_id();
+        let roots = initial
+            .roots
+            .iter()
+            .map(|root| crate::files::normalize_path(&root.to_string_lossy()))
+            .collect::<Vec<_>>();
         let system_theme = detect_system_theme();
-        let saved_geometry = load_saved_window_geometry().unwrap_or(WindowGeometry {
-            width: 1180,
-            height: 800,
-        });
+        let saved_geometry = initial
+            .frame
+            .filter(|frame| frame[2] > 0.0 && frame[3] > 0.0)
+            .map(|frame| WindowGeometry {
+                width: frame[2].round().min(10000.0) as i32,
+                height: frame[3].round().min(10000.0) as i32,
+            })
+            .or_else(load_saved_window_geometry)
+            .unwrap_or(WindowGeometry {
+                width: 1180,
+                height: 800,
+            });
         let window = gtk::ApplicationWindow::new(app);
         window.set_default_size(saved_geometry.width, saved_geometry.height);
         window.set_size_request(620, 460);
         window.set_title(APP_NAME);
-        if let Some(root) = &project {
-            let name = root
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| root.to_string_lossy().into_owned());
-            window.set_title(&format!("{name} — {APP_NAME}"));
-        }
         window.style_context().add_class("flat-window");
 
         let notebook = gtk::Notebook::new();
@@ -235,14 +310,7 @@ impl Window {
         header.set_show_close_button(false);
         header.style_context().add_class("flat-header");
 
-        let mut sidebar_button = None;
-        if project.is_some() {
-            let button = header_button("view-list-symbolic", "Toggle file browser");
-            header.pack_start(&button);
-            sidebar_button = Some(button);
-        }
-
-        let new_tab_button = header_button("tab-new-symbolic", "New tab (Ctrl+T)");
+        let new_tab_button = header_button("tab-new-symbolic", "New file (Ctrl+T)");
         header.pack_start(&new_tab_button);
         let open_button = header_button("document-open-symbolic", "Open file (Ctrl+O)");
         header.pack_start(&open_button);
@@ -325,21 +393,12 @@ impl Window {
 
         let index_uri = files::file_uri(&assets.join("index.html"));
 
-        let paned = project.as_ref().map(|_| {
-            let paned = gtk::Paned::new(gtk::Orientation::Horizontal);
-            paned.style_context().add_class("project-paned");
-            paned.set_position(260);
-            paned.pack2(&notebook, true, false);
-            paned
-        });
-
         let shared = Rc::new(RefCell::new(Window {
             window: window.clone(),
             notebook: notebook.clone(),
             save_button: save_button.clone(),
             theme_button: theme_button.clone(),
             max_button: max_button.clone(),
-            menu_button: menu_button.clone(),
             menu_popover: None,
             mode_box: mode_box.clone(),
             mode_buttons,
@@ -364,62 +423,16 @@ impl Window {
             syncing_tabs: false,
             tab_menu: None,
             geometry: saved_geometry,
-            project: project.clone(),
-            sidebar: None,
-            paned: paned.clone(),
-            tree: None,
-            sidebar_button: sidebar_button.clone(),
-            sidebar_anim: None,
-            sidebar_width: 260,
-            sidebar_animating: false,
-            sidebar_open: project.is_some(),
+            window_id,
+            roots,
             windows,
         }));
-
-        if let (Some(root), Some(paned)) = (&project, &paned) {
-            let weak = Rc::downgrade(&shared);
-            let browser = crate::project::FileBrowser::new(root, move |path, preview| {
-                if let Some(win) = weak.upgrade() {
-                    Window::open_project_file_mode(&win, path, preview);
-                }
-            });
-            paned.pack1(&browser.widget, false, true);
-            browser.widget.show_all();
-            shared.borrow_mut().sidebar = Some(browser.widget.clone());
-            shared.borrow_mut().tree = Some(browser.tree.clone());
-        }
-
-        if let Some(button) = sidebar_button {
-            let weak = Rc::downgrade(&shared);
-            button.connect_clicked(move |_| {
-                if let Some(win) = weak.upgrade() {
-                    Window::toggle_sidebar(&win);
-                }
-            });
-        }
-        if let Some(paned) = &paned {
-            let weak = Rc::downgrade(&shared);
-            paned.connect_notify_local(Some("position"), move |paned, _| {
-                if let Some(win) = weak.upgrade() {
-                    let mut state = win.borrow_mut();
-                    let visible = state
-                        .sidebar
-                        .as_ref()
-                        .map(|sidebar| sidebar.is_visible())
-                        .unwrap_or(false);
-                    let position = paned.position();
-                    if !state.sidebar_animating && visible && position > 80 {
-                        state.sidebar_width = position;
-                    }
-                }
-            });
-        }
 
         {
             let weak = Rc::downgrade(&shared);
             new_tab_button.connect_clicked(move |_| {
                 if let Some(win) = weak.upgrade() {
-                    Window::new_welcome_tab(&win);
+                    Window::new_document(&win, "markdown");
                 }
             });
         }
@@ -555,6 +568,9 @@ impl Window {
             window.connect_destroy(move |_| {
                 if let Some(win) = weak.upgrade() {
                     save_window_geometry(&win);
+                    Window::save_session(&win);
+                    let window_id = win.borrow().window_id;
+                    forget_closed_window_session(window_id);
                     let ids: Vec<u64> = win.borrow().tabs.iter().map(|tab| tab.id).collect();
                     for id in ids {
                         Window::unwatch_tab(&win, id);
@@ -565,17 +581,9 @@ impl Window {
 
         Window::create_actions(&shared);
         Window::build_menu(&shared);
-        if let Some(paned) = &paned {
-            window.add(paned);
-        } else {
-            window.add(&notebook);
-        }
+        window.add(&notebook);
 
-        let restored = if restore_session {
-            session::load()
-        } else {
-            session::Session::default()
-        };
+        let restored = initial;
         if restored.paths.is_empty() {
             Window::add_tab(&shared, None, true, false);
         } else {
@@ -583,7 +591,7 @@ impl Window {
                 let pending = if files::is_draft_path(path) {
                     PendingDoc::DraftPath(path.clone())
                 } else {
-                    PendingDoc::Path(path.clone())
+                    pending_doc_for_path(path)
                 };
                 let id = Window::add_tab(&shared, Some(pending), false, false);
                 if files::is_draft_path(path) {
@@ -644,56 +652,75 @@ impl Window {
         window.show_all();
         Window::update_tab_bar(&shared);
         Window::focus_active(&shared);
+        {
+            let (window_id, workspace) = {
+                let state = shared.borrow();
+                (state.window_id, Window::workspace_session(&state))
+            };
+            register_window_session(window_id, workspace);
+        }
         shared.borrow_mut().session_ready = true;
         Window::save_session(&shared);
 
         shared
     }
 
-    /// Remember the ordered document tabs and the active one for the next run.
-    fn save_session(win: &SharedWindow) {
-        if win.borrow().project.is_some() {
-            return;
+    fn workspace_session(state: &Window) -> session::Session {
+        let current = state.notebook.current_page().map(|page| page as usize);
+        let current_id = current.and_then(|index| state.tabs.get(index).map(|tab| tab.id));
+        let documents = state
+            .tabs
+            .iter()
+            .filter(|tab| tab.has_doc || tab.path.is_some() || tab.draft_path.is_some())
+            .collect::<Vec<_>>();
+        let active = current_id
+            .and_then(|id| documents.iter().position(|tab| tab.id == id))
+            .unwrap_or(0);
+        let paths = documents
+            .iter()
+            .filter_map(|tab| tab.path.clone().or_else(|| tab.draft_path.clone()))
+            .collect::<Vec<_>>();
+        let pinned = documents.iter().map(|tab| tab.pinned).collect::<Vec<_>>();
+        let kinds = documents
+            .iter()
+            .map(|tab| {
+                if tab.path.is_none() && tab.draft_path.is_some() {
+                    Some(tab.untitled_kind.to_string())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        let frame = if state.geometry.width > 0 && state.geometry.height > 0 {
+            Some([
+                0.0,
+                0.0,
+                state.geometry.width as f64,
+                state.geometry.height as f64,
+            ])
+        } else {
+            None
+        };
+        session::Session {
+            paths,
+            active,
+            roots: state.roots.clone(),
+            pinned,
+            kinds,
+            frame,
         }
+    }
+
+    /// Remember the ordered document tabs, workspace roots and active item.
+    fn save_session(win: &SharedWindow) {
         if !win.borrow().session_ready {
             return;
         }
-        let (paths, active, pinned, kinds) = {
+        let (window_id, workspace) = {
             let state = win.borrow();
-            let current = state.notebook.current_page().unwrap_or(0) as usize;
-            let active = state
-                .tabs
-                .iter()
-                .take(current.saturating_add(1))
-                .filter(|tab| tab.path.is_some() || tab.draft_path.is_some())
-                .count()
-                .saturating_sub(1);
-            let paths = state
-                .tabs
-                .iter()
-                .filter_map(|tab| tab.path.clone().or_else(|| tab.draft_path.clone()))
-                .collect::<Vec<_>>();
-            let pinned = state
-                .tabs
-                .iter()
-                .filter(|tab| tab.path.is_some() || tab.draft_path.is_some())
-                .map(|tab| tab.pinned)
-                .collect::<Vec<_>>();
-            let kinds = state
-                .tabs
-                .iter()
-                .filter(|tab| tab.path.is_some() || tab.draft_path.is_some())
-                .map(|tab| {
-                    if tab.path.is_none() && tab.draft_path.is_some() {
-                        Some(tab.untitled_kind.to_string())
-                    } else {
-                        None
-                    }
-                })
-                .collect::<Vec<_>>();
-            (paths, active, pinned, kinds)
+            (state.window_id, Window::workspace_session(&state))
         };
-        session::save(&paths, active, &pinned, &kinds);
+        update_window_session(window_id, workspace);
     }
 
     // ------------------------------------------------------------------
@@ -1154,9 +1181,7 @@ impl Window {
                 let mut paths = Vec::new();
                 for uri in data.uris() {
                     if let Some(path) = files::uri_to_path(&uri) {
-                        if path.is_file() {
-                            paths.push(path);
-                        }
+                        paths.push(path);
                     }
                 }
                 if paths.is_empty() {
@@ -1166,15 +1191,14 @@ impl Window {
                 let Some(win) = weak.upgrade() else {
                     return;
                 };
-                let is_project = win.borrow().project.is_some();
                 let Some(path) = paths.into_iter().next() else {
                     return;
                 };
                 glib::idle_add_local_once(move || {
-                    if is_project {
-                        Window::open_project_path(&win, path);
+                    if path.is_dir() {
+                        Window::add_folder_root(&win, path);
                     } else {
-                        Window::open_path(&win, path);
+                        Window::open_project_file_mode(&win, path, false);
                     }
                 });
                 glib::signal::signal_stop_emission_by_name(widget, "drag-data-received");
@@ -1492,9 +1516,10 @@ impl Window {
     // Actions, header and menu
     // ------------------------------------------------------------------
     fn create_actions(win: &SharedWindow) {
-        let specs: [(&'static str, ActionCallback); 13] = [
+        let specs: [(&'static str, ActionCallback); 14] = [
             ("new", Window::action_new),
             ("new-tab", Window::action_new_tab),
+            ("new-window", Window::action_new_window),
             ("open", Window::action_open),
             ("open-folder", Window::action_open_folder),
             ("save", Window::action_save),
@@ -1548,7 +1573,8 @@ impl Window {
             content.pack_start(&separator, false, false, 0);
         };
 
-        add_item(crate::i18n::tr("New Tab"), "new-tab");
+        add_item(crate::i18n::tr("New File"), "new-tab");
+        add_item(crate::i18n::tr("New Window"), "new-window");
         add_item(crate::i18n::tr("New Document…"), "new");
         add_item(crate::i18n::tr("Open…"), "open");
         add_item(crate::i18n::tr("Open Folder…"), "open-folder");
@@ -1579,7 +1605,10 @@ impl Window {
         Window::prompt_new_document(win);
     }
     fn action_new_tab(win: &SharedWindow) {
-        Window::new_welcome_tab(win);
+        Window::new_document(win, "markdown");
+    }
+    fn action_new_window(win: &SharedWindow) {
+        Window::request_new_window(win);
     }
     fn action_open(win: &SharedWindow) {
         Window::ask_open(win);
@@ -1746,9 +1775,10 @@ impl Window {
                     Window::js_call_tab(win, id, "useSystemTheme", None);
                 }
             }
-            23 => Window::action_new_tab(win),
+            23 => Window::new_document(win, "markdown"),
             24 => Window::action_settings(win),
             25 => Window::action_open_folder(win),
+            26 => Window::action_new_window(win),
             _ => {}
         }
     }
@@ -1775,145 +1805,54 @@ impl Window {
         button.set_tooltip_text(Some(label));
     }
 
-    fn toggle_sidebar(win: &SharedWindow) {
-        let (sidebar, paned, button, tree, open, width, previous_anim) = {
-            let mut state = win.borrow_mut();
-            (
-                state.sidebar.clone(),
-                state.paned.clone(),
-                state.sidebar_button.clone(),
-                state.tree.clone(),
-                !state.sidebar_open,
-                state.sidebar_width,
-                state.sidebar_anim.take(),
-            )
-        };
-        let (Some(sidebar), Some(paned)) = (sidebar, paned) else {
-            return;
-        };
-        if let Some(source) = previous_anim {
-            source.remove();
-        }
-        {
-            let mut state = win.borrow_mut();
-            state.sidebar_open = open;
-            state.sidebar_anim = None;
-        }
-        if let Some(button) = &button {
-            button.set_tooltip_text(Some(if open {
-                "Hide file browser"
-            } else {
-                "Show file browser"
-            }));
-        }
-
-        if open {
-            let target = if width > 80 { width } else { 260 };
-            paned.set_position(0);
-            sidebar.set_visible(true);
-            Window::animate_sidebar(win, paned, sidebar, 0, target, false);
-            if let Some(tree) = tree {
-                tree.grab_focus();
-            }
-        } else {
-            let start = paned.position().max(0);
-            let saved = if start > 80 { start } else { width };
-            if let Some(button) = button {
-                button.set_tooltip_text(Some("Show file browser"));
-            }
-            {
-                let mut state = win.borrow_mut();
-                state.sidebar_width = saved;
-            }
-            Window::animate_sidebar(win, paned, sidebar, start, 0, true);
-            if let Some(tree) = tree {
-                tree.grab_focus();
-            }
-        }
-    }
-
-    fn animate_sidebar(
-        win: &SharedWindow,
-        paned: gtk::Paned,
-        sidebar: gtk::Box,
-        from: i32,
-        to: i32,
-        hide_at_end: bool,
-    ) {
-        let duration = 170.0_f64;
-        let started = std::time::Instant::now();
-        win.borrow_mut().sidebar_animating = true;
-        let weak = Rc::downgrade(win);
-        let paned_for_anim = paned.clone();
-        let source = glib::timeout_add_local(Duration::from_millis(16), move || {
-            let Some(win) = weak.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            let elapsed = started.elapsed().as_secs_f64() * 1000.0;
-            let progress = (elapsed / duration).clamp(0.0, 1.0);
-            let eased = 1.0 - (1.0 - progress).powi(3);
-            let position = from as f64 + (to - from) as f64 * eased;
-            paned_for_anim.set_position(position.round() as i32);
-            if progress < 1.0 {
-                return glib::ControlFlow::Continue;
-            }
-            if hide_at_end {
-                sidebar.set_visible(false);
-                let width = win.borrow().sidebar_width;
-                paned_for_anim.set_position(width);
-            }
-            let mut state = win.borrow_mut();
-            state.sidebar_animating = false;
-            state.sidebar_anim = None;
-            glib::ControlFlow::Break
-        });
-        win.borrow_mut().sidebar_anim = Some(source);
-    }
-
     // ------------------------------------------------------------------
     // Chrome and themes
     // ------------------------------------------------------------------
+    fn root_for_path<'a>(state: &'a Window, path: &Path) -> Option<&'a Path> {
+        state
+            .roots
+            .iter()
+            .filter(|root| path.starts_with(root))
+            .max_by_key(|root| root.as_os_str().len())
+            .map(PathBuf::as_path)
+    }
+
+    fn root_name(root: &Path) -> String {
+        root.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| root.to_string_lossy().into_owned())
+    }
+
     fn update_title(win: &SharedWindow) {
-        let (name, dirty, has_doc) = {
-            let state = win.borrow();
-            let Some(index) = state.notebook.current_page().map(|index| index as usize) else {
-                return;
-            };
-            let Some(tab) = state.tabs.get(index) else {
-                return;
-            };
-            (Window::tab_name(tab), tab.dirty, tab.has_doc)
+        let state = win.borrow();
+        let Some(index) = state.notebook.current_page().map(|index| index as usize) else {
+            return;
         };
-        if has_doc {
-            let mark = if dirty { "• " } else { "" };
-            let project = win.borrow().project.clone();
-            match project {
-                Some(root) => {
-                    let folder = root
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| root.to_string_lossy().into_owned());
-                    win.borrow()
-                        .window
-                        .set_title(&format!("{mark}{name} — {folder} — {APP_NAME}"));
-                }
-                None => {
-                    win.borrow()
-                        .window
-                        .set_title(&format!("{mark}{name} — {APP_NAME}"));
-                }
+        let Some(tab) = state.tabs.get(index) else {
+            return;
+        };
+        let root = tab
+            .path
+            .as_deref()
+            .and_then(|path| Window::root_for_path(&state, path))
+            .or_else(|| state.roots.first().map(PathBuf::as_path));
+        let title = if tab.has_doc {
+            let mark = if tab.dirty { "• " } else { "" };
+            match root {
+                Some(root) => format!(
+                    "{mark}{} — {} — {APP_NAME}",
+                    Window::tab_name(tab),
+                    Window::root_name(root)
+                ),
+                None => format!("{mark}{} — {APP_NAME}", Window::tab_name(tab)),
             }
-        } else if let Some(root) = win.borrow().project.clone() {
-            let folder = root
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| root.to_string_lossy().into_owned());
-            win.borrow()
-                .window
-                .set_title(&format!("{folder} — {APP_NAME}"));
         } else {
-            win.borrow().window.set_title(APP_NAME);
-        }
+            match root {
+                Some(root) => format!("{} — {APP_NAME}", Window::root_name(root)),
+                None => APP_NAME.to_string(),
+            }
+        };
+        state.window.set_title(&title);
     }
 
     fn update_chrome_state(win: &SharedWindow) {
@@ -1956,35 +1895,44 @@ impl Window {
         Window::sync_shell_ui(win);
     }
 
+    fn workspace_roots_payload(state: &Window) -> Vec<Value> {
+        state
+            .roots
+            .iter()
+            .map(|root| {
+                json!({
+                    "path": root.to_string_lossy(),
+                    "name": Window::root_name(root),
+                })
+            })
+            .collect()
+    }
+
+    fn workspace_files_payload(state: &Window, active_id: u64) -> Vec<Value> {
+        state
+            .tabs
+            .iter()
+            .filter(|tab| tab.has_doc || tab.path.is_some() || tab.draft_path.is_some())
+            .map(|tab| {
+                json!({
+                    "id": tab.id,
+                    "title": Window::tab_name(tab),
+                    "dirty": tab.dirty,
+                    "preview": tab.preview,
+                    "path": tab.path.as_ref().map(|path| path.to_string_lossy().into_owned()),
+                    "tooltip": tab.path.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
+                    "active": tab.id == active_id,
+                })
+            })
+            .collect()
+    }
+
     fn sync_shell_ui(win: &SharedWindow) {
-        let (tabs, active, mode, theme, has_doc, has_path, dirty, kind, image, maximized, ids) = {
+        let (mode, theme, has_doc, has_path, dirty, kind, image, maximized, active_id, ids, workspace) = {
             let state = win.borrow();
             let active_index = state.notebook.current_page().map(|index| index as usize);
             let current = active_index.and_then(|index| state.tabs.get(index));
             let active_id = current.map(|tab| tab.id).unwrap_or(0);
-            let tabs: Vec<Value> = if state.project.is_some() {
-                Vec::new()
-            } else {
-                state
-                    .tabs
-                    .iter()
-                    .map(|tab| {
-                        json!({
-                            "id": tab.id,
-                            "title": Window::tab_name(tab),
-                            "dirty": tab.dirty,
-                            "pinned": tab.pinned,
-                            "active": tab.id == active_id,
-                            "hasDoc": tab.has_doc,
-                            "tooltip": tab
-                                .path
-                                .as_ref()
-                                .map(|path| path.to_string_lossy().into_owned())
-                                .unwrap_or_default(),
-                        })
-                    })
-                    .collect()
-            };
             let (has_doc, has_path, dirty, kind, image) = match current {
                 Some(tab) => (
                     tab.has_doc,
@@ -1998,18 +1946,17 @@ impl Window {
                 ),
                 None => (false, false, false, "markdown", false),
             };
-            let ids: Vec<u64> = if state.project.is_some() {
-                if active_id != 0 {
-                    vec![active_id]
-                } else {
-                    Vec::new()
-                }
-            } else {
-                state.tabs.iter().map(|tab| tab.id).collect()
-            };
+            let active_path = current
+                .and_then(|tab| tab.path.as_ref())
+                .map(|path| path.to_string_lossy().into_owned());
+            let workspace = json!({
+                "roots": Window::workspace_roots_payload(&state),
+                "files": Window::workspace_files_payload(&state, active_id),
+                "active": active_id,
+                "activePath": active_path,
+            });
+            let ids = state.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>();
             (
-                tabs,
-                active_id,
                 state.mode.clone(),
                 state.current_theme.clone(),
                 has_doc,
@@ -2018,12 +1965,14 @@ impl Window {
                 kind,
                 image,
                 state.window.is_maximized(),
+                active_id,
                 ids,
+                workspace,
             )
         };
         let payload = json!({
-            "tabs": tabs,
-            "active": active,
+            "tabs": Vec::<Value>::new(),
+            "active": 0,
             "mode": mode,
             "theme": theme,
             "hasDoc": has_doc,
@@ -2034,8 +1983,10 @@ impl Window {
             "inset": 32.0,
             "maximized": maximized,
         });
+        let _ = active_id;
         for id in ids {
             Window::js_call_tab(win, id, "setUiState", Some(payload.clone()));
+            Window::js_call_tab(win, id, "setWorkspace", Some(workspace.clone()));
         }
     }
 
@@ -2246,8 +2197,12 @@ impl Window {
             let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
                 return;
             };
-            let project = state.project.clone();
-            Window::document_payload(tab, text, preserve, project.as_deref())
+            let root = tab
+                .path
+                .as_deref()
+                .and_then(|path| Window::root_for_path(&state, path))
+                .map(Path::to_path_buf);
+            Window::document_payload(tab, text, preserve, root.as_deref())
         };
         Window::js_call_tab(win, id, "loadDocument", Some(payload));
         Window::send_companion(win, id);
@@ -2502,8 +2457,11 @@ impl Window {
         let project_root = {
             let state = win.borrow();
             state
-                .project
-                .as_deref()
+                .tabs
+                .iter()
+                .find(|tab| tab.id == id)
+                .and_then(|tab| tab.path.as_deref())
+                .and_then(|path| Window::root_for_path(&state, path))
                 .map(|root| root.to_string_lossy().into_owned())
         };
         let (path, name, base, mut cache) = {
@@ -2659,7 +2617,37 @@ impl Window {
         window.present_with_time(timestamp);
     }
 
+    pub fn add_folder_root(win: &SharedWindow, path: PathBuf) {
+        let normalized = files::normalize_path(&path.to_string_lossy());
+        if !normalized.is_dir() {
+            Window::toast(
+                win,
+                &format!("Folder not found: {}", normalized.display()),
+                "error",
+            );
+            return;
+        }
+        if win.borrow().roots.iter().any(|root| root == &normalized) {
+            Window::sync_shell_ui(win);
+            return;
+        }
+        win.borrow_mut().roots.push(normalized);
+        Window::sync_shell_ui(win);
+        Window::save_session(win);
+    }
+
+    fn remove_folder_root(win: &SharedWindow, path: &str) {
+        let normalized = files::normalize_path(path);
+        win.borrow_mut().roots.retain(|root| root != &normalized);
+        Window::sync_shell_ui(win);
+        Window::save_session(win);
+    }
+
     pub fn open_path(win: &SharedWindow, path: PathBuf) {
+        if path.is_dir() {
+            Window::add_folder_root(win, path);
+            return;
+        }
         Window::open_path_mode(win, path, false);
     }
 
@@ -2667,16 +2655,19 @@ impl Window {
     /// place instead of creating a second tab. Multiple tabs keep the normal
     /// new-tab behaviour.
     pub fn open_path_replacing_single(win: &SharedWindow, path: PathBuf) {
-        let project = win.borrow().project.is_some();
-        if project {
-            Window::open_project_path_replacing_single(win, path);
-        } else {
-            Window::open_path_mode(win, path, true);
+        if path.is_dir() {
+            Window::add_folder_root(win, path);
+            return;
         }
+        Window::open_path_mode(win, path, true);
     }
 
     fn open_path_mode(win: &SharedWindow, path: PathBuf, reuse_single: bool) {
         let path = files::normalize_path(&path.to_string_lossy());
+        if path.is_dir() {
+            Window::add_folder_root(win, path);
+            return;
+        }
         if !path.is_file() {
             Window::toast(win, &format!("File not found: {}", path.display()), "error");
             return;
@@ -2722,6 +2713,10 @@ impl Window {
         reuse_single: bool,
     ) {
         let path = files::normalize_path(&path.to_string_lossy());
+        if path.is_dir() {
+            Window::add_folder_root(win, path);
+            return;
+        }
         if !path.is_file() {
             Window::toast(win, &format!("File not found: {}", path.display()), "error");
             return;
@@ -2972,26 +2967,6 @@ impl Window {
             // The page cannot show the chooser yet; create the default kind.
             Window::new_document(win, "markdown");
         }
-    }
-
-    fn new_welcome_tab(win: &SharedWindow) {
-        if Window::busy_state(&win.borrow()) {
-            return;
-        }
-        let existing = {
-            let state = win.borrow();
-            state
-                .tabs
-                .iter()
-                .position(|tab| !tab.has_doc && tab.path.is_none())
-        };
-        if let Some(index) = existing {
-            let notebook = win.borrow().notebook.clone();
-            notebook.set_current_page(Some(index as u32));
-            Window::on_tab_activated(win);
-            return;
-        }
-        Window::add_tab(win, None, true, false);
     }
 
     /// Change the type of an unsaved document from the status bar. Saved files
@@ -4153,7 +4128,7 @@ impl Window {
     fn ask_open_folder(win: &SharedWindow) {
         let (busy, window, start) = {
             let state = win.borrow();
-            let start = state.project.clone().or_else(|| {
+            let start = state.roots.first().cloned().or_else(|| {
                 state
                     .notebook
                     .current_page()
@@ -4193,13 +4168,13 @@ impl Window {
             dialog.destroy();
             Window::focus_active(&win);
             if let Some(path) = path {
-                Window::launch_project_window(&win, path);
+                Window::add_folder_root(&win, path);
             }
         });
         chooser.show();
     }
 
-    fn launch_project_window(win: &SharedWindow, path: PathBuf) {
+    fn request_new_window(win: &SharedWindow) {
         let (app, assets, debug, registry) = {
             let state = win.borrow();
             (
@@ -4215,7 +4190,22 @@ impl Window {
         let Some(registry) = registry.upgrade() else {
             return;
         };
-        crate::open_project_window(&app, &registry, &assets, debug, path);
+        glib::idle_add_local_once(move || {
+            crate::open_new_window(&app, &registry, &assets, debug);
+        });
+    }
+
+    fn request_quit_all(win: &SharedWindow) {
+        APP_QUITTING.with(|flag| flag.set(true));
+        let registry = win.borrow().windows.upgrade();
+        if let Some(registry) = registry {
+            let windows = registry.borrow().clone();
+            for item in windows {
+                item.borrow().window.close();
+            }
+        } else {
+            win.borrow().window.close();
+        }
     }
 
     fn confirm_replace_tab(
@@ -4395,6 +4385,7 @@ impl Window {
                 }
             } else {
                 win.borrow_mut().closing = false;
+                APP_QUITTING.with(|flag| flag.set(false));
             }
         });
         dialog.show();
@@ -4407,6 +4398,7 @@ impl Window {
             win.borrow().window.close();
         } else {
             win.borrow_mut().closing = false;
+            APP_QUITTING.with(|flag| flag.set(false));
             Window::focus_active(win);
         }
     }
@@ -4433,6 +4425,7 @@ impl Window {
                                 Window::save_all_dirty(&win);
                             } else {
                                 win.borrow_mut().closing = false;
+                                APP_QUITTING.with(|flag| flag.set(false));
                                 Window::focus_active(&win);
                             }
                         }
@@ -5107,7 +5100,8 @@ impl Window {
                     files::document_kind_from_wire(payload.get("kind").and_then(Value::as_str));
                 Window::new_document(win, doc_kind);
             }
-            "new-tab-request" => Window::new_welcome_tab(win),
+            "new-tab-request" => Window::new_document(win, "markdown"),
+            "new-window-request" => Window::request_new_window(win),
             "reload-request" => Window::reload_tab(win, id, true),
             "close-request" => {
                 Window::close_tab_by_id(win, id);
@@ -5135,7 +5129,12 @@ impl Window {
                     Window::set_tab_pinned(win, tab, pinned);
                 }
             }
-            "quit-request" => win.borrow().window.close(),
+            "close-root" => {
+                if let Some(path) = payload.get("path").and_then(Value::as_str) {
+                    Window::remove_folder_root(win, path);
+                }
+            }
+            "quit-request" => Window::request_quit_all(win),
             "open-path" => {
                 let value = payload
                     .get("uri")
@@ -5146,10 +5145,10 @@ impl Window {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 if let Some(path) = value.and_then(files::uri_to_path) {
-                    if win.borrow().project.is_some() {
-                        Window::open_project_file_mode(win, path, preview);
+                    if path.is_dir() {
+                        Window::add_folder_root(win, path);
                     } else {
-                        Window::open_path(win, path);
+                        Window::open_project_file_mode(win, path, preview);
                     }
                 }
             }
@@ -5242,7 +5241,7 @@ impl Window {
     }
 
     fn send_init_tab(win: &SharedWindow, id: u64) {
-        let (system_theme, mode, theme, zoom, recents, welcome) = {
+        let (system_theme, mode, theme, zoom, recents, welcome, roots) = {
             let state = win.borrow();
             let welcome = state
                 .tabs
@@ -5257,6 +5256,7 @@ impl Window {
                 state.zoom,
                 Window::recent_files(),
                 welcome,
+                Window::workspace_roots_payload(&state),
             )
         };
         Window::js_call_tab(
@@ -5274,8 +5274,11 @@ impl Window {
                 "platform": "linux",
                 "topInset": 32.0,
                 "welcome": welcome,
+                "workspace": true,
+                "roots": roots,
             })),
         );
+        Window::sync_shell_ui(win);
     }
 
     fn recents_store_path() -> Option<PathBuf> {

@@ -19,7 +19,8 @@ use webview2_com::{
     take_pwstr, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, ExecuteScriptCompletedHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, WebMessageReceivedEventHandler,
+    NewWindowRequestedEventHandler, PermissionRequestedEventHandler,
+    WebMessageReceivedEventHandler,
 };
 use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
@@ -50,7 +51,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::files;
-use crate::windows::{dialogs, on_js_result, on_open_uri};
+use crate::windows::{dialogs, on_js_result, on_open_uri, watch};
 
 const WINDOW_CLASS: PCWSTR = w!("ESP.Mdview.MainWindow");
 const WINDOW_TITLE: PCWSTR = w!("ESP");
@@ -71,21 +72,69 @@ const MSG_RUN_DIALOG: u32 = 1;
 pub(crate) const MSG_FILE_CHANGED: u32 = 2;
 /// Posted when a script result is ready; delivered outside any model borrow.
 const MSG_JS_RESULT: u32 = 3;
+/// Posted after a callback that requested a new window or closed a window.
+const MSG_PENDING_ACTIONS: u32 = 4;
+
+static CLASS_REGISTERED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// The width of the native resize border kept on the left, right and bottom.
 /// The top edge is flush so the header sits at the very top of the window.
 const FRAME_THICKNESS: i32 = 4;
 
 thread_local! {
-    static SHELL: std::cell::RefCell<Option<Shell>> = const { std::cell::RefCell::new(None) };
+    static SHELLS: std::cell::RefCell<BTreeMap<u64, Shell>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+    /// One WebView2 environment and profile is shared by every workspace
+    /// window in the process.
+    static WEBVIEW_ENVIRONMENT: std::cell::RefCell<Option<ICoreWebView2Environment>> =
+        const { std::cell::RefCell::new(None) };
+    static WEBVIEW_ENVIRONMENT_PENDING: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
-fn with_shell<R>(f: impl FnOnce(&mut Shell) -> R) -> Option<R> {
-    SHELL.with(|slot| {
+fn with_shell<R>(win: u64, f: impl FnOnce(&mut Shell) -> R) -> Option<R> {
+    SHELLS.with(|slot| {
         slot.try_borrow_mut()
             .ok()
-            .and_then(|mut guard| guard.as_mut().map(f))
+            .and_then(|mut shells| shells.get_mut(&win).map(f))
     })
+}
+
+fn with_shell_hwnd<R>(hwnd: HWND, f: impl FnOnce(&mut Shell) -> R) -> Option<R> {
+    SHELLS.with(|slot| {
+        let mut shells = slot.try_borrow_mut().ok()?;
+        let shell = shells.values_mut().find(|shell| shell.hwnd == hwnd)?;
+        Some(f(shell))
+    })
+}
+
+fn shell_win_for_hwnd(hwnd: HWND) -> Option<u64> {
+    SHELLS.with(|slot| {
+        slot.try_borrow()
+            .ok()?
+            .iter()
+            .find(|(_, shell)| shell.hwnd == hwnd)
+            .map(|(win, _)| *win)
+    })
+}
+
+pub fn schedule_pending_actions() {
+    let hwnd = SHELLS.with(|slot| {
+        slot.try_borrow()
+            .ok()
+            .and_then(|shells| shells.values().next().map(|shell| shell.hwnd))
+    });
+    if let Some(hwnd) = hwnd {
+        unsafe {
+            let _ = PostMessageW(
+                Some(hwnd),
+                WM_APP + MSG_PENDING_ACTIONS,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -130,14 +179,14 @@ struct WindowGeometrySnapshot {
 }
 
 impl WindowGeometrySnapshot {
-    fn capture(hwnd: HWND) -> Option<Self> {
+    fn capture(win: u64, hwnd: HWND) -> Option<Self> {
         unsafe {
             let mut rect = RECT::default();
             if GetWindowRect(hwnd, &mut rect).is_err() {
                 return None;
             }
             let (fullscreen, generation) =
-                with_shell(|shell| (shell.fullscreen.is_some(), shell.geometry_generation))?;
+                with_shell(win, |shell| (shell.fullscreen.is_some(), shell.geometry_generation))?;
             Some(Self {
                 rect,
                 maximized: IsZoomed(hwnd).as_bool(),
@@ -147,11 +196,11 @@ impl WindowGeometrySnapshot {
         }
     }
 
-    fn restore(self, hwnd: HWND) {
+    fn restore(self, win: u64, hwnd: HWND) {
         if self.fullscreen {
             return;
         }
-        let shell_state = with_shell(|shell| {
+        let shell_state = with_shell(win, |shell| {
             (
                 shell.fullscreen.is_some(),
                 shell.geometry_generation,
@@ -239,8 +288,8 @@ pub fn init() {
 }
 
 /// The native window handle, for modules that post messages to the UI thread.
-pub(crate) fn hwnd_handle() -> Option<HWND> {
-    with_shell(|shell| shell.hwnd)
+pub(crate) fn hwnd_handle(win: u64) -> Option<HWND> {
+    with_shell(win, |shell| shell.hwnd)
 }
 
 /// Append a line to `<data dir>/mdview.log` when `MDVIEW_DEBUG` is set. A
@@ -342,7 +391,7 @@ pub fn forward_to_existing(paths: &[String]) -> bool {
 }
 
 pub fn create_window(win: u64) {
-    if with_shell(|_| ()).is_some() {
+    if with_shell(win, |_| ()).is_some() {
         return;
     }
     let debug = std::env::var("MDVIEW_DEBUG")
@@ -374,7 +423,10 @@ pub fn create_window(win: u64) {
             lpszClassName: WINDOW_CLASS,
             ..Default::default()
         };
-        if RegisterClassW(&window_class) == 0 {
+        if !CLASS_REGISTERED.swap(true, std::sync::atomic::Ordering::Relaxed)
+            && RegisterClassW(&window_class) == 0
+        {
+            CLASS_REGISTERED.store(false, std::sync::atomic::Ordering::Relaxed);
             show_startup_error("The application window class could not be registered.");
             return;
         }
@@ -421,7 +473,11 @@ pub fn create_window(win: u64) {
             geometry_generation: 0,
             in_size_move: false,
         };
-        SHELL.with(|slot| *slot.borrow_mut() = Some(shell));
+        SHELLS.with(|slot| {
+            if let Ok(mut shells) = slot.try_borrow_mut() {
+                shells.insert(win, shell);
+            }
+        });
         if debug_enabled() {
             eprintln!(
                 "mdview: window created on {:?}",
@@ -429,7 +485,7 @@ pub fn create_window(win: u64) {
             );
         }
 
-        with_shell(|shell| {
+        with_shell(win, |shell| {
             shell.apply_frame_theme(dark);
         });
         center(hwnd);
@@ -444,9 +500,18 @@ pub fn create_window(win: u64) {
                 rect.top
             );
         }
+        let existing_environment =
+            WEBVIEW_ENVIRONMENT.with(|slot| slot.borrow().clone());
+        if let Some(environment) = existing_environment.clone() {
+            with_shell(win, |shell| {
+                shell.environment = Some(environment);
+            });
+        }
         let _ = ShowWindow(hwnd, SW_SHOW);
         DragAcceptFiles(hwnd, true);
-        start_environment(hwnd);
+        if existing_environment.is_none() {
+            start_environment(win, hwnd);
+        }
         if debug_enabled() {
             eprintln!(
                 "mdview: window created on {:?}",
@@ -454,13 +519,18 @@ pub fn create_window(win: u64) {
             );
         }
     }
-    let _ = win;
 }
 
 /// Create the WebView2 environment. Deliberately a free function: the
 /// environment callback can run before this call returns, and it must not find
 /// the shell `RefCell` borrowed.
-fn start_environment(hwnd: HWND) {
+fn start_environment(_win: u64, hwnd: HWND) {
+    if WEBVIEW_ENVIRONMENT.with(|slot| slot.borrow().is_some()) {
+        return;
+    }
+    if WEBVIEW_ENVIRONMENT_PENDING.with(|flag| flag.replace(true)) {
+        return;
+    }
     let options = CoreWebView2EnvironmentOptions::default();
     unsafe {
         options.set_additional_browser_arguments(
@@ -503,9 +573,13 @@ fn start_environment(hwnd: HWND) {
                         eprintln!("mdview: WebView2 environment ready");
                         startup_log("environment ready");
                     }
+                    WEBVIEW_ENVIRONMENT.with(|slot| {
+                        *slot.borrow_mut() = Some(environment.clone());
+                    });
                     set_environment(environment);
                 }
                 (result, _) => {
+                    WEBVIEW_ENVIRONMENT_PENDING.with(|flag| flag.set(false));
                     eprintln!("mdview: WebView2 environment failed: {result:?}");
                     startup_log(&format!("environment failed: {result:?}"));
                     show_startup_error(&format!(
@@ -532,26 +606,37 @@ fn start_environment(hwnd: HWND) {
 }
 
 fn set_environment(environment: ICoreWebView2Environment) {
-    let pending = with_shell(|shell| {
-        shell.environment = Some(environment);
-        std::mem::take(&mut shell.pending)
+    let pending = SHELLS.with(|slot| {
+        let Ok(mut shells) = slot.try_borrow_mut() else {
+            return Vec::new();
+        };
+        let mut pending = Vec::new();
+        for (win, shell) in shells.iter_mut() {
+            if shell.environment.is_none() {
+                shell.environment = Some(environment.clone());
+                let tabs = std::mem::take(&mut shell.pending);
+                if !tabs.is_empty() {
+                    pending.push((*win, tabs));
+                }
+            }
+        }
+        pending
     });
-    let Some(pending) = pending else {
-        return;
-    };
-    if debug_enabled() {
-        eprintln!("mdview: {0} tab(s) waiting for a web view", pending.len());
-    }
-    for (id, config) in pending {
-        start_tab(id, config);
+    for (win, tabs) in pending {
+        if debug_enabled() {
+            eprintln!("mdview: {0} tab(s) waiting for a web view", tabs.len());
+        }
+        for (id, config) in tabs {
+            start_tab(win, id, config);
+        }
     }
 }
 
 /// Create the WebView2 controller for one tab. The controller callback may run
 /// before this function returns, so the shell state is only borrowed in short
 /// reads here and in `install_tab`.
-fn start_tab(id: u64, config: TabConfig) {
-    let handles = with_shell(|shell| {
+fn start_tab(win: u64, id: u64, config: TabConfig) {
+    let handles = with_shell(win, |shell| {
         shell
             .environment
             .clone()
@@ -559,10 +644,10 @@ fn start_tab(id: u64, config: TabConfig) {
     })
     .flatten();
     let Some((hwnd, environment, debug)) = handles else {
-        with_shell(|shell| shell.pending.insert(id, config));
+        with_shell(win, |shell| shell.pending.insert(id, config));
         return;
     };
-    let geometry = WindowGeometrySnapshot::capture(hwnd);
+    let geometry = WindowGeometrySnapshot::capture(win, hwnd);
     let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
         move |result, controller| {
             match (result, controller) {
@@ -570,7 +655,7 @@ fn start_tab(id: u64, config: TabConfig) {
                     if debug {
                         eprintln!("mdview: web view for tab {id} created");
                     }
-                    install_tab(hwnd, id, controller, config, debug, geometry)
+                    install_tab(win, hwnd, id, controller, config, debug, geometry)
                 }
                 (result, _) => {
                     eprintln!("mdview: web view for tab {id} failed: {result:?}");
@@ -579,7 +664,7 @@ fn start_tab(id: u64, config: TabConfig) {
                         .map(|dir| dir.join("WebView2").display().to_string())
                         .unwrap_or_else(|| "(no writable data folder)".to_string());
                     crate::windows::on_tab_failed(
-                        1,
+                        win,
                         id,
                         &format!(
                             "The Microsoft Edge WebView2 browser could not start.\n\n\
@@ -600,7 +685,7 @@ fn start_tab(id: u64, config: TabConfig) {
             eprintln!("mdview: CreateCoreWebView2Controller(tab {id}) -> {result:?}");
         }
         if let Err(error) = result {
-            crate::windows::on_tab_failed(1, id, &format!("Web view error: {error}"));
+            crate::windows::on_tab_failed(win, id, &format!("Web view error: {error}"));
         }
     }
 }
@@ -724,6 +809,7 @@ fn center(hwnd: HWND) {
 }
 
 fn install_tab(
+    win: u64,
     hwnd: HWND,
     id: u64,
     controller: ICoreWebView2Controller,
@@ -735,7 +821,7 @@ fn install_tab(
         let mut client = RECT::default();
         let _ = GetClientRect(hwnd, &mut client);
         let _ = controller.SetBounds(client);
-        let active = with_shell(|shell| shell.active).unwrap_or(0);
+        let active = with_shell(win, |shell| shell.active).unwrap_or(0);
         let _ = controller.SetIsVisible(id == active);
         if let Ok(controller2) = controller.cast::<ICoreWebView2Controller2>() {
             let _ = controller2.SetDefaultBackgroundColor(config.background);
@@ -747,7 +833,7 @@ fn install_tab(
         }
 
         let Ok(webview) = controller.CoreWebView2() else {
-            crate::windows::on_tab_failed(1, id, "The web view did not finish initialising.");
+            crate::windows::on_tab_failed(win, id, "The web view did not finish initialising.");
             return;
         };
         if let Ok(settings) = webview.Settings() {
@@ -772,7 +858,7 @@ fn install_tab(
                 let mut raw = PWSTR::null();
                 if args.WebMessageAsJson(&mut raw).is_ok() {
                     let message = take_pwstr(raw);
-                    handle_bridge_message(id, &message_home, &message);
+                    handle_bridge_message(win, id, &message_home, &message);
                 }
                 Ok(())
             })),
@@ -791,7 +877,7 @@ fn install_tab(
                     return Ok(());
                 }
                 args.SetCancel(true)?;
-                on_open_uri(&target);
+                on_open_uri(win, &target);
                 Ok(())
             })),
             &mut token,
@@ -804,7 +890,33 @@ fn install_tab(
                 let mut raw = PWSTR::null();
                 args.Uri(&mut raw)?;
                 args.SetHandled(true)?;
-                on_open_uri(&take_pwstr(raw));
+                on_open_uri(win, &take_pwstr(raw));
+                Ok(())
+            })),
+            &mut token,
+        );
+
+        // Voice notes need the microphone on the app's own local page. Remote
+        // preview content and other permissions stay untouched/denied.
+        let mut token = 0;
+        let _ = webview.add_PermissionRequested(
+            &PermissionRequestedEventHandler::create(Box::new(move |_sender, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                args.PermissionKind(&mut kind)?;
+                if kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE {
+                    let mut raw = PWSTR::null();
+                    args.Uri(&mut raw)?;
+                    let uri = take_pwstr(raw);
+                    let local = uri.starts_with("file://")
+                        || uri.contains("://127.0.0.1")
+                        || uri.contains("://localhost");
+                    args.SetState(if local {
+                        COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                    } else {
+                        COREWEBVIEW2_PERMISSION_STATE_DENY
+                    })?;
+                }
                 Ok(())
             })),
             &mut token,
@@ -823,9 +935,9 @@ fn install_tab(
                     eprintln!("mdview: navigation completed for tab {id}: success={success}");
                 }
                 if success {
-                    crate::windows::on_tab_ready(1, id);
+                    crate::windows::on_tab_ready(win, id);
                 } else {
-                    crate::windows::on_tab_failed(1, id, "The interface could not be loaded.");
+                    crate::windows::on_tab_failed(win, id, "The interface could not be loaded.");
                 }
                 Ok(())
             })),
@@ -835,7 +947,7 @@ fn install_tab(
         // Register the tab before navigating so a fast navigation-complete
         // callback always finds it.
         let navigate_with = webview.clone();
-        with_shell(|shell| {
+        with_shell(win, |shell| {
             shell.tabs.insert(
                 id,
                 TabView {
@@ -851,11 +963,11 @@ fn install_tab(
                 eprintln!("mdview: navigating tab {id} to {}", config.uri);
             }
             if let Err(error) = navigate_with.Navigate(PCWSTR(uri.as_ptr())) {
-                crate::windows::on_tab_failed(1, id, &format!("Navigation failed: {error}"));
+                crate::windows::on_tab_failed(win, id, &format!("Navigation failed: {error}"));
             }
         }
         if let Some(geometry) = geometry {
-            geometry.restore(hwnd);
+            geometry.restore(win, hwnd);
         }
     }
 }
@@ -871,44 +983,44 @@ fn is_shell_uri(target: &str, home: &str) -> bool {
 
 /// Messages that belong to the native shell are handled here; everything else
 /// goes to the shared document model.
-fn handle_bridge_message(tab: u64, _home: &str, message: &str) {
+fn handle_bridge_message(win: u64, tab: u64, _home: &str, message: &str) {
     if debug_enabled() {
         let brief: String = message.chars().take(200).collect();
-        debug_log(&format!("bridge[tab {tab}]: {brief}"));
+        debug_log(&format!("bridge[win {win} tab {tab}]: {brief}"));
     }
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(message) {
         match value.get("type").and_then(|kind| kind.as_str()) {
             Some("window") => {
                 if let Some(action) = value.get("action").and_then(|action| action.as_str()) {
-                    shell_window_action(action);
+                    shell_window_action(win, action);
                 }
                 return;
             }
             Some("command") => {
                 if let Some(command) = value.get("command").and_then(|command| command.as_i64()) {
                     let target = value.get("tab").and_then(|tab| tab.as_u64()).unwrap_or(0);
-                    crate::windows::on_command(1, target, command as i32);
+                    crate::windows::on_command(win, target, command as i32);
                 }
                 return;
             }
             _ => {}
         }
     }
-    crate::windows::on_bridge(1, tab, message);
+    crate::windows::on_bridge(win, tab, message);
 }
 
 /* ------------------------------------------------------------------------- *
  * Window and tab operations
  * ------------------------------------------------------------------------- */
 
-pub fn present(_win: u64) {
-    let hwnd = with_shell(|shell| shell.hwnd);
+pub fn present(win: u64) {
+    let hwnd = with_shell(win, |shell| shell.hwnd);
     if let Some(hwnd) = hwnd {
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = SetForegroundWindow(hwnd);
         }
-        with_shell(|shell| shell.focus_active());
+        with_shell(win, |shell| shell.focus_active());
     }
 }
 
@@ -940,34 +1052,71 @@ pub fn quit() {
 /// WebView2 alive until process exit makes its DLL detach callbacks touch an
 /// already-destroyed thread-local, which panics across a `nounwind` boundary.
 pub fn teardown() {
-    let shell = SHELL.with(|slot| slot.borrow_mut().take());
-    drop(shell);
+    let shells = SHELLS.with(|slot| {
+        std::mem::take(&mut *slot.borrow_mut())
+    });
+    drop(shells);
     unsafe {
         let _ = CoUninitialize();
     }
 }
 
-pub fn close_window(_win: u64) {
-    if let Some(hwnd) = with_shell(|shell| shell.hwnd) {
+pub fn close_window(win: u64) {
+    let hwnd = with_shell(win, |shell| shell.hwnd);
+    if let Some(hwnd) = hwnd {
         unsafe {
             let _ = DestroyWindow(hwnd);
+        }
+        watch::unwatch_window(win);
+        let was_last = SHELLS.with(|slot| {
+            if let Ok(mut shells) = slot.try_borrow_mut() {
+                shells.remove(&win);
+                shells.is_empty()
+            } else {
+                false
+            }
+        });
+        crate::windows::on_native_window_closed(win);
+        if was_last {
+            unsafe {
+                PostQuitMessage(0);
+            }
         }
     }
 }
 
 pub fn app_terminate() {
-    let hwnd = with_shell(|shell| shell.hwnd);
-    match hwnd {
-        Some(hwnd) => unsafe {
-            let _ = DestroyWindow(hwnd);
-            PostQuitMessage(0);
-        },
-        None => unsafe { PostQuitMessage(0) },
+    let windows = SHELLS.with(|slot| {
+        slot.try_borrow()
+            .ok()
+            .map(|shells| {
+                shells
+                    .iter()
+                    .map(|(win, shell)| (*win, shell.hwnd))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    });
+    for (win, hwnd) in &windows {
+        watch::unwatch_window(*win);
+        unsafe {
+            let _ = DestroyWindow(*hwnd);
+        }
+    }
+    if !windows.is_empty() {
+        SHELLS.with(|slot| {
+            if let Ok(mut shells) = slot.try_borrow_mut() {
+                shells.clear();
+            }
+        });
+    }
+    unsafe {
+        PostQuitMessage(0);
     }
 }
 
-pub fn set_title(_win: u64, title: &str) {
-    if let Some(hwnd) = with_shell(|shell| shell.hwnd) {
+pub fn set_title(win: u64, title: &str) {
+    if let Some(hwnd) = with_shell(win, |shell| shell.hwnd) {
         unsafe {
             let title = HSTRING::from(title);
             let _ = SetWindowTextW(hwnd, &title);
@@ -975,18 +1124,55 @@ pub fn set_title(_win: u64, title: &str) {
     }
 }
 
-pub fn is_maximized(_win: u64) -> bool {
-    with_shell(|shell| unsafe { IsZoomed(shell.hwnd).as_bool() }).unwrap_or(false)
+pub fn is_maximized(win: u64) -> bool {
+    with_shell(win, |shell| unsafe { IsZoomed(shell.hwnd).as_bool() }).unwrap_or(false)
 }
 
-pub fn toggle_fullscreen(_win: u64) {
+pub fn window_frame(win: u64) -> Option<[f64; 4]> {
+    with_shell(win, |shell| unsafe {
+        let mut placement = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        if GetWindowPlacement(shell.hwnd, &mut placement).is_err() {
+            return [0.0, 0.0, 0.0, 0.0];
+        }
+        let rect = placement.rcNormalPosition;
+        [
+            rect.left as f64,
+            rect.top as f64,
+            (rect.right - rect.left) as f64,
+            (rect.bottom - rect.top) as f64,
+        ]
+    })
+    .filter(|frame| frame[2] > 0.0 && frame[3] > 0.0)
+}
+
+pub fn window_set_frame(win: u64, frame: [f64; 4]) {
+    if !(frame[2] > 0.0 && frame[3] > 0.0) {
+        return;
+    }
+    with_shell(win, |shell| unsafe {
+        let _ = SetWindowPos(
+            shell.hwnd,
+            None,
+            frame[0].round() as i32,
+            frame[1].round() as i32,
+            frame[2].round() as i32,
+            frame[3].round() as i32,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    });
+}
+
+pub fn toggle_fullscreen(win: u64) {
     enum Action {
         Enter,
         Exit(WINDOWPLACEMENT, WINDOW_STYLE),
         None,
     }
 
-    let action = with_shell(|shell| unsafe {
+    let action = with_shell(win, |shell| unsafe {
         match shell.fullscreen.take() {
             None => {
                 let mut placement = WINDOWPLACEMENT {
@@ -1009,7 +1195,7 @@ pub fn toggle_fullscreen(_win: u64) {
     let Some(action) = action else {
         return;
     };
-    let Some(hwnd) = with_shell(|shell| shell.hwnd) else {
+    let Some(hwnd) = with_shell(win, |shell| shell.hwnd) else {
         return;
     };
     unsafe {
@@ -1051,7 +1237,7 @@ pub fn toggle_fullscreen(_win: u64) {
             Action::None => {}
         }
     }
-    with_shell(|shell| shell.resize_webviews());
+    with_shell(win, |shell| shell.resize_webviews());
 }
 
 pub fn set_app_icon(path: &str) {
@@ -1081,26 +1267,30 @@ pub fn set_app_icon(path: &str) {
             return;
         };
         let icon = HICON(handle.0);
-        with_shell(|shell| {
-            shell.icon = Some(icon);
-            let _ = SendMessageW(
-                shell.hwnd,
-                WM_SETICON,
-                Some(WPARAM(ICON_BIG as usize)),
-                Some(LPARAM(icon.0 as isize)),
-            );
-            let _ = SendMessageW(
-                shell.hwnd,
-                WM_SETICON,
-                Some(WPARAM(ICON_SMALL as usize)),
-                Some(LPARAM(icon.0 as isize)),
-            );
+        SHELLS.with(|slot| {
+            if let Ok(mut shells) = slot.try_borrow_mut() {
+                for shell in shells.values_mut() {
+                    shell.icon = Some(icon);
+                    let _ = SendMessageW(
+                        shell.hwnd,
+                        WM_SETICON,
+                        Some(WPARAM(ICON_BIG as usize)),
+                        Some(LPARAM(icon.0 as isize)),
+                    );
+                    let _ = SendMessageW(
+                        shell.hwnd,
+                        WM_SETICON,
+                        Some(WPARAM(ICON_SMALL as usize)),
+                        Some(LPARAM(icon.0 as isize)),
+                    );
+                }
+            }
         });
     }
 }
 
-pub fn apply_theme(_win: u64, dark: bool) {
-    with_shell(|shell| {
+pub fn apply_theme(win: u64, dark: bool) {
+    with_shell(win, |shell| {
         // Always re-apply: the window is created with a provisional brush, and
         // the first call with the system theme must still set the DWM frame.
         shell.dark = dark;
@@ -1112,25 +1302,25 @@ pub fn apply_theme(_win: u64, dark: bool) {
 /// makes a CSV header solid; nothing native is needed beyond that state.
 pub fn set_header_transparent(_win: u64, _transparent: bool) {}
 
-pub fn tab_create(_win: u64, tab: u64, index_uri: &str) {
+pub fn tab_create(win: u64, tab: u64, index_uri: &str) {
     let config = TabConfig {
         uri: index_uri.to_string(),
         zoom: 1.0,
-        background: with_shell(|shell| background_color(shell.dark))
+        background: with_shell(win, |shell| background_color(shell.dark))
             .unwrap_or_else(|| background_color(false)),
     };
-    let has_environment = with_shell(|shell| shell.environment.is_some()).unwrap_or(false);
+    let has_environment = with_shell(win, |shell| shell.environment.is_some()).unwrap_or(false);
     if has_environment {
-        start_tab(tab, config);
+        start_tab(win, tab, config);
     } else {
-        with_shell(|shell| {
+        with_shell(win, |shell| {
             shell.pending.insert(tab, config);
         });
     }
 }
 
-pub fn tab_load(_win: u64, tab: u64, uri: &str) {
-    let webview = with_shell(|shell| {
+pub fn tab_load(win: u64, tab: u64, uri: &str) {
+    let webview = with_shell(win, |shell| {
         if let Some(config) = shell.pending.get_mut(&tab) {
             config.uri = uri.to_string();
             return None;
@@ -1146,8 +1336,9 @@ pub fn tab_load(_win: u64, tab: u64, uri: &str) {
     }
 }
 
-pub fn tab_remove(_win: u64, tab: u64) {
-    with_shell(|shell| {
+#[allow(dead_code)]
+pub fn tab_remove(win: u64, tab: u64) {
+    with_shell(win, |shell| {
         shell.pending.remove(&tab);
         if let Some(view) = shell.tabs.remove(&tab) {
             unsafe {
@@ -1157,8 +1348,8 @@ pub fn tab_remove(_win: u64, tab: u64) {
     });
 }
 
-pub fn tab_select(_win: u64, tab: u64) {
-    let views = with_shell(|shell| {
+pub fn tab_select(win: u64, tab: u64) {
+    let views = with_shell(win, |shell| {
         shell.active = tab;
         shell
             .tabs
@@ -1175,8 +1366,8 @@ pub fn tab_select(_win: u64, tab: u64) {
     }
 }
 
-pub fn tab_set_zoom(_win: u64, tab: u64, zoom: f64) {
-    let controller = with_shell(|shell| {
+pub fn tab_set_zoom(win: u64, tab: u64, zoom: f64) {
+    let controller = with_shell(win, |shell| {
         if let Some(config) = shell.pending.get_mut(&tab) {
             config.zoom = zoom;
             return None;
@@ -1191,9 +1382,9 @@ pub fn tab_set_zoom(_win: u64, tab: u64, zoom: f64) {
     }
 }
 
-pub fn tab_set_background(_win: u64, tab: u64, color: &str) {
+pub fn tab_set_background(win: u64, tab: u64, color: &str) {
     let color = parse_color(color);
-    let controller = with_shell(|shell| {
+    let controller = with_shell(win, |shell| {
         if let Some(config) = shell.pending.get_mut(&tab) {
             config.background = color;
             return None;
@@ -1210,9 +1401,10 @@ pub fn tab_set_background(_win: u64, tab: u64, color: &str) {
     }
 }
 
-pub fn tab_focus(_win: u64, tab: u64) {
+pub fn tab_focus(win: u64, tab: u64) {
     let controller =
-        with_shell(|shell| shell.tabs.get(&tab).map(|view| view.controller.clone())).flatten();
+        with_shell(win, |shell| shell.tabs.get(&tab).map(|view| view.controller.clone()))
+            .flatten();
     if let Some(controller) = controller {
         unsafe {
             let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
@@ -1220,27 +1412,27 @@ pub fn tab_focus(_win: u64, tab: u64) {
     }
 }
 
-pub fn tab_eval(_win: u64, tab: u64, script: &str, request: u64) {
+pub fn tab_eval(win: u64, tab: u64, script: &str, request: u64) {
     if debug_enabled() {
         let brief: String = script.chars().take(80).collect();
         debug_log(&format!("eval[{request}] tab {tab}: {brief}"));
     }
     let webview =
-        with_shell(|shell| shell.tabs.get(&tab).map(|view| view.webview.clone())).flatten();
+        with_shell(win, |shell| shell.tabs.get(&tab).map(|view| view.webview.clone())).flatten();
     let Some(webview) = webview else {
-        deliver_js_result(request, None);
+        deliver_js_result(win, request, None);
         return;
     };
     let handler = ExecuteScriptCompletedHandler::create(Box::new(move |result, json| {
         if result.is_err() {
             debug_log(&format!("eval[{request}] failed: {result:?}"));
-            deliver_js_result(request, None);
+            deliver_js_result(win, request, None);
         } else {
             debug_log(&format!(
                 "eval[{request}] ok: {} chars",
                 json.chars().count()
             ));
-            deliver_js_result(request, script_result(&json));
+            deliver_js_result(win, request, script_result(&json));
         }
         Ok(())
     }));
@@ -1248,7 +1440,7 @@ pub fn tab_eval(_win: u64, tab: u64, script: &str, request: u64) {
     unsafe {
         if let Err(error) = webview.ExecuteScript(PCWSTR(script.as_ptr()), &handler) {
             debug_log(&format!("eval[{request}] ExecuteScript error: {error}"));
-            deliver_js_result(request, None);
+            deliver_js_result(win, request, None);
         }
     }
 }
@@ -1256,8 +1448,8 @@ pub fn tab_eval(_win: u64, tab: u64, script: &str, request: u64) {
 /// Hand a script result to the document model through the message loop. The
 /// completion can run synchronously inside `ExecuteScript`, which is called
 /// from a model method; delivering it directly would hit the model's borrow.
-fn deliver_js_result(request: u64, value: Option<String>) {
-    let posted = with_shell(|shell| {
+fn deliver_js_result(win: u64, request: u64, value: Option<String>) {
+    let posted = with_shell(win, |shell| {
         shell.js_results.push_back((request, value));
         unsafe {
             PostMessageW(
@@ -1277,9 +1469,9 @@ fn deliver_js_result(request: u64, value: Option<String>) {
     }
 }
 
-fn drain_js_results() {
+fn drain_js_results(win: u64) {
     loop {
-        let next = with_shell(|shell| shell.js_results.pop_front()).flatten();
+        let next = with_shell(win, |shell| shell.js_results.pop_front()).flatten();
         let Some((request, value)) = next else {
             break;
         };
@@ -1299,8 +1491,8 @@ fn eval_in_tab(view: &TabView, script: &str) {
     }
 }
 
-pub fn later(request: u64, ms: u32) {
-    with_shell(|shell| {
+pub fn later(win: u64, request: u64, ms: u32) {
+    with_shell(win, |shell| {
         let id = shell.next_timer;
         shell.next_timer += 1;
         shell.timers.insert(id, request);
@@ -1312,16 +1504,17 @@ pub fn later(request: u64, ms: u32) {
     });
 }
 
-pub fn minimize() {
-    if let Some(hwnd) = with_shell(|shell| shell.hwnd) {
+pub fn minimize(win: u64) {
+    if let Some(hwnd) = with_shell(win, |shell| shell.hwnd) {
         unsafe {
             let _ = ShowWindow(hwnd, SW_MINIMIZE);
         }
     }
 }
 
-pub fn toggle_maximize() {
-    let target = with_shell(|shell| unsafe { (shell.hwnd, IsZoomed(shell.hwnd).as_bool()) });
+pub fn toggle_maximize(win: u64) {
+    let target =
+        with_shell(win, |shell| unsafe { (shell.hwnd, IsZoomed(shell.hwnd).as_bool()) });
     let Some((hwnd, maximized)) = target else {
         return;
     };
@@ -1330,8 +1523,8 @@ pub fn toggle_maximize() {
     }
 }
 
-pub fn start_drag() {
-    if let Some(hwnd) = with_shell(|shell| shell.hwnd) {
+pub fn start_drag(win: u64) {
+    if let Some(hwnd) = with_shell(win, |shell| shell.hwnd) {
         unsafe {
             let _ = ReleaseCapture();
             let _ = SendMessageW(
@@ -1347,11 +1540,11 @@ pub fn start_drag() {
 /// Start a native sizing loop from a pointer drag over the page edges. The
 /// WebView2 child covers the client area, so this complements the native
 /// `WM_NCHITTEST` border for the narrow non-client strip.
-fn start_resize(hit: u32) {
-    let Some(hwnd) = with_shell(|shell| shell.hwnd) else {
+fn start_resize(win: u64, hit: u32) {
+    let Some(hwnd) = with_shell(win, |shell| shell.hwnd) else {
         return;
     };
-    let blocked = with_shell(|shell| shell.fullscreen.is_some()).unwrap_or(true)
+    let blocked = with_shell(win, |shell| shell.fullscreen.is_some()).unwrap_or(true)
         || unsafe { IsZoomed(hwnd).as_bool() };
     if blocked {
         return;
@@ -1367,24 +1560,24 @@ fn start_resize(hit: u32) {
     }
 }
 
-fn shell_window_action(action: &str) {
+fn shell_window_action(win: u64, action: &str) {
     debug_log(&format!("window action: {action}"));
     match action {
-        "drag" => start_drag(),
-        "resize-left" => start_resize(HTLEFT),
-        "resize-right" => start_resize(HTRIGHT),
-        "resize-bottom" => start_resize(HTBOTTOM),
-        "resize-bottom-left" => start_resize(HTBOTTOMLEFT),
-        "resize-bottom-right" => start_resize(HTBOTTOMRIGHT),
-        "minimize" => minimize(),
-        "toggle-maximize" => toggle_maximize(),
+        "drag" => start_drag(win),
+        "resize-left" => start_resize(win, HTLEFT),
+        "resize-right" => start_resize(win, HTRIGHT),
+        "resize-bottom" => start_resize(win, HTBOTTOM),
+        "resize-bottom-left" => start_resize(win, HTBOTTOMLEFT),
+        "resize-bottom-right" => start_resize(win, HTBOTTOMRIGHT),
+        "minimize" => minimize(win),
+        "toggle-maximize" => toggle_maximize(win),
         "menu" => {
-            if let Some(hwnd) = with_shell(|shell| shell.hwnd) {
-                show_header_menu(hwnd);
+            if let Some(hwnd) = with_shell(win, |shell| shell.hwnd) {
+                show_header_menu(win, hwnd);
             }
         }
         "close" => {
-            if let Some(hwnd) = with_shell(|shell| shell.hwnd) {
+            if let Some(hwnd) = with_shell(win, |shell| shell.hwnd) {
                 unsafe {
                     let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
                 }
@@ -1396,14 +1589,19 @@ fn shell_window_action(action: &str) {
 
 /// Native overflow menu for commands that have no dedicated header button
 /// (reload, export, shortcut help, settings and About).
-fn show_header_menu(hwnd: HWND) {
+fn show_header_menu(win: u64, hwnd: HWND) {
     use crate::windows::backend::{
-        CMD_ABOUT, CMD_EXPORT, CMD_OPEN_FOLDER, CMD_RELOAD, CMD_SETTINGS, CMD_SHORTCUTS,
+        CMD_ABOUT, CMD_EXPORT, CMD_NEW_WINDOW, CMD_OPEN_FOLDER, CMD_RELOAD, CMD_SETTINGS,
+        CMD_SHORTCUTS,
     };
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return;
         };
+        let new_window = wide(&format!(
+            "{}\tCtrl+Shift+N",
+            crate::i18n::tr("New Window")
+        ));
         let open_folder = wide(&format!(
             "{}\tCtrl+Shift+O",
             crate::i18n::tr("Open Folder…")
@@ -1416,6 +1614,12 @@ fn show_header_menu(hwnd: HWND) {
         let shortcuts = wide(&format!("{}\t?", crate::i18n::tr("Keyboard shortcuts")));
         let settings = wide(crate::i18n::tr("Settings…"));
         let about = wide(crate::i18n::tr("About ESP"));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_NEW_WINDOW as usize,
+            PCWSTR(new_window.as_ptr()),
+        );
         let _ = AppendMenuW(
             menu,
             MF_STRING,
@@ -1466,7 +1670,7 @@ fn show_header_menu(hwnd: HWND) {
         );
         let _ = DestroyMenu(menu);
         if selected.0 != 0 {
-            crate::windows::on_command(1, 0, selected.0);
+            crate::windows::on_command(win, 0, selected.0);
         }
     }
 }
@@ -1514,7 +1718,7 @@ pub fn show_startup_error(detail: &str) {
  * ------------------------------------------------------------------------- */
 
 pub fn queue_dialog(win: u64, dialog: dialogs::Dialog) {
-    with_shell(|shell| {
+    with_shell(win, |shell| {
         shell.dialogs.push_back(dialog);
         unsafe {
             let _ = PostMessageW(
@@ -1527,12 +1731,9 @@ pub fn queue_dialog(win: u64, dialog: dialogs::Dialog) {
     });
 }
 
-fn run_next_dialog() {
-    let dialog = with_shell(|shell| shell.dialogs.pop_front()).flatten();
+fn run_next_dialog(win: u64, hwnd: HWND) {
+    let dialog = with_shell(win, |shell| shell.dialogs.pop_front()).flatten();
     let Some(dialog) = dialog else {
-        return;
-    };
-    let Some(hwnd) = with_shell(|shell| shell.hwnd) else {
         return;
     };
     dialogs::run(hwnd, dialog);
@@ -1674,13 +1875,14 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    let win = shell_win_for_hwnd(hwnd).unwrap_or(0);
     match message {
         WM_NCCALCSIZE => {
             if wparam.0 == 0 {
                 return LRESULT(0);
             }
             let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
-            if with_shell(|shell| shell.fullscreen.is_some()).unwrap_or(false) {
+            if with_shell_hwnd(hwnd, |shell| shell.fullscreen.is_some()).unwrap_or(false) {
                 let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
                 let mut info = MONITORINFO {
                     cbSize: size_of::<MONITORINFO>() as u32,
@@ -1713,7 +1915,7 @@ unsafe extern "system" fn window_proc(
         WM_NCHITTEST => {
             // WM_NCCALCSIZE removes the standard frame, so the title-less
             // window needs its own resize hit zones at the edges.
-            if with_shell(|shell| shell.fullscreen.is_some()).unwrap_or(false)
+            if with_shell_hwnd(hwnd, |shell| shell.fullscreen.is_some()).unwrap_or(false)
                 || IsZoomed(hwnd).as_bool()
             {
                 return LRESULT(HTCLIENT as isize);
@@ -1764,7 +1966,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_SIZE => {
             let maximized = IsZoomed(hwnd).as_bool();
-            let changed = with_shell(|shell| {
+            let changed = with_shell_hwnd(hwnd, |shell| {
                 let changed = shell.maximized != maximized;
                 shell.maximized = maximized;
                 shell.resize_webviews();
@@ -1772,16 +1974,16 @@ unsafe extern "system" fn window_proc(
             })
             .unwrap_or(false);
             if changed {
-                with_shell(|shell| shell.push_window_state());
+                with_shell_hwnd(hwnd, |shell| shell.push_window_state());
             }
             LRESULT(0)
         }
         WM_ENTERSIZEMOVE => {
-            with_shell(|shell| shell.in_size_move = true);
+            with_shell_hwnd(hwnd, |shell| shell.in_size_move = true);
             DefWindowProcW(hwnd, message, wparam, lparam)
         }
         WM_EXITSIZEMOVE => {
-            with_shell(|shell| {
+            with_shell_hwnd(hwnd, |shell| {
                 shell.in_size_move = false;
                 shell.geometry_generation = shell.geometry_generation.wrapping_add(1);
             });
@@ -1790,7 +1992,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_DPICHANGED => {
             let new_dpi = ((wparam.0 >> 16) & 0xffff) as u32;
-            let old_dpi = with_shell(|shell| shell.dpi).unwrap_or(0);
+            let old_dpi = with_shell_hwnd(hwnd, |shell| shell.dpi).unwrap_or(0);
             if new_dpi == 0 || new_dpi == old_dpi {
                 // Creating an additional WebView2 controller can cause Windows to
                 // re-send the current DPI. Treat that as a no-op instead of moving
@@ -1798,7 +2000,7 @@ unsafe extern "system" fn window_proc(
                 debug_log(&format!(
                     "ignored duplicate WM_DPICHANGED dpi={new_dpi} (stored={old_dpi})"
                 ));
-                with_shell(|shell| shell.resize_webviews());
+                with_shell_hwnd(hwnd, |shell| shell.resize_webviews());
                 return LRESULT(0);
             }
             let suggested = *(lparam.0 as *const RECT);
@@ -1815,7 +2017,7 @@ unsafe extern "system" fn window_proc(
                     suggested.bottom - suggested.top,
                 )
             };
-            with_shell(|shell| {
+            with_shell_hwnd(hwnd, |shell| {
                 shell.dpi = new_dpi;
                 shell.geometry_generation = shell.geometry_generation.wrapping_add(1);
             });
@@ -1828,7 +2030,7 @@ unsafe extern "system" fn window_proc(
                 height,
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
-            with_shell(|shell| shell.resize_webviews());
+            with_shell_hwnd(hwnd, |shell| shell.resize_webviews());
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {
@@ -1847,7 +2049,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_TIMER => {
             let timer = wparam.0;
-            let request = with_shell(|shell| {
+            let request = with_shell_hwnd(hwnd, |shell| {
                 let request = shell.timers.remove(&timer);
                 if request.is_some() {
                     let _ = KillTimer(Some(shell.hwnd), timer);
@@ -1861,16 +2063,16 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_CLOSE => {
-            crate::windows::on_window_should_close(1);
+            crate::windows::on_window_should_close(win);
             LRESULT(0)
         }
         WM_SETFOCUS => {
-            with_shell(|shell| shell.focus_active());
+            with_shell_hwnd(hwnd, |shell| shell.focus_active());
             DefWindowProcW(hwnd, message, wparam, lparam)
         }
         WM_DESTROY => {
             save_current_window_size(hwnd);
-            with_shell(|shell| {
+            with_shell_hwnd(hwnd, |shell| {
                 for (_, view) in std::mem::take(&mut shell.tabs) {
                     let _ = view.controller.Close();
                 }
@@ -1878,30 +2080,33 @@ unsafe extern "system" fn window_proc(
                     let _ = KillTimer(Some(hwnd), id);
                 }
             });
-            PostQuitMessage(0);
             LRESULT(0)
         }
         WM_DROPFILES => {
-            drop_files(wparam);
+            drop_files(win, wparam);
             LRESULT(0)
         }
         WM_COPYDATA => {
             activate_window(hwnd);
-            receive_paths(lparam);
+            receive_paths(win, lparam);
             LRESULT(0)
         }
         _ if message == WM_APP + MSG_RUN_DIALOG => {
-            run_next_dialog();
+            run_next_dialog(win, hwnd);
             LRESULT(0)
         }
         _ if message == WM_APP + MSG_FILE_CHANGED => {
             let tab = wparam.0 as u64;
             debug_log(&format!("file changed message for tab {tab}"));
-            crate::windows::on_file_changed(1, tab);
+            crate::windows::on_file_changed(win, tab);
             LRESULT(0)
         }
         _ if message == WM_APP + MSG_JS_RESULT => {
-            drain_js_results();
+            drain_js_results(win);
+            LRESULT(0)
+        }
+        _ if message == WM_APP + MSG_PENDING_ACTIONS => {
+            crate::windows::process_pending_actions();
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, message, wparam, lparam),
@@ -1913,7 +2118,7 @@ fn scaled_frame(hwnd: HWND) -> i32 {
     ((FRAME_THICKNESS as f64) * dpi).round() as i32
 }
 
-unsafe fn drop_files(wparam: WPARAM) {
+unsafe fn drop_files(win: u64, wparam: WPARAM) {
     let drop = HDROP(wparam.0 as *mut c_void);
     let count = DragQueryFileW(drop, u32::MAX, None);
     let mut paths = Vec::new();
@@ -1931,11 +2136,11 @@ unsafe fn drop_files(wparam: WPARAM) {
     }
     DragFinish(drop);
     if !paths.is_empty() {
-        crate::windows::on_open_paths(paths);
+        crate::windows::on_open_paths(win, paths);
     }
 }
 
-unsafe fn receive_paths(lparam: LPARAM) {
+unsafe fn receive_paths(win: u64, lparam: LPARAM) {
     let data = &*(lparam.0 as *const COPYDATASTRUCT);
     if data.dwData != 1 || data.lpData.is_null() || data.cbData < 2 {
         return;
@@ -1955,6 +2160,6 @@ unsafe fn receive_paths(lparam: LPARAM) {
         }
     }
     if !paths.is_empty() {
-        crate::windows::on_open_paths(paths);
+        crate::windows::on_open_paths(win, paths);
     }
 }
