@@ -1,9 +1,11 @@
-# ESP 1.0.9
+# ESP 1.0.10
 
 ## What's changed
 
-- Unified the header, window controls and current file name across macOS,
-  Windows and Linux.
-- Added a collapsible vertical document-tabs panel with pinning, closing and a
-  separator between pinned and unpinned tabs.
-- Added a recent-files dialog with keyboard navigation and persisted ordering.
+- Added plain-text documents, footnote voice-note exchange, PDF, EPUB and CBZ
+  viewers, and code navigation.
+- Added macOS Quick Look previews and expanded source-language highlighting.
+- Unified file and folder workspaces with a multi-root sidebar and extended
+  multi-window support across macOS, Windows and Linux.
+- Added Russian and Chinese localization and a footnote menu.
+- Fixed platform build failures and improved source-code contrast.

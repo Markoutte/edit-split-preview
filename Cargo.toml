@@ -1,6 +1,6 @@
 [package]
 name = "markdown-viewer"
-version = "1.0.9"
+version = "1.0.10"
 edition = "2021"
 license = "MIT"
 description = "A fast native Markdown and CSV reader and editor"

@@ -181,7 +181,7 @@ fn schedule_internal_timer() {
         slot.set(value + 1);
         value
     });
-    backend::later(request, 0);
+    backend::later(0, request, 0);
 }
 
 /// Deferred work runs here, after the callback that requested it has released
