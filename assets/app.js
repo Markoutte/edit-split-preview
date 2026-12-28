@@ -2703,9 +2703,44 @@ function todoViewNodes(entries, settings, query) {
     if (!activeIds.has(id)) state.todoCollapsed.delete(id);
   });
 
+  const todayVisible = new Set();
+  if (settings.filter === 'today') {
+    const today = todoToday();
+    const addAncestors = (line) => {
+      let parentLine = tree.parentOf.get(line);
+      while (parentLine != null && !todayVisible.has(parentLine)) {
+        todayVisible.add(parentLine);
+        parentLine = tree.parentOf.get(parentLine);
+      }
+    };
+    const addDescendants = (line) => {
+      const stack = (tree.childrenOf.get(line) || []).map((child) => child.line);
+      const seen = new Set();
+      while (stack.length) {
+        const current = stack.pop();
+        if (seen.has(current)) continue;
+        seen.add(current);
+        todayVisible.add(current);
+        (tree.childrenOf.get(current) || []).forEach((child) => stack.push(child.line));
+      }
+    };
+    tree.entries.forEach((entry) => {
+      if (entry.task.completed) return;
+      if (todoDueDate(entry.task) !== today) return;
+      todayVisible.add(entry.line);
+      addAncestors(entry.line);
+      addDescendants(entry.line);
+    });
+  }
+
   const nodes = [];
   const visit = (entry, depth, visibleParentLine) => {
-    const matched = todoEntryMatches(entry, settings.filter, query);
+    const matched =
+      settings.filter === 'today'
+        ? todayVisible.has(entry.line) &&
+          !entry.task.completed &&
+          (!query || entry.raw.toLowerCase().includes(query))
+        : todoEntryMatches(entry, settings.filter, query);
     const children = childrenByLine.get(entry.line) || [];
     const hasChildren = children.length > 0;
     const id = hasChildren ? todoTaskId(entry.task) : null;
