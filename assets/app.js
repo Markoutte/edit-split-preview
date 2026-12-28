@@ -3947,13 +3947,6 @@ function addTodoTask() {
   state.todoDraft = '';
   hideTodoAddSuggestions();
   if (state.todoDom.addButton) state.todoDom.addButton.disabled = true;
-  if (todoSettings().filter === 'done') {
-    todoSettings().filter = 'open';
-    saveTodoSettings();
-  } else if (todoSettings().filter === 'today' && todoDueDate(task) !== todoToday()) {
-    todoSettings().filter = 'open';
-    saveTodoSettings();
-  }
   writeTodoDocumentLines(reconciled, newLine);
   if (newLine != null) scrollTodoLineIntoView(newLine);
   input.focus({ preventScroll: true });
@@ -3991,16 +3984,6 @@ function addTodoSubtask(parentLine, raw) {
   lines.splice(newLine, 0, serializeTodoTask(child));
   const reconciled = reconcileTodoLines(lines);
   if (state.todoCollapsed) state.todoCollapsed.delete(parentId);
-  if (todoSettings().filter === 'done') {
-    todoSettings().filter = 'open';
-    saveTodoSettings();
-  } else if (
-    todoSettings().filter === 'today' &&
-    (child.completed || todoDueDate(child) !== todoToday())
-  ) {
-    todoSettings().filter = 'open';
-    saveTodoSettings();
-  }
   state.todoFocusLine = newLine;
   writeTodoDocumentLines(reconciled, newLine);
   scrollTodoLineIntoView(newLine);
