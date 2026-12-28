@@ -389,9 +389,9 @@ open as a live todo.txt task list. The rules follow the
   can be collapsed, and can themselves have nested subtasks. Removing or
   detaching the last subtask removes the parent's `id:N` tag. Deleting a
   parent keeps its subtasks as top-level tasks by removing their `p:N` tags.
-  In the **Today** view, a task due today brings all of its subtasks with it,
-  and a subtask due today is shown together with its whole parent chain, but
-  not its sibling subtasks that are not due today.
+  In the **Today** view, tasks due today or overdue bring all of their subtasks
+  with them, and a subtask due today or overdue is shown together with its
+  whole parent chain, but not its sibling subtasks that are not due yet.
 
 The todo view is an editing surface for the same plain text file: every change
 is written back to the editor and can be undone with the normal undo command.

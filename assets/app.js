@@ -2726,7 +2726,8 @@ function todoViewNodes(entries, settings, query) {
     };
     tree.entries.forEach((entry) => {
       if (entry.task.completed) return;
-      if (todoDueDate(entry.task) !== today) return;
+      const due = todoDueDate(entry.task);
+      if (!due || due > today) return;
       todayVisible.add(entry.line);
       addAncestors(entry.line);
       addDescendants(entry.line);
@@ -3440,7 +3441,7 @@ function renderTodoList() {
     button.setAttribute('aria-selected', String(settings.filter === key));
   });
   state.todoDom.tabCounts.open.textContent = String(stats.open);
-  state.todoDom.tabCounts.today.textContent = String(stats.dueToday);
+  state.todoDom.tabCounts.today.textContent = String(stats.dueToday + stats.overdue);
   state.todoDom.tabCounts.done.textContent = String(stats.done);
   state.todoDom.tabCounts.all.textContent = String(stats.total);
 
