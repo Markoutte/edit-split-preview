@@ -712,6 +712,10 @@ const state = {
   modeBeforeCode: null,
   project: null,
   workspace: false,
+  sidebarOnly: false,
+  showSidebar: true,
+  splitSidebar: false,
+  nativeSidebar: false,
   roots: [],
   workspaceFiles: [],
   workspaceActive: 0,
@@ -722,7 +726,6 @@ const state = {
   workspaceTocCollapsed: new Set(),
   pendingWorkspaceToc: null,
   workspaceRootSignature: '',
-  workspaceFilesSignature: '',
   recents: [],
   projectOpen: true,
   projectSeq: 0,
@@ -780,6 +783,7 @@ const state = {
   mermaidTheme: null,
   resetScroll: true,
   pendingPreviewScroll: null,
+  pendingDocLoad: null,
   /// Second file shown below the main editor on HTML pages.
   companion: null,
   /// Opt-in execution of page and companion scripts in the HTML preview.
@@ -8260,10 +8264,11 @@ function renderMarkdownWithSources(text, lineOffset) {
 }
 
 async function renderPreview(force, options) {
-
+  const pendingLoad = state.pendingDocLoad;
   if (!state.hasDoc) return;
   if (state.image) {
     renderImagePreview();
+    finishPendingImageLoad(pendingLoad);
     return;
   }
   if (state.mode === 'edit' && !force) return;
@@ -8278,26 +8283,31 @@ async function renderPreview(force, options) {
 
   if (state.kind === 'binary') {
     renderBinaryPreview();
+    finishPendingDocumentLoad();
     return;
   }
 
   if (state.kind === 'html') {
     renderHtmlPreview(source);
+    finishPendingDocumentLoad();
     return;
   }
 
   if (state.kind === 'csv') {
     renderCsvPreview(source);
+    finishPendingDocumentLoad();
     return;
   }
 
   if (state.kind === 'todo') {
     renderTodoPreview(source);
+    finishPendingDocumentLoad();
     return;
   }
 
   if (state.kind === 'dot') {
     await renderDotPreview(source, token);
+    finishPendingDocumentLoad();
     return;
   }
 
@@ -8306,6 +8316,7 @@ async function renderPreview(force, options) {
     await ensureMarkdownLibs();
   } catch (e) {
     showToast('Markdown renderer could not be loaded', 'error');
+    completePendingDocumentLoad(pendingLoad);
     return;
   }
   if (token !== state.renderToken) return;
@@ -8373,6 +8384,7 @@ async function renderPreview(force, options) {
   if (state.previewSearch && state.previewSearch.open) {
     refreshPreviewSearch(true);
   }
+  completePendingDocumentLoad(pendingLoad);
 }
 
 /* ------------------------------------------------------------------ *
@@ -10638,6 +10650,7 @@ function renderReaderDocument() {
 }
 
 async function loadReaderDocument(kind) {
+  const pendingLoad = state.pendingDocLoad;
   const path = state.docPath;
   const sequence = ++state.readerSequence;
   destroyReader(state.reader);
@@ -10649,6 +10662,7 @@ async function loadReaderDocument(kind) {
     state.reader = { kind, status: 'error', error: 'The document has no file path', path };
     renderReaderDocument();
     updateStats();
+    window.requestAnimationFrame(() => completePendingDocumentLoad(pendingLoad));
     return;
   }
   try {
@@ -10680,6 +10694,12 @@ async function loadReaderDocument(kind) {
     } else {
       updateWorkspaceDocumentToc([]);
     }
+    if (reader.kind === 'pdf') {
+      await renderPdfVisiblePages(reader);
+      window.requestAnimationFrame(() => completePendingDocumentLoad(pendingLoad));
+    } else {
+      window.requestAnimationFrame(() => completePendingDocumentLoad(pendingLoad));
+    }
   } catch (error) {
     if (sequence !== state.readerSequence) return;
     state.reader = {
@@ -10690,6 +10710,7 @@ async function loadReaderDocument(kind) {
     };
     renderReaderDocument();
     updateStats();
+    window.requestAnimationFrame(() => completePendingDocumentLoad(pendingLoad));
   }
 }
 
@@ -11257,8 +11278,8 @@ async function buildEpubReader(bytes) {
     throw new Error('EPUB has no readable chapters');
   }
   const dark = state.theme === 'dark';
-  const background = dark ? '#14171c' : '#ffffff';
-  const foreground = dark ? '#e6edf3' : '#1f2328';
+  const background = dark ? '#0e1116' : '#ffffff';
+  const foreground = dark ? '#e6edf3' : '#1b1f24';
   const css = [
     ':root{color-scheme:' + (dark ? 'dark' : 'light') + '}',
     'html,body{margin:0;padding:0;background:' + background + ';color:' + foreground + ';}',
@@ -11582,14 +11603,16 @@ async function renderPdfPage(reader, index) {
 }
 
 function renderPdfVisiblePages(reader) {
-  if (!reader || !dom.previewPane || !reader.pages) return;
+  if (!reader || !dom.previewPane || !reader.pages) return Promise.resolve();
   const paneRect = dom.previewPane.getBoundingClientRect();
+  const tasks = [];
   for (let index = 0; index < reader.pages.length; index++) {
     const rect = reader.pages[index].getBoundingClientRect();
     if (rect.bottom >= paneRect.top - 700 && rect.top <= paneRect.bottom + 700) {
-      renderPdfPage(reader, index);
+      tasks.push(renderPdfPage(reader, index));
     }
   }
+  return Promise.all(tasks);
 }
 
 function buildPdfOutlineList(reader, items) {
@@ -12984,6 +13007,34 @@ function hideDocumentLoading(load) {
       dom.docLoading.classList.remove('is-fading');
     }, 130);
   }, wait);
+}
+
+function completePendingDocumentLoad(load) {
+  if (!load || state.pendingDocLoad !== load) return;
+  state.pendingDocLoad = null;
+  hideDocumentLoading(load);
+}
+
+function finishPendingDocumentLoad() {
+  const load = state.pendingDocLoad;
+  if (!load) return;
+  window.requestAnimationFrame(() => completePendingDocumentLoad(load));
+}
+
+function finishPendingImageLoad(load) {
+  if (!load || state.pendingDocLoad !== load) return;
+  const img = imageView && imageView.img;
+  if (!img || img.complete) {
+    finishPendingDocumentLoad();
+    return;
+  }
+  const done = () => {
+    img.removeEventListener('load', done);
+    img.removeEventListener('error', done);
+    finishPendingDocumentLoad();
+  };
+  img.addEventListener('load', done);
+  img.addEventListener('error', done);
 }
 
 function codeText() {
@@ -20373,11 +20424,12 @@ const WORKSPACE_CLOSE_ICON =
 
 function applyProjectSidebar() {
   const hasProject = state.workspace || !!state.project;
+  const inlineSidebar = hasProject && state.showSidebar;
   if (dom.projectSidebar) {
-    dom.projectSidebar.hidden = !hasProject;
+    dom.projectSidebar.hidden = !inlineSidebar;
     dom.projectSidebar.classList.toggle(
       'collapsed',
-      hasProject && !state.projectOpen
+      inlineSidebar && !state.projectOpen && !state.sidebarOnly
     );
   }
   if (dom.projectExpand) {
@@ -20665,6 +20717,9 @@ function updateWorkspaceDocumentToc(tree) {
   const signature = tocSignature(next);
   if (state.workspaceTocSignatures.get(key) !== signature) {
     state.workspaceTocSignatures.set(key, signature);
+    if (!state.sidebarOnly && (state.nativeSidebar || state.splitSidebar)) {
+      native.send('workspace-toc', { key, entries: next });
+    }
     if (state.workspace) renderWorkspaceFiles();
   }
   tryNavigatePendingWorkspaceToc();
@@ -20732,6 +20787,12 @@ function navigateWorkspaceTocEntry(entry) {
 
 function activateWorkspaceTocEntry(file, entryKey) {
   if (!file) return;
+  if (state.sidebarOnly && state.nativeSidebar) {
+    const tabId = Number(file.id);
+    native.send('select-tab', { tab: tabId, text: '' });
+    native.send('open-workspace-toc', { tab: tabId, key: entryKey || '' });
+    return;
+  }
   const fileKey = workspaceFileKey(file);
   const entry = findWorkspaceTocEntry(state.workspaceTocs.get(fileKey), entryKey);
   if (!entry) return;
@@ -20796,13 +20857,81 @@ function renderWorkspaceTocEntries(host, fileKey, tabId, entries, depth) {
   }
 }
 
+function workspaceTocRenderSignature(tree, fileKey) {
+  const parts = [];
+  const walk = (list) => {
+    for (const entry of list || []) {
+      parts.push(String(entry.key == null ? '' : entry.key));
+      const hasChildren = Array.isArray(entry.children) && entry.children.length > 0;
+      if (hasChildren) {
+        parts.push(
+          state.workspaceTocCollapsed.has(workspaceTocCollapseKey(fileKey, entry.key))
+            ? '0'
+            : '1'
+        );
+        walk(entry.children);
+      }
+      parts.push('/');
+    }
+  };
+  walk(tree);
+  return parts.join('\u0001');
+}
+
+function buildWorkspaceFileNode(file, fileKey, toc, hasToc, fileOpen) {
+  const node = document.createElement('div');
+  node.className = 'project-node workspace-file-node';
+  node.dataset.fileId = String(file.id);
+  node.classList.toggle('open', fileOpen);
+
+  const row = document.createElement('div');
+  row.className = 'project-row workspace-file';
+  row.dataset.tab = String(file.id);
+  row.dataset.path = file.path || '';
+  row.tabIndex = 0;
+  row.setAttribute('role', 'treeitem');
+  row.setAttribute('aria-selected', String(!!file.active));
+  if (hasToc) row.setAttribute('aria-expanded', String(fileOpen));
+  row.classList.toggle('active', !!file.active);
+  row.classList.toggle('preview', !!file.preview);
+
+  const chevron = document.createElement('span');
+  chevron.className = 'project-chevron' + (hasToc ? ' has-children' : '');
+  if (hasToc) chevron.innerHTML = PROJECT_CHEVRON;
+  const icon = document.createElement('span');
+  icon.className = 'project-icon';
+  icon.innerHTML = PROJECT_FILE_ICON;
+  const name = document.createElement('span');
+  name.className = 'project-name';
+  name.textContent = (file.dirty ? '• ' : '') + (file.title || 'Untitled');
+  name.title = file.tooltip || file.path || name.textContent;
+  row.append(chevron, icon, name, workspaceCloseButton(file.title || 'file'));
+  node.appendChild(row);
+
+  if (hasToc) {
+    const children = document.createElement('ul');
+    children.className = 'project-children workspace-toc';
+    renderWorkspaceTocEntries(children, fileKey, file.id, toc, 1);
+    node.appendChild(children);
+  }
+  return node;
+}
+
 function renderWorkspaceFiles() {
+  if (!state.showSidebar) return;
   const host = dom.workspaceFiles;
   const section = dom.workspaceFilesSection;
   if (!host || !section) return;
   const files = Array.isArray(state.workspaceFiles) ? state.workspaceFiles : [];
   section.hidden = files.length === 0;
-  host.textContent = '';
+  const existing = new Map();
+  for (const child of Array.from(host.children)) {
+    if (child.classList.contains('workspace-file-node') && child.dataset.fileId) {
+      existing.set(child.dataset.fileId, child);
+    }
+  }
+  const currentChildren = Array.from(host.children);
+  const desired = [];
   for (const file of files) {
     const fileKey = workspaceFileKey(file);
     const toc = state.workspaceTocs.get(fileKey) || [];
@@ -20810,43 +20939,40 @@ function renderWorkspaceFiles() {
     const fileOpen =
       hasToc &&
       !state.workspaceTocCollapsed.has(workspaceTocCollapseKey(fileKey, ''));
-
-    const node = document.createElement('div');
-    node.className = 'project-node workspace-file-node';
-    node.classList.toggle('open', fileOpen);
-
-    const row = document.createElement('div');
-    row.className = 'project-row workspace-file';
-    row.dataset.tab = String(file.id);
-    row.dataset.path = file.path || '';
-    row.tabIndex = 0;
-    row.setAttribute('role', 'treeitem');
-    row.setAttribute('aria-selected', String(!!file.active));
-    if (hasToc) row.setAttribute('aria-expanded', String(fileOpen));
-    row.classList.toggle('active', !!file.active);
-    row.classList.toggle('preview', !!file.preview);
-
-    const chevron = document.createElement('span');
-    chevron.className = 'project-chevron' + (hasToc ? ' has-children' : '');
-    if (hasToc) chevron.innerHTML = PROJECT_CHEVRON;
-    const icon = document.createElement('span');
-    icon.className = 'project-icon';
-    icon.innerHTML = PROJECT_FILE_ICON;
-    const name = document.createElement('span');
-    name.className = 'project-name';
-    name.textContent = (file.dirty ? '• ' : '') + (file.title || 'Untitled');
-    name.title = file.tooltip || file.path || name.textContent;
-    row.append(chevron, icon, name, workspaceCloseButton(file.title || 'file'));
-    node.appendChild(row);
-
-    if (hasToc) {
-      const children = document.createElement('ul');
-      children.className = 'project-children workspace-toc';
-      renderWorkspaceTocEntries(children, fileKey, file.id, toc, 1);
-      node.appendChild(children);
+    const signature = [
+      file.id,
+      file.title || '',
+      file.dirty ? 1 : 0,
+      file.preview ? 1 : 0,
+      fileKey,
+      file.tooltip || '',
+      fileOpen ? 1 : 0,
+      tocSignature(toc),
+      workspaceTocRenderSignature(toc, fileKey),
+    ].join('\u0001');
+    const idKey = String(file.id);
+    let node = existing.get(idKey);
+    if (!node || node.dataset.signature !== signature) {
+      const next = buildWorkspaceFileNode(file, fileKey, toc, hasToc, fileOpen);
+      next.dataset.signature = signature;
+      if (node) node.replaceWith(next);
+      node = next;
     }
-    host.appendChild(node);
+    desired.push(node);
   }
+  const desiredSet = new Set(desired);
+  for (const child of currentChildren) {
+    if (!desiredSet.has(child)) child.remove();
+  }
+  const ordered = Array.from(host.children);
+  if (
+    ordered.length !== desired.length ||
+    desired.some((node, index) => node !== ordered[index])
+  ) {
+    for (const node of desired) host.appendChild(node);
+  }
+  host.dataset.rendered = '1';
+  updateWorkspaceActive();
 }
 
 function loadWorkspaceRootChildren(node) {
@@ -20905,7 +21031,7 @@ function workspaceRootElement(root) {
 }
 
 function updateWorkspaceActive() {
-  if (!state.workspace) return;
+  if (!state.workspace || !state.showSidebar) return;
   if (dom.workspaceFiles) {
     dom.workspaceFiles.querySelectorAll('.workspace-file').forEach((row) => {
       const active = Number(row.dataset.tab) === Number(state.workspaceActive);
@@ -20958,7 +21084,7 @@ function renderWorkspaceRoots(force) {
 }
 
 function renderWorkspace() {
-  if (!state.workspace) return;
+  if (!state.workspace || !state.showSidebar) return;
   if (dom.projectTitle) dom.projectTitle.textContent = 'Workspace';
   const files = Array.isArray(state.workspaceFiles) ? state.workspaceFiles : [];
   const roots = Array.isArray(state.roots) ? state.roots : [];
@@ -21094,6 +21220,10 @@ function handleWorkspaceTreeKeydown(event) {
 
 function renderProjectSidebar() {
   if (state.workspace) {
+    if (!state.showSidebar) {
+      applyProjectSidebar();
+      return;
+    }
     renderWorkspace();
     return;
   }
@@ -21105,19 +21235,20 @@ function renderProjectSidebar() {
 }
 
 function setupProjectSidebar() {
+  const setSidebarOpen = (open) => {
+    if (state.nativeSidebar) {
+      native.send('sidebar-set', { open: !!open });
+      return;
+    }
+    state.projectOpen = !!open;
+    store(STORE.projectSidebar, state.projectOpen ? '1' : '0');
+    applyProjectSidebar();
+  };
   if (dom.projectCollapse) {
-    dom.projectCollapse.addEventListener('click', () => {
-      state.projectOpen = false;
-      store(STORE.projectSidebar, '0');
-      applyProjectSidebar();
-    });
+    dom.projectCollapse.addEventListener('click', () => setSidebarOpen(false));
   }
   if (dom.projectExpand) {
-    dom.projectExpand.addEventListener('click', () => {
-      state.projectOpen = true;
-      store(STORE.projectSidebar, '1');
-      applyProjectSidebar();
-    });
+    dom.projectExpand.addEventListener('click', () => setSidebarOpen(true));
   }
   if (dom.projectRefresh) {
     dom.projectRefresh.addEventListener('click', () => {
@@ -21668,6 +21799,13 @@ window.mdtool = {
     state.systemTheme = data.systemTheme === 'dark' ? 'dark' : 'light';
     state.cwdHref = data.cwdHref || '';
     state.workspace = data.workspace === true;
+    state.sidebarOnly = data.sidebarOnly === true;
+    state.showSidebar = data.showSidebar !== false;
+    state.splitSidebar = data.splitSidebar === true;
+    state.nativeSidebar = data.nativeSidebar === true;
+    if (state.nativeSidebar) state.projectOpen = data.sidebarOpen !== false;
+    document.body.classList.toggle('sidebar-only', state.sidebarOnly);
+    document.body.classList.toggle('no-sidebar', !state.showSidebar);
     state.roots = Array.isArray(data.roots) ? data.roots.slice() : [];
     state.project =
       !state.workspace && data.project && data.project.root
@@ -21697,10 +21835,28 @@ window.mdtool = {
     } else {
       // An explicit theme from a previous session: update the native chrome so
       // the window follows it.
-      applyTheme(themeMode, { persist: false });
+      applyTheme(themeMode, { persist: false, notify: !state.sidebarOnly });
     }
 
     state.recents = Array.isArray(data.recents) ? data.recents.slice() : [];
+    if (state.sidebarOnly) {
+      document.body.classList.remove('empty', 'booting');
+      const workspace = data.workspaceData || {};
+      if (Array.isArray(workspace.roots)) state.roots = workspace.roots;
+      if (Array.isArray(workspace.files)) state.workspaceFiles = workspace.files;
+      state.workspaceActive = Number(workspace.active) || 0;
+      state.workspaceActivePath = workspace.activePath || null;
+      if (Array.isArray(data.tocs)) {
+        for (const toc of data.tocs) {
+          if (!toc || !toc.key) continue;
+          const entries = Array.isArray(toc.entries) ? toc.entries : [];
+          state.workspaceTocs.set(String(toc.key), entries);
+          state.workspaceTocSignatures.set(String(toc.key), tocSignature(entries));
+        }
+      }
+      renderProjectSidebar();
+      return;
+    }
     renderRecents(state.recents);
     sendUiState();
     sendZoomState();
@@ -21753,6 +21909,33 @@ window.mdtool = {
     state.workspaceActive = Number(data.active) || 0;
     state.workspaceActivePath = data.activePath || null;
     renderWorkspace();
+  },
+
+  setWorkspaceToc(payload) {
+    const data = payload || {};
+    const key = String(data.key || '');
+    if (!key) return;
+    const entries = Array.isArray(data.entries) ? data.entries : [];
+    state.workspaceTocs.set(key, entries);
+    const signature = tocSignature(entries);
+    if (state.workspaceTocSignatures.get(key) !== signature) {
+      state.workspaceTocSignatures.set(key, signature);
+      if (state.workspace) renderWorkspaceFiles();
+    }
+  },
+
+  openWorkspaceTocEntry(payload) {
+    const data = payload || {};
+    const key = String(data.key == null ? '' : data.key);
+    const entries = state.workspaceTocs.get(currentWorkspaceTocKey()) || [];
+    const entry = findWorkspaceTocEntry(entries, key);
+    if (entry) navigateWorkspaceTocEntry(entry);
+  },
+
+  setSidebarOpen(payload) {
+    const data = payload || {};
+    state.projectOpen = data.open !== false;
+    applyProjectSidebar();
   },
 
   jqResult(payload) {
@@ -21875,6 +22058,7 @@ window.mdtool = {
     resetReaderViewer();
     codeNavResetDocumentState();
     const load = showDocumentLoading();
+    state.pendingDocLoad = load;
     const preserve = data.preserve === true;
     const oldCursor = editor ? editor.getCursor() : null;
     const oldScroll = editor ? editor.getScrollInfo().top : 0;
@@ -22077,7 +22261,7 @@ window.mdtool = {
       if (isCodeViewKind(kind)) {
         renderCodeHighlight();
         ensureCodeHighlighter().then(() => {
-          window.requestAnimationFrame(() => hideDocumentLoading(load));
+          window.requestAnimationFrame(() => completePendingDocumentLoad(load));
         });
         if (state.mode === 'edit' && dom.codeInput) dom.codeInput.focus();
         else if (state.mode !== 'edit') dom.previewPane.focus();
@@ -22090,18 +22274,21 @@ window.mdtool = {
         } else {
           dom.previewPane.focus();
         }
-        window.requestAnimationFrame(() => hideDocumentLoading(load));
+        if (!state.image || state.mode === 'edit') {
+          window.requestAnimationFrame(() => completePendingDocumentLoad(load));
+        }
         return;
       }
       if (isReaderKind(kind)) {
-        window.requestAnimationFrame(() => hideDocumentLoading(load));
         return;
       }
       editor.refresh();
       if (state.mode === 'edit') editor.focus();
       else if (state.mode === 'preview') dom.previewPane.focus();
       else editor.focus();
-      window.requestAnimationFrame(() => hideDocumentLoading(load));
+      if (state.mode === 'edit') {
+        window.requestAnimationFrame(() => completePendingDocumentLoad(load));
+      }
     });
   },
 
@@ -22365,6 +22552,7 @@ window.mdtool = {
     showWelcomeScreen();
     updateDirtyUI();
     updateCompanionUI();
+    state.pendingDocLoad = null;
     hideDocumentLoading({ token: documentLoadToken, started: performance.now() - 1000 });
   },
 

@@ -31,6 +31,9 @@ use base64::Engine as _;
 
 pub type SharedWindow = Rc<RefCell<Window>>;
 pub type WindowRegistry = Rc<RefCell<Vec<SharedWindow>>>;
+/// The persistent workspace sidebar is not a document tab, so it gets its own
+/// bridge id that never collides with tab ids (which start at 1).
+const SIDEBAR_ID: u64 = 0;
 type SaveThen = Option<Box<dyn FnOnce(bool)>>;
 type ActionCallback = fn(&SharedWindow);
 
@@ -201,6 +204,13 @@ pub struct Window {
     pub window: gtk::ApplicationWindow,
     _header: gtk::HeaderBar,
     notebook: gtk::Notebook,
+    /// Persistent sidebar WebView (Linux): owns the workspace tree so document
+    /// tabs and their previews never repaint the sidebar.
+    sidebar: WebView,
+    sidebar_ready: bool,
+    sidebar_open: bool,
+    /// Workspace TOCs published by document tabs, replayed to the sidebar.
+    workspace_tocs: HashMap<String, Value>,
     save_button: gtk::Button,
     theme_button: gtk::Button,
     max_button: gtk::Button,
@@ -394,10 +404,23 @@ impl Window {
 
         let index_uri = files::file_uri(&assets.join("index.html"));
 
+        let sidebar = Window::build_webview_with(&system_theme, 1.0, debug);
+        if let Ok(rgba) = gdk::RGBA::parse(sidebar_background_color(&system_theme)) {
+            sidebar.set_background_color(&rgba);
+        }
+        sidebar.set_size_request(260, -1);
+        sidebar.set_hexpand(false);
+        sidebar.set_vexpand(true);
+        sidebar.set_visible(true);
+
         let shared = Rc::new(RefCell::new(Window {
             window: window.clone(),
             _header: header.clone(),
             notebook: notebook.clone(),
+            sidebar: sidebar.clone(),
+            sidebar_ready: false,
+            sidebar_open: true,
+            workspace_tocs: HashMap::new(),
             save_button: save_button.clone(),
             theme_button: theme_button.clone(),
             max_button: max_button.clone(),
@@ -429,6 +452,8 @@ impl Window {
             roots,
             windows,
         }));
+
+        Window::wire_sidebar(&shared);
 
         {
             let weak = Rc::downgrade(&shared);
@@ -583,7 +608,17 @@ impl Window {
 
         Window::create_actions(&shared);
         Window::build_menu(&shared);
-        window.add(&notebook);
+        let shell = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        shell.pack_start(&sidebar, false, false, 0);
+        shell.pack_start(&notebook, true, true, 0);
+        window.add(&shell);
+        {
+            let (view, uri) = {
+                let state = shared.borrow();
+                (state.sidebar.clone(), state.index_uri.clone())
+            };
+            view.load_uri(&uri);
+        }
 
         let restored = initial;
         if restored.paths.is_empty() {
@@ -773,6 +808,10 @@ impl Window {
             let state = win.borrow();
             (state.current_theme.clone(), state.zoom, state.debug)
         };
+        Window::build_webview_with(&theme, zoom, debug)
+    }
+
+    fn build_webview_with(theme: &str, zoom: f64, debug: bool) -> WebView {
         let webview = WebView::new();
         webview.set_hexpand(true);
         webview.set_vexpand(true);
@@ -807,11 +846,115 @@ impl Window {
             }
             false
         });
-        if let Ok(rgba) = gdk::RGBA::parse(background_color(&theme)) {
+        if let Ok(rgba) = gdk::RGBA::parse(background_color(theme)) {
             webview.set_background_color(&rgba);
         }
         webview.set_zoom_level(zoom);
         webview
+    }
+
+    fn wire_sidebar(win: &SharedWindow) {
+        let (sidebar, index_uri) = {
+            let state = win.borrow();
+            (state.sidebar.clone(), state.index_uri.clone())
+        };
+        if let Some(manager) = sidebar.user_content_manager() {
+            manager.register_script_message_handler("bridge");
+            let weak = Rc::downgrade(win);
+            manager.connect_script_message_received(Some("bridge"), move |_, result| {
+                if let Some(win) = weak.upgrade() {
+                    Window::on_bridge_message(&win, SIDEBAR_ID, result);
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(win);
+            let expected_uri = index_uri.clone();
+            sidebar.connect_load_changed(move |view, event| {
+                if event != LoadEvent::Finished {
+                    return;
+                }
+                let Some(win) = weak.upgrade() else {
+                    return;
+                };
+                let uri = view.uri().map(|value| value.to_string()).unwrap_or_default();
+                if uri != expected_uri {
+                    return;
+                }
+                win.borrow_mut().sidebar_ready = true;
+                Window::send_init_sidebar(&win);
+            });
+        }
+        {
+            let weak = Rc::downgrade(win);
+            sidebar.connect_load_failed(move |_, _, failing_uri, error| {
+                if failing_uri.starts_with("file://") {
+                    if let Some(win) = weak.upgrade() {
+                        Window::show_error(
+                            &win,
+                            crate::i18n::tr("The interface could not be loaded"),
+                            &format!("{failing_uri}\n\n{}", error.message()),
+                        );
+                    }
+                }
+                true
+            });
+        }
+        {
+            let weak = Rc::downgrade(win);
+            let expected_uri = index_uri.clone();
+            sidebar.connect_decide_policy(move |_, decision, decision_type| {
+                if decision_type != PolicyDecisionType::NavigationAction {
+                    return false;
+                }
+                let Some(win) = weak.upgrade() else {
+                    return false;
+                };
+                let Some(navigation) = decision.clone().downcast::<NavigationPolicyDecision>().ok()
+                else {
+                    return false;
+                };
+                let uri = navigation
+                    .navigation_action()
+                    .and_then(|action| action.request())
+                    .and_then(|request| request.uri())
+                    .map(|uri| uri.to_string())
+                    .unwrap_or_default();
+                if uri == "about:srcdoc" || uri == "about:blank" {
+                    return false;
+                }
+                if uri == expected_uri {
+                    if win.borrow().sidebar_ready {
+                        decision.ignore();
+                        return true;
+                    }
+                    return false;
+                }
+                if uri.starts_with(&format!("{expected_uri}#")) {
+                    return false;
+                }
+                decision.ignore();
+                true
+            });
+        }
+        sidebar.connect_context_menu(|_, menu, _, _| {
+            for item in menu.items() {
+                let blocked = matches!(
+                    item.stock_action(),
+                    ContextMenuAction::Reload
+                        | ContextMenuAction::Stop
+                        | ContextMenuAction::GoBack
+                        | ContextMenuAction::GoForward
+                        | ContextMenuAction::OpenLinkInNewWindow
+                        | ContextMenuAction::OpenFrameInNewWindow
+                        | ContextMenuAction::OpenImageInNewWindow
+                );
+                if blocked {
+                    menu.remove(&item);
+                }
+            }
+            false
+        });
     }
 
     fn build_tab_label(
@@ -1972,6 +2115,7 @@ impl Window {
             Window::js_call_tab(win, id, "setUiState", Some(payload.clone()));
             Window::js_call_tab(win, id, "setWorkspace", Some(workspace.clone()));
         }
+        Window::js_call_tab(win, SIDEBAR_ID, "setWorkspace", Some(workspace));
     }
 
     fn sync_mode_buttons(win: &SharedWindow, mode: &str) {
@@ -2023,15 +2167,20 @@ impl Window {
         if let Some(settings) = gtk::Settings::default() {
             settings.set_gtk_application_prefer_dark_theme(dark);
         }
-        let webviews: Vec<WebView> = {
+        let (webviews, sidebar): (Vec<WebView>, WebView) = {
             let mut state = win.borrow_mut();
             state.current_theme = if dark { "dark" } else { "light" }.to_string();
-            state.tabs.iter().map(|tab| tab.webview.clone()).collect()
+            let views: Vec<WebView> =
+                state.tabs.iter().map(|tab| tab.webview.clone()).collect();
+            (views, state.sidebar.clone())
         };
         if let Ok(rgba) = gdk::RGBA::parse(background_color(theme)) {
             for webview in &webviews {
                 webview.set_background_color(&rgba);
             }
+        }
+        if let Ok(rgba) = gdk::RGBA::parse(sidebar_background_color(theme)) {
+            sidebar.set_background_color(&rgba);
         }
         Window::apply_chrome_theme(win);
     }
@@ -2095,6 +2244,12 @@ impl Window {
                             Window::js_call_tab(win, id, "setTheme", Some(json!({"theme": theme})));
                         }
                     }
+                    Window::js_call_tab(
+                        win,
+                        SIDEBAR_ID,
+                        "setTheme",
+                        Some(json!({"theme": theme})),
+                    );
                 }
             }
         }
@@ -5113,6 +5268,88 @@ impl Window {
                     Window::set_tab_pinned(win, tab, pinned);
                 }
             }
+            "sidebar-set" => {
+                let open = payload
+                    .get("open")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let changed = {
+                    let mut state = win.borrow_mut();
+                    if state.sidebar_open != open {
+                        state.sidebar_open = open;
+                        state.sidebar.set_visible(open);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    let ids: Vec<u64> = win.borrow().tabs.iter().map(|tab| tab.id).collect();
+                    for tab_id in ids {
+                        Window::js_call_tab(
+                            win,
+                            tab_id,
+                            "setSidebarOpen",
+                            Some(json!({"open": open})),
+                        );
+                    }
+                    if open {
+                        Window::js_call_tab(
+                            win,
+                            SIDEBAR_ID,
+                            "setSidebarOpen",
+                            Some(json!({"open": true})),
+                        );
+                    } else {
+                        Window::focus_active(win);
+                    }
+                }
+            }
+            "workspace-toc" => {
+                if let Some(key) = payload.get("key").and_then(Value::as_str) {
+                    let entries = payload
+                        .get("entries")
+                        .cloned()
+                        .unwrap_or_else(|| json!([]));
+                    win.borrow_mut()
+                        .workspace_tocs
+                        .insert(key.to_string(), entries.clone());
+                    Window::js_call_tab(
+                        win,
+                        SIDEBAR_ID,
+                        "setWorkspaceToc",
+                        Some(json!({"key": key, "entries": entries})),
+                    );
+                }
+            }
+            "open-workspace-toc" => {
+                let key = payload
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let tab_id = payload
+                    .get("tab")
+                    .and_then(Value::as_u64)
+                    .or_else(|| Window::active_id(win));
+                if let Some(tab_id) = tab_id {
+                    if let Some(index) = Window::tab_index(win, tab_id) {
+                        let notebook = win.borrow().notebook.clone();
+                        notebook.set_current_page(Some(index as u32));
+                    }
+                    let weak = Rc::downgrade(win);
+                    glib::idle_add_local_once(move || {
+                        if let Some(win) = weak.upgrade() {
+                            Window::js_call_tab(
+                                &win,
+                                tab_id,
+                                "openWorkspaceTocEntry",
+                                Some(json!({"key": key})),
+                            );
+                        }
+                    });
+                }
+            }
             "close-root" => {
                 if let Some(path) = payload.get("path").and_then(Value::as_str) {
                     Window::remove_folder_root(win, path);
@@ -5195,11 +5432,15 @@ impl Window {
     {
         let (webview, ready, debug) = {
             let state = win.borrow();
-            let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
-                callback(None);
-                return;
-            };
-            (tab.webview.clone(), tab.ready, state.debug)
+            if id == SIDEBAR_ID {
+                (state.sidebar.clone(), state.sidebar_ready, state.debug)
+            } else {
+                let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) else {
+                    callback(None);
+                    return;
+                };
+                (tab.webview.clone(), tab.ready, state.debug)
+            }
         };
         if !ready {
             callback(None);
@@ -5225,7 +5466,7 @@ impl Window {
     }
 
     fn send_init_tab(win: &SharedWindow, id: u64) {
-        let (system_theme, mode, theme, zoom, recents, welcome, roots) = {
+        let (system_theme, mode, theme, zoom, recents, welcome, roots, sidebar_open) = {
             let state = win.borrow();
             let welcome = state
                 .tabs
@@ -5241,6 +5482,7 @@ impl Window {
                 Window::recent_files(),
                 welcome,
                 Window::workspace_roots_payload(&state),
+                state.sidebar_open,
             )
         };
         Window::js_call_tab(
@@ -5259,10 +5501,70 @@ impl Window {
                 "topInset": 32.0,
                 "welcome": welcome,
                 "workspace": true,
+                "nativeSidebar": true,
+                "showSidebar": false,
+                "sidebarOnly": false,
+                "sidebarOpen": sidebar_open,
                 "roots": roots,
             })),
         );
         Window::sync_shell_ui(win);
+    }
+
+    fn send_init_sidebar(win: &SharedWindow) {
+        let (system_theme, theme, zoom, sidebar_open, workspace, tocs) = {
+            let state = win.borrow();
+            let active_index = state.notebook.current_page().map(|index| index as usize);
+            let current = active_index.and_then(|index| state.tabs.get(index));
+            let active_id = current.map(|tab| tab.id).unwrap_or(0);
+            let active_path = current
+                .and_then(|tab| tab.path.as_ref())
+                .map(|path| path.to_string_lossy().into_owned());
+            let workspace = json!({
+                "roots": Window::workspace_roots_payload(&state),
+                "files": Window::workspace_files_payload(&state, active_id),
+                "active": active_id,
+                "activePath": active_path,
+            });
+            let tocs = state
+                .workspace_tocs
+                .iter()
+                .map(|(key, entries)| json!({"key": key, "entries": entries}))
+                .collect::<Vec<_>>();
+            (
+                state.system_theme.clone(),
+                state.current_theme.clone(),
+                state.zoom,
+                state.sidebar_open,
+                workspace,
+                tocs,
+            )
+        };
+        Window::js_call_tab(
+            win,
+            SIDEBAR_ID,
+            "init",
+            Some(json!({
+                "systemTheme": system_theme,
+                "mode": "split",
+                "theme": theme,
+                "zoom": zoom,
+                "cwdHref": files::cwd_uri(),
+                "recents": Vec::<Value>::new(),
+                "version": VERSION,
+                "platform": "linux",
+                "topInset": 0.0,
+                "welcome": false,
+                "workspace": true,
+                "sidebarOnly": true,
+                "nativeSidebar": true,
+                "showSidebar": true,
+                "sidebarOpen": sidebar_open,
+                "roots": workspace.get("roots").cloned().unwrap_or_else(|| json!([])),
+                "workspaceData": workspace,
+                "tocs": tocs,
+            })),
+        );
     }
 
     fn recents_store_path() -> Option<PathBuf> {
@@ -5462,6 +5764,14 @@ fn background_color(theme: &str) -> &'static str {
         "#0e1116"
     } else {
         "#ffffff"
+    }
+}
+
+fn sidebar_background_color(theme: &str) -> &'static str {
+    if theme == "dark" {
+        "#151a21"
+    } else {
+        "#f7f8fa"
     }
 }
 
