@@ -5465,6 +5465,7 @@ function buildSyntaxIssuesPanel(diagnostics) {
 let markdownDiagnostics = [];
 let diagnosticMarks = [];
 let diagnosticTimer = null;
+let diagnosticIdle = null;
 
 function clearDiagnosticMarks() {
   for (const mark of diagnosticMarks) {
@@ -5489,6 +5490,18 @@ function applyDiagnosticMarks(diagnostics) {
   }
 }
 
+function updatePreviewDiagnosticsPanel(diagnostics) {
+  if (!dom.preview) return;
+  const existing = dom.preview.querySelector(':scope > .syntax-issues');
+  if (diagnostics && diagnostics.length) {
+    const panel = buildSyntaxIssuesPanel(diagnostics);
+    if (existing) existing.replaceWith(panel);
+    else dom.preview.insertBefore(panel, dom.preview.firstChild);
+  } else if (existing) {
+    existing.remove();
+  }
+}
+
 function updateMarkdownDiagnostics(source) {
   const text = source == null ? (editor ? editor.getValue() : '') : source;
   markdownDiagnostics = state.kind === 'markdown' ? validateMarkdownSyntax(text) : [];
@@ -5496,18 +5509,45 @@ function updateMarkdownDiagnostics(source) {
   return markdownDiagnostics;
 }
 
-function scheduleMarkdownDiagnostics(delay) {
+function cancelMarkdownDiagnostics() {
   clearTimeout(diagnosticTimer);
+  diagnosticTimer = null;
+  if (diagnosticIdle != null) {
+    if (window.cancelIdleCallback) window.cancelIdleCallback(diagnosticIdle);
+    else clearTimeout(diagnosticIdle);
+    diagnosticIdle = null;
+  }
+}
+
+function scheduleMarkdownDiagnostics(delay) {
+  cancelMarkdownDiagnostics();
   diagnosticTimer = setTimeout(() => {
     diagnosticTimer = null;
-    if (!editor) return;
-    if (state.kind !== 'markdown') {
-      markdownDiagnostics = [];
-      clearDiagnosticMarks();
-      return;
+    const run = () => {
+      diagnosticIdle = null;
+      if (!editor) return;
+      if (state.kind !== 'markdown') {
+        markdownDiagnostics = [];
+        clearDiagnosticMarks();
+        return;
+      }
+      updateMarkdownDiagnostics();
+    };
+    if (window.requestIdleCallback) {
+      diagnosticIdle = window.requestIdleCallback(
+        (deadline) => {
+          if (!deadline.didTimeout && deadline.timeRemaining() < 2) {
+            scheduleMarkdownDiagnostics(80);
+            return;
+          }
+          run();
+        },
+        { timeout: 500 }
+      );
+    } else {
+      run();
     }
-    updateMarkdownDiagnostics();
-  }, delay == null ? 180 : delay);
+  }, delay == null ? 450 : delay);
 }
 
 /* ------------------------------------------------------------------ *
@@ -6191,17 +6231,132 @@ function highlightCode(token) {
 }
 
 let renderTimer = null;
+let renderLastAt = 0;
+let lastPreviewRenderCost = 4;
+let previewFinalizeTimer = null;
+let previewFinalizeIdle = null;
+let pendingPreviewFinalize = null;
+
+function cancelRenderSchedule() {
+  clearTimeout(renderTimer);
+  renderTimer = null;
+}
+
+function cancelPreviewFinalizeTimers() {
+  clearTimeout(previewFinalizeTimer);
+  previewFinalizeTimer = null;
+  if (previewFinalizeIdle != null) {
+    if (window.cancelIdleCallback) window.cancelIdleCallback(previewFinalizeIdle);
+    else clearTimeout(previewFinalizeIdle);
+    previewFinalizeIdle = null;
+  }
+}
+
+function cancelPreviewFinalize() {
+  cancelPreviewFinalizeTimers();
+  pendingPreviewFinalize = null;
+}
+
+function schedulePreviewFinalize(delay) {
+  cancelPreviewFinalizeTimers();
+  if (!state.hasDoc) return;
+  previewFinalizeTimer = setTimeout(() => {
+    previewFinalizeTimer = null;
+    const run = async () => {
+      previewFinalizeIdle = null;
+      const pending = pendingPreviewFinalize;
+      pendingPreviewFinalize = null;
+      if (!pending) return;
+      if (pending.full) {
+        await renderPreview(false);
+        return;
+      }
+      if (pending.token !== state.renderToken) return;
+      const taskSource =
+        pending.taskSource || taskSourceForEditor(pending.source);
+      state.taskMap = buildTaskMap(taskSource.source, taskSource.offset);
+      const diagnostics = updateMarkdownDiagnostics(pending.source);
+      updatePreviewDiagnosticsPanel(diagnostics);
+      enhancePreview();
+      await Promise.all([
+        renderMath(pending.math, pending.token),
+        renderMermaidBlocks(pending.token),
+      ]);
+      if (pending.token !== state.renderToken) return;
+      decorateCodeBlocks();
+      highlightCode(pending.token);
+      invalidatePreviewSourceAnchors();
+      applyFootnoteMarkers();
+      if (state.kind === 'markdown') {
+        updateWorkspaceDocumentToc(markdownTocFromPreview());
+      }
+      if (
+        !pending.resetScroll &&
+        state.mode === 'split' &&
+        editor &&
+        editor.hasFocus()
+      ) {
+        syncFromEditor(true);
+      }
+      if (state.previewSearch && state.previewSearch.open) {
+        refreshPreviewSearch(true);
+      }
+    };
+    if (window.requestIdleCallback) {
+      previewFinalizeIdle = window.requestIdleCallback(
+        (deadline) => {
+          if (!deadline.didTimeout && deadline.timeRemaining() < 2) {
+            schedulePreviewFinalize(80);
+            return;
+          }
+          run().catch(() => {});
+        },
+        { timeout: 500 }
+      );
+    } else {
+      run().catch(() => {});
+    }
+  }, delay == null ? 280 : delay);
+}
+
 function scheduleRender(immediate) {
   if (!state.hasDoc) return;
   if (state.mode === 'edit') return;
   if (state.kind === 'todo' && state.todoSuppressRender) {
-    clearTimeout(renderTimer);
+    cancelRenderSchedule();
     return;
   }
-  clearTimeout(renderTimer);
-  const delay = immediate ? 0 : state.kind === 'dot' ? 240 : 110;
+  if (immediate) {
+    cancelRenderSchedule();
+    renderTimer = setTimeout(() => {
+      renderTimer = null;
+      renderLastAt = performance.now();
+      renderPreview(true);
+    }, 0);
+    return;
+  }
+  // Coalesce live input into short update ticks so the preview stays live
+  // while typing without paying for a full render on every key press.
+  if (renderTimer != null) return;
+  const base = state.kind === 'dot' ? 220 : state.kind === 'markdown' ? 60 : 80;
+  const interval = Math.max(base, Math.min(220, lastPreviewRenderCost * 5));
+  const elapsed = performance.now() - renderLastAt;
+  const delay = Math.max(8, interval - elapsed);
   renderTimer = setTimeout(() => {
-    renderPreview(false);
+    renderTimer = null;
+    renderLastAt = performance.now();
+    const live = state.kind === 'markdown';
+    const started = performance.now();
+    const result = renderPreview(false, { live });
+    if (result && typeof result.then === 'function') {
+      result
+        .catch(() => {})
+        .finally(() => {
+          lastPreviewRenderCost = Math.max(1, performance.now() - started);
+        });
+    } else {
+      lastPreviewRenderCost = Math.max(1, performance.now() - started);
+    }
   }, delay);
 }
 
@@ -8173,18 +8328,27 @@ function countRawNewlines(text, end) {
 
 function annotateTokenSourceLines(tokens, parentRaw, baseLine) {
   let cursor = 0;
+  let scanned = 0;
+  let lineAtScan = baseLine;
   for (const token of tokens || []) {
     const raw = token.raw || '';
     let index = raw ? parentRaw.indexOf(raw, cursor) : cursor;
     if (index < 0 && raw) index = parentRaw.indexOf(raw);
     if (index < 0) index = cursor;
-    const startLine = baseLine + countRawNewlines(parentRaw, Math.max(0, index));
+    index = Math.max(0, index);
+    if (index >= scanned) {
+      lineAtScan += countRawNewlines(parentRaw.slice(scanned, index), index - scanned);
+    } else {
+      lineAtScan = baseLine + countRawNewlines(parentRaw, index);
+    }
+    scanned = index;
+    const startLine = lineAtScan;
     const content = raw.replace(/\r?\n+$/, '');
     token.sourceLine = startLine;
     token.sourceEndLine = startLine + countRawNewlines(content, content.length);
     if (token.tokens) annotateTokenSourceLines(token.tokens, raw, startLine);
     if (token.items) annotateTokenSourceLines(token.items, raw, startLine);
-    cursor = Math.max(0, index) + raw.length;
+    cursor = index + raw.length;
   }
 }
 
@@ -8323,6 +8487,86 @@ function renderMarkdownWithSources(text, lineOffset) {
   );
 }
 
+function previewBlockForSourceLine(line) {
+  if (!dom.preview) return null;
+  let best = null;
+  for (const el of Array.from(dom.preview.children)) {
+    if (el.classList.contains('syntax-issues')) continue;
+    const start = Number(el.getAttribute('data-source-line'));
+    if (!Number.isFinite(start)) continue;
+    const endRaw = Number(el.getAttribute('data-source-end-line'));
+    const end = Number.isFinite(endRaw) && endRaw >= start ? endRaw : start;
+    if (line < start || line > end) continue;
+    const span = end - start;
+    if (!best || span < best.span) best = { el, start, end, span };
+  }
+  return best;
+}
+
+// Fast incremental path for single-line edits: replace only the affected
+// top-level preview block. Whole-document work is deferred until the user
+// pauses, keeping the input path short even in large documents.
+function tryPatchPreviewBlock(change) {
+  if (!editor || !dom.preview || state.kind !== 'markdown') return false;
+  if (!window.marked || !window.DOMPurify || !purifyHooksInstalled) return false;
+  if (!change || change.origin === 'setValue') return false;
+  if (change.from.line !== change.to.line) return false;
+  if (change.text.length !== 1) return false;
+  const inserted = change.text[0] || '';
+  const removed = (change.removed || []).join('');
+  if (inserted.includes('\n') || removed.includes('\n')) return false;
+  const line = change.from.line;
+  const block = previewBlockForSourceLine(line);
+  if (!block || !block.el.parentNode) return false;
+  if (/^ {0,3}(`{3,}|~{3,})/.test(editor.getLine(line) || '')) return false;
+  let blockSource = '';
+  for (let index = block.start; index <= block.end; index++) {
+    blockSource += editor.getLine(index) || '';
+    if (index < block.end) blockSource += '\n';
+  }
+  if (/\$|\\\(|\\\[/.test(blockSource)) return false;
+  let html;
+  try {
+    html = renderMarkdownWithSources(blockSource, block.start);
+  } catch (e) {
+    return false;
+  }
+  let clean;
+  allowPreviewStyles = true;
+  try {
+    clean = window.DOMPurify.sanitize(html, SANITIZE_CONFIG);
+  } catch (e) {
+    return false;
+  } finally {
+    allowPreviewStyles = false;
+  }
+  const template = document.createElement('template');
+  template.innerHTML = clean;
+  const previousTop = dom.previewPane.scrollTop;
+  const parent = block.el.parentNode;
+  const next = block.el.nextSibling;
+  const fragment = template.content;
+  const lastNode = fragment.lastChild;
+  const addsTrailingNewline =
+    lastNode && lastNode.nodeType === 3 && /\n$/.test(lastNode.data);
+  const marker = document.createComment('mdv-live');
+  parent.replaceChild(marker, block.el);
+  if (
+    addsTrailingNewline &&
+    next &&
+    next.parentNode === parent &&
+    next.nodeType === 3 &&
+    /^\n$/.test(next.data)
+  ) {
+    next.remove();
+  }
+  parent.insertBefore(fragment, marker);
+  marker.remove();
+  dom.previewPane.scrollTop = previousTop;
+  invalidatePreviewSourceAnchors();
+  return true;
+}
+
 async function renderPreview(force, options) {
   const pendingLoad = state.pendingDocLoad;
   if (!state.hasDoc) return;
@@ -8339,6 +8583,8 @@ async function renderPreview(force, options) {
 
   const token = ++state.renderToken;
   const opts = options || {};
+  const live = opts.live === true && state.kind === 'markdown';
+  cancelPreviewFinalize();
   const source = editor.getValue();
 
   if (state.kind === 'binary') {
@@ -8372,17 +8618,21 @@ async function renderPreview(force, options) {
   }
 
   let math;
-  try {
-    await ensureMarkdownLibs();
-  } catch (e) {
-    showToast('Markdown renderer could not be loaded', 'error');
-    completePendingDocumentLoad(pendingLoad);
-    return;
+  if (!window.marked || !window.DOMPurify || !purifyHooksInstalled) {
+    try {
+      await ensureMarkdownLibs();
+    } catch (e) {
+      showToast('Markdown renderer could not be loaded', 'error');
+      completePendingDocumentLoad(pendingLoad);
+      return;
+    }
+    if (token !== state.renderToken) return;
   }
-  if (token !== state.renderToken) return;
 
   const taskSource = taskSourceForEditor(source);
-  state.taskMap = buildTaskMap(taskSource.source, taskSource.offset);
+  state.taskMap = live
+    ? []
+    : buildTaskMap(taskSource.source, taskSource.offset);
   const extracted = extractMath(taskSource.source);
   math = extracted.chunks;
 
@@ -8401,10 +8651,34 @@ async function renderPreview(force, options) {
 
   if (token !== state.renderToken) return;
 
-  const diagnostics = updateMarkdownDiagnostics(source);
   const resetScroll = state.resetScroll;
   const previousTop = dom.previewPane.scrollTop;
   dom.preview.innerHTML = html;
+  if (live) {
+    invalidatePreviewSourceAnchors();
+    if (resetScroll) {
+      dom.previewPane.scrollTop = 0;
+      state.resetScroll = false;
+      state.pendingPreviewScroll = null;
+    } else if (state.pendingPreviewScroll != null) {
+      dom.previewPane.scrollTop = state.pendingPreviewScroll;
+      state.pendingPreviewScroll = null;
+    } else {
+      dom.previewPane.scrollTop = previousTop;
+    }
+    pendingPreviewFinalize = {
+      token,
+      source,
+      math,
+      taskSource,
+      resetScroll,
+    };
+    schedulePreviewFinalize();
+    completePendingDocumentLoad(pendingLoad);
+    return;
+  }
+
+  const diagnostics = updateMarkdownDiagnostics(source);
   if (diagnostics.length) {
     dom.preview.insertBefore(buildSyntaxIssuesPanel(diagnostics), dom.preview.firstChild);
   }
@@ -12746,6 +13020,10 @@ function setupImageControls() {
  * Stats / dirty state
  * ------------------------------------------------------------------ */
 let statsTimer = null;
+function scheduleStatsUpdate(delay) {
+  clearTimeout(statsTimer);
+  statsTimer = setTimeout(updateStats, delay == null ? 320 : delay);
+}
 function updateStats() {
   syncDocTypeControl();
   updateStatsBase();
@@ -13291,6 +13569,14 @@ function decorateCodeWhitespace(html) {
   return template.innerHTML;
 }
 
+// Keep the visible text layer in sync with the transparent textarea while
+// typing. Syntax highlighting is restored later by renderCodeHighlight().
+function renderCodeTextImmediate(text) {
+  if (!dom.codeHighlightCode || !dom.codeInput) return;
+  const value = text == null ? dom.codeInput.value : text;
+  dom.codeHighlightCode.textContent = value;
+}
+
 function renderCodeHighlight() {
   if (!dom.codeHighlightCode || !dom.codeInput) return;
   const text = dom.codeInput.value;
@@ -13316,7 +13602,7 @@ function renderCodeHighlight() {
 
 function scheduleCodeHighlight() {
   clearTimeout(codeHighlightTimer);
-  codeHighlightTimer = setTimeout(renderCodeHighlight, 50);
+  codeHighlightTimer = setTimeout(renderCodeHighlight, 180);
 }
 
 function applyCodeWrap() {
@@ -17238,7 +17524,7 @@ function scheduleDirtyCheck() {
     });
     if (state.dirty) scheduleAutosave();
     else cancelAutosave();
-  }, 140);
+  }, 300);
 }
 
 /* Autosave ---------------------------------------------------------- */
@@ -17454,6 +17740,10 @@ function createEditor() {
     matchBrackets: true,
     styleActiveLine: { nonEmpty: true },
     scrollbarStyle: 'native',
+    // Give input priority: highlight in short background slices and wait a
+    // little after the last edit before doing viewport-wide work.
+    workTime: 30,
+    workDelay: 200,
     extraKeys: MARKDOWN_EXTRA_KEYS,
   });
 
@@ -17477,15 +17767,35 @@ function createEditor() {
 
   editor.on('change', (cm, change) => {
     state.rev++;
+    const structural = !change || change.origin !== 'setValue';
+    if (structural) {
+      lastEditorInputAt = performance.now();
+      if (!state.dirty) {
+        state.dirty = true;
+        updateDirtyUI();
+      }
+    }
     scheduleDirtyCheck();
-    clearTimeout(statsTimer);
-    statsTimer = setTimeout(updateStats, 120);
-    scheduleRender(false);
+    scheduleStatsUpdate();
+    if (state.kind === 'markdown' && state.mode !== 'edit') {
+      cancelPreviewFinalize();
+      // Text must appear immediately. Single-line edits patch just the
+      // affected preview block; structural edits use the fast live render.
+      if (tryPatchPreviewBlock(change)) {
+        pendingPreviewFinalize = { full: true };
+        schedulePreviewFinalize();
+      } else {
+        const result = renderPreview(false, { live: true });
+        if (result && typeof result.catch === 'function') result.catch(() => {});
+      }
+    } else {
+      scheduleRender(false);
+    }
     if (state.editorSearch && state.editorSearch.open) scheduleEditorSearchRefresh();
     if (state.kind === 'markdown') {
       scheduleMarkdownDiagnostics();
       if (state.mode === 'edit') {
-        updateWorkspaceDocumentToc(markdownTocFromSource(cm.getValue()));
+        scheduleWorkspaceTocFromEditor();
       }
       if (!editorCompletion.applying) {
         if (change && change.origin === 'setValue') hideEditorCompletion();
@@ -17890,6 +18200,8 @@ let ignorePreviewScrollUntil = 0;
 let ignoreEditorScrollUntil = 0;
 let previewAnchorsCache = null;
 let cursorSyncFrame = null;
+let cursorSyncTimer = null;
+let lastEditorInputAt = 0;
 
 function invalidatePreviewSourceAnchors() {
   previewAnchorsCache = null;
@@ -18169,6 +18481,20 @@ function syncFromPreview() {
 }
 
 function scheduleSyncFromCursor() {
+  // While keys are arriving, do not pay for preview layout/scroll work on
+  // every keystroke. Coalesce it until the user pauses briefly.
+  if (performance.now() - lastEditorInputAt < 140) {
+    if (cursorSyncFrame != null) {
+      cancelAnimationFrame(cursorSyncFrame);
+      cursorSyncFrame = null;
+    }
+    clearTimeout(cursorSyncTimer);
+    cursorSyncTimer = window.setTimeout(() => {
+      cursorSyncTimer = null;
+      scheduleSyncFromCursor();
+    }, 160);
+    return;
+  }
   if (cursorSyncFrame != null) return;
   cursorSyncFrame = window.requestAnimationFrame(() => {
     cursorSyncFrame = null;
@@ -20175,9 +20501,14 @@ function setupCodeControls() {
     dom.codeInput.addEventListener('input', () => {
       if (!isCodeViewKind(state.kind)) return;
       state.rev++;
+      lastEditorInputAt = performance.now();
+      if (!state.dirty) {
+        state.dirty = true;
+        updateDirtyUI();
+      }
       scheduleDirtyCheck();
-      clearTimeout(statsTimer);
-      statsTimer = setTimeout(updateStats, 120);
+      scheduleStatsUpdate();
+      renderCodeTextImmediate(dom.codeInput.value);
       scheduleCodeHighlight();
       scheduleRevealCodeCaret();
       if (state.codePanelOpen) scheduleCodeNavRefresh(false);
@@ -20787,6 +21118,45 @@ function tocSignature(tree) {
   };
   walk(tree);
   return parts.join('\u0002');
+}
+
+let workspaceTocTimer = null;
+let workspaceTocIdle = null;
+function cancelWorkspaceTocUpdate() {
+  clearTimeout(workspaceTocTimer);
+  workspaceTocTimer = null;
+  if (workspaceTocIdle != null) {
+    if (window.cancelIdleCallback) window.cancelIdleCallback(workspaceTocIdle);
+    else clearTimeout(workspaceTocIdle);
+    workspaceTocIdle = null;
+  }
+}
+
+function scheduleWorkspaceTocFromEditor(delay) {
+  cancelWorkspaceTocUpdate();
+  if (!editor || state.kind !== 'markdown' || state.mode !== 'edit') return;
+  workspaceTocTimer = setTimeout(() => {
+    workspaceTocTimer = null;
+    const run = () => {
+      workspaceTocIdle = null;
+      if (!editor || state.kind !== 'markdown' || state.mode !== 'edit') return;
+      updateWorkspaceDocumentToc(markdownTocFromSource(editor.getValue()));
+    };
+    if (window.requestIdleCallback) {
+      workspaceTocIdle = window.requestIdleCallback(
+        (deadline) => {
+          if (!deadline.didTimeout && deadline.timeRemaining() < 2) {
+            scheduleWorkspaceTocFromEditor(80);
+            return;
+          }
+          run();
+        },
+        { timeout: 600 }
+      );
+    } else {
+      run();
+    }
+  }, delay == null ? 320 : delay);
 }
 
 function updateWorkspaceDocumentToc(tree) {
@@ -22250,6 +22620,7 @@ window.mdtool = {
     }
     if (!dom.lightbox.hidden) closeOverlays();
     closeJqPanel();
+    cancelWorkspaceTocUpdate();
     resetReaderViewer();
     codeNavResetDocumentState();
     const load = showDocumentLoading();
