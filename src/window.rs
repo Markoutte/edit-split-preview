@@ -293,6 +293,7 @@ impl Window {
         windows: std::rc::Weak<RefCell<Vec<SharedWindow>>>,
     ) -> SharedWindow {
         let window_id = allocate_window_id();
+        let initial_sidebar_open = initial.sidebar_open;
         let roots = initial
             .roots
             .iter()
@@ -432,8 +433,8 @@ impl Window {
             paned: paned.clone(),
             sidebar: sidebar.clone(),
             sidebar_ready: false,
-            sidebar_open: true,
-            sidebar_width: 260.0,
+            sidebar_open: initial_sidebar_open,
+            sidebar_width: if initial_sidebar_open { 260.0 } else { 0.0 },
             sidebar_preferred_width: 260.0,
             sidebar_animating: false,
             sidebar_anim_token: 0,
@@ -733,6 +734,14 @@ impl Window {
         Window::sync_theme_button(&shared, &shared.borrow().current_theme.clone());
 
         window.show_all();
+        if !shared.borrow().sidebar_open {
+            let (paned, sidebar) = {
+                let state = shared.borrow();
+                (state.paned.clone(), state.sidebar.clone())
+            };
+            paned.set_position(0);
+            sidebar.set_visible(false);
+        }
         Window::update_tab_bar(&shared);
         Window::focus_active(&shared);
         {
@@ -796,6 +805,7 @@ impl Window {
             kinds,
             modes,
             frame,
+            sidebar_open: state.sidebar_open,
         }
     }
 
@@ -927,6 +937,7 @@ impl Window {
                 to,
             )
         };
+        Window::save_session(win);
         let broadcast = |open: bool| {
             let ids: Vec<u64> = win.borrow().tabs.iter().map(|tab| tab.id).collect();
             for tab_id in ids {

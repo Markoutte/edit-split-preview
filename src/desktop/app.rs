@@ -1837,6 +1837,10 @@ impl App {
     }
 
     fn restore_workspace(&mut self, restored: session::Session) {
+        self.sidebar_open = restored.sidebar_open;
+        if self.native_sidebar {
+            backend::sidebar_set_open(self.win, self.sidebar_open, false);
+        }
         if !restored.roots.is_empty() {
             self.roots = restored.roots.clone();
             self.project = self.roots.first().cloned();
@@ -1956,6 +1960,7 @@ impl App {
             kinds,
             modes,
             frame: backend::window_frame(self.win),
+            sidebar_open: self.sidebar_open,
         }
     }
 
@@ -4380,6 +4385,7 @@ impl App {
             return;
         }
         self.sidebar_open = open;
+        self.save_session();
         self.sidebar_transition = self.sidebar_transition.wrapping_add(1);
         let token = self.sidebar_transition;
         if self.native_sidebar {

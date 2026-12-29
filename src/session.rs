@@ -30,7 +30,7 @@ fn restorable(path: &Path) -> bool {
         || files::is_probably_text_file(path)
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Session {
     pub paths: Vec<PathBuf>,
     pub active: usize,
@@ -46,6 +46,23 @@ pub struct Session {
     /// Native window frame in screen coordinates `[x, y, width, height]`.
     /// None for a new window or a session written by an older build.
     pub frame: Option<[f64; 4]>,
+    /// Whether the left workspace sidebar was open when the window closed.
+    pub sidebar_open: bool,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            paths: Vec::new(),
+            active: 0,
+            roots: Vec::new(),
+            pinned: Vec::new(),
+            kinds: Vec::new(),
+            modes: Vec::new(),
+            frame: None,
+            sidebar_open: true,
+        }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -128,6 +145,10 @@ fn parse_session(value: &Value) -> Session {
         .unwrap_or_default();
 
     let mut session = Session::default();
+    session.sidebar_open = value
+        .get("sidebarOpen")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     let mut seen = HashSet::new();
     let mut seen_roots = HashSet::new();
     let mut active_mapped = false;
@@ -236,7 +257,7 @@ pub fn save(paths: &[PathBuf], active: usize, pinned: &[bool], kinds: &[Option<S
     let Some(path) = store_path() else {
         return;
     };
-    save_to(&path, paths, active, pinned, kinds, &[], &[]);
+    save_to(&path, paths, active, pinned, kinds, &[], &[], true);
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -251,7 +272,7 @@ pub fn save_workspace(
     let Some(path) = store_path() else {
         return;
     };
-    save_to(&path, paths, active, pinned, kinds, &[], roots);
+    save_to(&path, paths, active, pinned, kinds, &[], roots, true);
 }
 
 /// Persist all windows. The top-level fields mirror the first window so older
@@ -296,6 +317,7 @@ fn workspace_payload(session: &Session) -> Value {
         &session.modes,
         &session.roots,
         session.frame,
+        session.sidebar_open,
     )
 }
 
@@ -308,11 +330,21 @@ fn save_to(
     kinds: &[Option<String>],
     modes: &[Option<String>],
     roots: &[PathBuf],
+    sidebar_open: bool,
 ) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let payload = workspace_payload_from(paths, active, pinned, kinds, modes, roots, None);
+    let payload = workspace_payload_from(
+        paths,
+        active,
+        pinned,
+        kinds,
+        modes,
+        roots,
+        None,
+        sidebar_open,
+    );
     let Ok(text) = serde_json::to_string_pretty(&payload) else {
         return;
     };
@@ -327,6 +359,7 @@ fn workspace_payload_from(
     modes: &[Option<String>],
     roots: &[PathBuf],
     frame: Option<[f64; 4]>,
+    sidebar_open: bool,
 ) -> Value {
     let mut seen = HashSet::new();
     let mut kept = Vec::new();
@@ -378,6 +411,7 @@ fn workspace_payload_from(
         "kinds": kept_kinds,
         "modes": kept_modes,
         "frame": session_frame,
+        "sidebarOpen": sidebar_open,
     })
 }
 
@@ -408,6 +442,7 @@ mod tests {
             ],
             &[Some("preview".to_string()), None, Some("edit".to_string()), None],
             &[dir.path().to_path_buf()],
+            false,
         );
         let restored = load_from(&store);
         assert_eq!(restored.paths, vec![first, second]);
@@ -419,6 +454,7 @@ mod tests {
             restored.modes,
             vec![Some("preview".to_string()), Some("edit".to_string())]
         );
+        assert!(!restored.sidebar_open);
     }
 
     #[test]
@@ -443,6 +479,7 @@ mod tests {
                 kinds: vec![None],
                 modes: vec![Some("split".to_string())],
                 frame: None,
+                sidebar_open: false,
             },
             Session {
                 paths: vec![second.clone(), third.clone()],
@@ -452,20 +489,24 @@ mod tests {
                 kinds: vec![None, None],
                 modes: vec![Some("edit".to_string()), Some("preview".to_string())],
                 frame: Some([120.0, 140.0, 900.0, 700.0]),
+                sidebar_open: true,
             },
         ];
         save_windows_to(&store, &windows);
         let restored = load_windows_from(&store);
         assert_eq!(restored.len(), 2);
         assert_eq!(restored[0].paths, vec![first.clone()]);
+        assert!(!restored[0].sidebar_open);
         assert_eq!(restored[1].paths, vec![second, third]);
         assert_eq!(restored[1].active, 1);
         assert_eq!(restored[1].roots, vec![root]);
         assert_eq!(restored[1].pinned, vec![false, true]);
         assert_eq!(restored[1].frame, Some([120.0, 140.0, 900.0, 700.0]));
+        assert!(restored[1].sidebar_open);
         // The legacy top-level fields still describe the first window.
         let legacy = load_from(&store);
         assert_eq!(legacy.paths, vec![first]);
+        assert!(!legacy.sidebar_open);
     }
 
     #[test]
@@ -475,11 +516,25 @@ mod tests {
         fs::write(&first, "# first").unwrap();
         let store = dir.path().join("session.json");
 
-        save_to(&store, &[first], 4, &[false], &[None], &[], &[]);
+        save_to(&store, &[first], 4, &[false], &[None], &[], &[], true);
         let restored = load_from(&store);
         assert_eq!(restored.paths.len(), 1);
         assert_eq!(restored.active, 0);
         assert_eq!(restored.pinned, vec![false]);
         assert_eq!(restored.kinds, vec![None]);
+        assert!(restored.sidebar_open);
+    }
+
+    #[test]
+    fn legacy_session_without_sidebar_state_defaults_to_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("session.json");
+        fs::write(
+            &store,
+            r#"{"paths":[],"active":0,"roots":[],"pinned":[],"kinds":[],"modes":[]}"#,
+        )
+        .unwrap();
+        assert!(load_from(&store).sidebar_open);
+        assert!(load_windows_from(&store)[0].sidebar_open);
     }
 }

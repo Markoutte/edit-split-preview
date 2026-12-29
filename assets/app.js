@@ -21756,7 +21756,11 @@ function renderProjectSidebar() {
 
 function setupProjectSidebar() {
   const setSidebarOpen = (open) => {
-    if (state.nativeSidebar) {
+    if (state.workspace) {
+      if (!state.nativeSidebar) {
+        state.projectOpen = !!open;
+        applyProjectSidebar();
+      }
       native.send('sidebar-set', { open: !!open });
       return;
     }
@@ -22343,7 +22347,9 @@ window.mdtool = {
     state.showSidebar = data.showSidebar !== false;
     state.splitSidebar = data.splitSidebar === true;
     state.nativeSidebar = data.nativeSidebar === true;
-    if (state.nativeSidebar) state.projectOpen = data.sidebarOpen !== false;
+    if (typeof data.sidebarOpen === 'boolean') {
+      state.projectOpen = data.sidebarOpen;
+    }
     document.body.classList.toggle('sidebar-only', state.sidebarOnly);
     document.body.classList.toggle('no-sidebar', !state.showSidebar);
     updateWindowResizeHandles();
