@@ -889,6 +889,7 @@ impl App {
                     "dirty": tab.dirty,
                     "preview": tab.preview,
                     "path": tab.path.as_ref().map(|path| path.to_string_lossy().into_owned()),
+                    "draftPath": tab.draft_path.as_ref().map(|path| path.to_string_lossy().into_owned()),
                     "tooltip": tab.path.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
                     "active": tab.id == self.active,
                 })

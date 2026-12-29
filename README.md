@@ -134,6 +134,10 @@ and Graphviz `.gv` files with the space bar in Finder.
   accumulates tabs. Files opened with **Open**, the command line, recent
   files or a new document stay listed until closed. Closing a root removes
   only the root; documents opened from it stay under **Open files**.
+- For Markdown, EPUB and PDF files, the table of contents is shown as
+  expandable child items under the file in **Open files**: Markdown headings,
+  EPUB chapters and the PDF outline. Clicking an entry jumps to that heading,
+  chapter or page.
 - Hover a file or folder-root row to reveal its **×** close button (it is also
   reachable from the keyboard when the row is focused). Closing the active
   document shows the next open document, or the welcome screen when none are

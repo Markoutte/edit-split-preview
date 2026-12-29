@@ -469,6 +469,19 @@ code {
 }
 .workspace-root-row .project-name { font-weight: 600; }
 .workspace-file.preview .project-name { font-style: italic; }
+.workspace-file .project-chevron.has-children,
+.workspace-toc-row .project-chevron.has-children { cursor: pointer; }
+.workspace-toc-row {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.workspace-toc-row:hover { color: var(--text); }
+.workspace-toc-row .project-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .workspace-close {
   display: inline-flex;
   align-items: center;

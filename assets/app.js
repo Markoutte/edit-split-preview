@@ -717,6 +717,10 @@ const state = {
   workspaceActive: 0,
   workspaceActivePath: null,
   workspaceCollapsed: new Set(),
+  workspaceTocs: new Map(),
+  workspaceTocSignatures: new Map(),
+  workspaceTocCollapsed: new Set(),
+  pendingWorkspaceToc: null,
   workspaceRootSignature: '',
   workspaceFilesSignature: '',
   recents: [],
@@ -8335,6 +8339,9 @@ async function renderPreview(force, options) {
   }
   invalidatePreviewSourceAnchors();
   enhancePreview();
+  if (state.kind === 'markdown') {
+    updateWorkspaceDocumentToc(markdownTocFromPreview());
+  }
 
   if (resetScroll) {
     dom.previewPane.scrollTop = 0;
@@ -10635,6 +10642,7 @@ async function loadReaderDocument(kind) {
   const sequence = ++state.readerSequence;
   destroyReader(state.reader);
   state.reader = { kind, status: 'loading', path };
+  updateWorkspaceDocumentToc([]);
   renderReaderDocument();
   updateStats();
   if (!path) {
@@ -10665,6 +10673,13 @@ async function loadReaderDocument(kind) {
     state.reader = reader;
     renderReaderDocument();
     updateStats();
+    if (reader.kind === 'epub') {
+      updateWorkspaceDocumentToc(epubWorkspaceToc(reader));
+    } else if (reader.kind === 'pdf') {
+      updateWorkspaceDocumentToc(pdfWorkspaceToc(reader));
+    } else {
+      updateWorkspaceDocumentToc([]);
+    }
   } catch (error) {
     if (sequence !== state.readerSequence) return;
     state.reader = {
@@ -17354,6 +17369,9 @@ function createEditor() {
     if (state.editorSearch && state.editorSearch.open) scheduleEditorSearchRefresh();
     if (state.kind === 'markdown') {
       scheduleMarkdownDiagnostics();
+      if (state.mode === 'edit') {
+        updateWorkspaceDocumentToc(markdownTocFromSource(cm.getValue()));
+      }
       if (!editorCompletion.applying) {
         if (change && change.origin === 'setValue') hideEditorCompletion();
         else scheduleEditorCompletionUpdate();
@@ -20469,6 +20487,315 @@ function workspaceCloseButton(label) {
   return close;
 }
 
+function workspaceFileKey(file) {
+  if (!file) return '';
+  return file.path || file.draftPath || 'tab:' + file.id;
+}
+
+function currentWorkspaceTocKey() {
+  const direct = state.docPath || state.draftPath;
+  if (direct) return direct;
+  if (state.workspace && state.workspaceActive) return 'tab:' + state.workspaceActive;
+  return '';
+}
+
+function workspaceTocCollapseKey(fileKey, entryKey) {
+  return fileKey + '\u0000' + (entryKey || '');
+}
+
+function buildFlatTocTree(flat, kind) {
+  const roots = [];
+  const stack = [];
+  let counter = 0;
+  for (const item of flat || []) {
+    const depth = Number.isFinite(item.depth) ? item.depth : 0;
+    const node = {
+      key: String(counter++),
+      kind,
+      label: String(item.label || 'Untitled'),
+      id: item.id || null,
+      line: item.line == null ? null : item.line,
+      chapter: item.chapter == null ? null : item.chapter,
+      dest: item.dest == null ? null : item.dest,
+      url: item.url || null,
+      depth,
+      children: [],
+    };
+    while (stack.length && stack[stack.length - 1].depth >= depth) stack.pop();
+    if (stack.length) stack[stack.length - 1].children.push(node);
+    else roots.push(node);
+    stack.push(node);
+  }
+  return roots;
+}
+
+function normalizeNestedToc(items, kind) {
+  let counter = 0;
+  const walk = (list) =>
+    (Array.isArray(list) ? list : []).map((item) => {
+      const node = {
+        key: String(counter++),
+        kind,
+        label: String((item && (item.title || item.label)) || 'Untitled'),
+        id: null,
+        line: null,
+        chapter: null,
+        dest: item && item.dest != null ? item.dest : null,
+        url: (item && item.url) || null,
+        depth: 0,
+        children: [],
+      };
+      node.children = walk(item && (item.items || item.children));
+      return node;
+    });
+  return walk(items);
+}
+
+function markdownTocFromSource(source) {
+  const lines = String(source == null ? '' : source).split('\n');
+  const flat = [];
+  const used = new Map();
+  let fence = null;
+  lines.forEach((line, index) => {
+    if (fence) {
+      if (
+        new RegExp('^ {0,3}' + fence.ch + '{' + fence.len + ',}\\s*$').test(line)
+      ) {
+        fence = null;
+      }
+      return;
+    }
+    const open = line.match(/^ {0,3}(`{3,}|~{3,})/);
+    if (open) {
+      fence = { ch: open[1][0], len: open[1].length };
+      return;
+    }
+    const match = line.match(/^ {0,3}(#{1,6})(?:[ \t]+|$)(.*)$/);
+    if (!match) return;
+    const raw = match[2].replace(/[ \t]+#+[ \t]*$/, '').trim();
+    if (!raw) return;
+    const label =
+      raw
+        .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+        .replace(/<[^>]*>/g, '')
+        .replace(/[*_`~]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim() || raw;
+    const base = slugify(label);
+    let id = base;
+    let suffix = 2;
+    while (used.has(id)) id = base + '-' + suffix++;
+    used.set(id, true);
+    flat.push({
+      id,
+      label,
+      depth: match[1].length,
+      line: index,
+    });
+  });
+  return buildFlatTocTree(flat, 'markdown');
+}
+
+function markdownTocFromPreview() {
+  if (!dom.preview) return [];
+  const flat = [];
+  dom.preview.querySelectorAll('h1,h2,h3,h4,h5,h6').forEach((heading) => {
+    if (heading.closest('.syntax-issues')) return;
+    const label =
+      Array.from(heading.childNodes)
+        .filter(
+          (node) =>
+            !(
+              node.nodeType === 1 &&
+              node.classList &&
+              node.classList.contains('heading-anchor')
+            )
+        )
+        .map((node) => node.textContent || '')
+        .join('')
+        .replace(/\s+/g, ' ')
+        .trim() || heading.id;
+    const lineValue = Number(heading.getAttribute('data-source-line'));
+    flat.push({
+      id: heading.id,
+      label,
+      depth: Number(heading.tagName.slice(1)) || 1,
+      line: Number.isFinite(lineValue) ? lineValue : null,
+    });
+  });
+  return buildFlatTocTree(flat, 'markdown');
+}
+
+function epubWorkspaceToc(reader) {
+  const flat = ((reader && reader.toc) || []).map((entry) => ({
+    label: entry.label || 'Chapter',
+    chapter: entry.index,
+    depth: 0,
+  }));
+  return buildFlatTocTree(flat, 'epub');
+}
+
+function pdfWorkspaceToc(reader) {
+  return normalizeNestedToc(reader && reader.outline, 'pdf');
+}
+
+function tocSignature(tree) {
+  const parts = [];
+  const walk = (list) => {
+    for (const item of list || []) {
+      parts.push(
+        [item.kind || '', item.label || '', item.id || '', item.chapter == null ? '' : item.chapter].join(
+          '\u0001'
+        )
+      );
+      walk(item.children || []);
+      parts.push('/');
+    }
+  };
+  walk(tree);
+  return parts.join('\u0002');
+}
+
+function updateWorkspaceDocumentToc(tree) {
+  const key = currentWorkspaceTocKey();
+  if (!key) return;
+  const next = Array.isArray(tree) ? tree : [];
+  state.workspaceTocs.set(key, next);
+  const signature = tocSignature(next);
+  if (state.workspaceTocSignatures.get(key) !== signature) {
+    state.workspaceTocSignatures.set(key, signature);
+    if (state.workspace) renderWorkspaceFiles();
+  }
+  tryNavigatePendingWorkspaceToc();
+}
+
+function findWorkspaceTocEntry(entries, key) {
+  for (const entry of entries || []) {
+    if (String(entry.key) === String(key)) return entry;
+    const found = findWorkspaceTocEntry(entry.children, key);
+    if (found) return found;
+  }
+  return null;
+}
+
+function navigateWorkspaceTocEntry(entry) {
+  if (!entry) return;
+  if (entry.kind === 'markdown' && state.kind === 'markdown') {
+    if (entry.line != null && editor) {
+      const line = Math.max(0, Math.min(editor.lastLine(), Number(entry.line) || 0));
+      editor.setCursor({ line, ch: 0 });
+      if (state.mode !== 'preview') {
+        editor.scrollIntoView({ line, ch: 0 }, 80);
+      }
+    }
+    if (entry.id && dom.preview && state.mode !== 'edit') {
+      const target = Array.from(
+        dom.preview.querySelectorAll('h1,h2,h3,h4,h5,h6')
+      ).find((heading) => heading.id === entry.id);
+      if (target) {
+        const pane = dom.previewPane;
+        const paneRect = pane.getBoundingClientRect();
+        const rect = target.getBoundingClientRect();
+        pane.scrollTop += rect.top - paneRect.top - 16;
+      }
+    }
+    return;
+  }
+  if (entry.kind === 'epub' && state.kind === 'epub') {
+    const reader = state.reader;
+    if (!reader || reader.kind !== 'epub') return;
+    const index = Number(entry.chapter);
+    if (!Number.isFinite(index)) return;
+    epubGoToChapter(reader, index);
+    if (reader.tocSelect) reader.tocSelect.value = String(index);
+    return;
+  }
+  if (entry.kind === 'pdf' && state.kind === 'pdf') {
+    const reader = state.reader;
+    if (!reader || reader.kind !== 'pdf') return;
+    if (entry.url) {
+      native.send('open-external', { uri: entry.url });
+      return;
+    }
+    pdfResolveDestination(reader, entry.dest)
+      .then((page) => {
+        if (state.reader !== reader) return;
+        scrollToPdfPage(
+          reader,
+          Math.max(0, Math.min(reader.numPages - 1, page - 1))
+        );
+      })
+      .catch(() => {});
+  }
+}
+
+function activateWorkspaceTocEntry(file, entryKey) {
+  if (!file) return;
+  const fileKey = workspaceFileKey(file);
+  const entry = findWorkspaceTocEntry(state.workspaceTocs.get(fileKey), entryKey);
+  if (!entry) return;
+  const active =
+    Number(file.id) === Number(state.workspaceActive) || file.active === true;
+  if (!active) {
+    state.pendingWorkspaceToc = { fileKey, entryKey };
+    native.send('select-tab', {
+      tab: Number(file.id),
+      text: currentText(),
+    });
+    return;
+  }
+  navigateWorkspaceTocEntry(entry);
+}
+
+function tryNavigatePendingWorkspaceToc() {
+  const pending = state.pendingWorkspaceToc;
+  if (!pending) return;
+  const key = currentWorkspaceTocKey();
+  if (!key || key !== pending.fileKey) return;
+  const entry = findWorkspaceTocEntry(state.workspaceTocs.get(key), pending.entryKey);
+  if (!entry) return;
+  state.pendingWorkspaceToc = null;
+  navigateWorkspaceTocEntry(entry);
+}
+
+function renderWorkspaceTocEntries(host, fileKey, tabId, entries, depth) {
+  for (const entry of entries || []) {
+    const node = document.createElement('li');
+    node.className = 'project-node workspace-toc-node';
+    const hasChildren = Array.isArray(entry.children) && entry.children.length > 0;
+    const open =
+      hasChildren &&
+      !state.workspaceTocCollapsed.has(workspaceTocCollapseKey(fileKey, entry.key));
+    node.classList.toggle('open', !!open);
+
+    const row = document.createElement('div');
+    row.className = 'project-row workspace-toc-row';
+    row.dataset.tab = String(tabId);
+    row.dataset.tocKey = entry.key;
+    row.tabIndex = 0;
+    row.setAttribute('role', 'treeitem');
+    row.style.paddingLeft = 16 + depth * 12 + 'px';
+    if (hasChildren) row.setAttribute('aria-expanded', String(!!open));
+    const chevron = document.createElement('span');
+    chevron.className = 'project-chevron' + (hasChildren ? ' has-children' : '');
+    if (hasChildren) chevron.innerHTML = PROJECT_CHEVRON;
+    const label = document.createElement('span');
+    label.className = 'project-name';
+    label.textContent = entry.label || 'Untitled';
+    label.title = entry.label || '';
+    row.append(chevron, label);
+    node.appendChild(row);
+    if (hasChildren) {
+      const children = document.createElement('ul');
+      children.className = 'project-children workspace-toc';
+      renderWorkspaceTocEntries(children, fileKey, tabId, entry.children, depth + 1);
+      node.appendChild(children);
+    }
+    host.appendChild(node);
+  }
+}
+
 function renderWorkspaceFiles() {
   const host = dom.workspaceFiles;
   const section = dom.workspaceFilesSection;
@@ -20477,6 +20804,17 @@ function renderWorkspaceFiles() {
   section.hidden = files.length === 0;
   host.textContent = '';
   for (const file of files) {
+    const fileKey = workspaceFileKey(file);
+    const toc = state.workspaceTocs.get(fileKey) || [];
+    const hasToc = toc.length > 0;
+    const fileOpen =
+      hasToc &&
+      !state.workspaceTocCollapsed.has(workspaceTocCollapseKey(fileKey, ''));
+
+    const node = document.createElement('div');
+    node.className = 'project-node workspace-file-node';
+    node.classList.toggle('open', fileOpen);
+
     const row = document.createElement('div');
     row.className = 'project-row workspace-file';
     row.dataset.tab = String(file.id);
@@ -20484,11 +20822,13 @@ function renderWorkspaceFiles() {
     row.tabIndex = 0;
     row.setAttribute('role', 'treeitem');
     row.setAttribute('aria-selected', String(!!file.active));
+    if (hasToc) row.setAttribute('aria-expanded', String(fileOpen));
     row.classList.toggle('active', !!file.active);
     row.classList.toggle('preview', !!file.preview);
 
-    const spacer = document.createElement('span');
-    spacer.className = 'project-chevron';
+    const chevron = document.createElement('span');
+    chevron.className = 'project-chevron' + (hasToc ? ' has-children' : '');
+    if (hasToc) chevron.innerHTML = PROJECT_CHEVRON;
     const icon = document.createElement('span');
     icon.className = 'project-icon';
     icon.innerHTML = PROJECT_FILE_ICON;
@@ -20496,8 +20836,16 @@ function renderWorkspaceFiles() {
     name.className = 'project-name';
     name.textContent = (file.dirty ? '• ' : '') + (file.title || 'Untitled');
     name.title = file.tooltip || file.path || name.textContent;
-    row.append(spacer, icon, name, workspaceCloseButton(file.title || 'file'));
-    host.appendChild(row);
+    row.append(chevron, icon, name, workspaceCloseButton(file.title || 'file'));
+    node.appendChild(row);
+
+    if (hasToc) {
+      const children = document.createElement('ul');
+      children.className = 'project-children workspace-toc';
+      renderWorkspaceTocEntries(children, fileKey, file.id, toc, 1);
+      node.appendChild(children);
+    }
+    host.appendChild(node);
   }
 }
 
@@ -20642,6 +20990,42 @@ function handleWorkspaceTreeClick(event) {
     }
     return;
   }
+  const tocRow = event.target.closest('.workspace-toc-row');
+  if (tocRow) {
+    event.preventDefault();
+    if (event.target.closest('.project-chevron.has-children')) {
+      const tabId = Number(tocRow.dataset.tab);
+      const file = state.workspaceFiles.find((item) => Number(item.id) === tabId);
+      if (file) {
+        const key = workspaceTocCollapseKey(
+          workspaceFileKey(file),
+          tocRow.dataset.tocKey
+        );
+        if (state.workspaceTocCollapsed.has(key)) state.workspaceTocCollapsed.delete(key);
+        else state.workspaceTocCollapsed.add(key);
+        renderWorkspaceFiles();
+      }
+      return;
+    }
+    const tabId = Number(tocRow.dataset.tab);
+    const file = state.workspaceFiles.find((item) => Number(item.id) === tabId);
+    if (file) activateWorkspaceTocEntry(file, tocRow.dataset.tocKey || '');
+    return;
+  }
+  const tocToggle = event.target.closest('.workspace-file .project-chevron.has-children');
+  if (tocToggle) {
+    event.preventDefault();
+    const row = tocToggle.closest('.workspace-file');
+    const tabId = Number(row && row.dataset.tab);
+    const file = state.workspaceFiles.find((item) => Number(item.id) === tabId);
+    if (file) {
+      const key = workspaceTocCollapseKey(workspaceFileKey(file), '');
+      if (state.workspaceTocCollapsed.has(key)) state.workspaceTocCollapsed.delete(key);
+      else state.workspaceTocCollapsed.add(key);
+      renderWorkspaceFiles();
+    }
+    return;
+  }
   const fileRow = event.target.closest('.workspace-file');
   if (fileRow) {
     event.preventDefault();
@@ -20686,6 +21070,14 @@ function handleWorkspaceTreeKeydown(event) {
   if (event.key !== 'Enter' && event.key !== ' ') return;
   const target = event.target;
   if (target.closest('.workspace-close')) return;
+  const tocRow = target.closest('.workspace-toc-row');
+  if (tocRow) {
+    event.preventDefault();
+    const tabId = Number(tocRow.dataset.tab);
+    const file = state.workspaceFiles.find((item) => Number(item.id) === tabId);
+    if (file) activateWorkspaceTocEntry(file, tocRow.dataset.tocKey || '');
+    return;
+  }
   if (target.classList.contains('workspace-file')) {
     event.preventDefault();
     native.send('select-tab', {
@@ -21622,6 +22014,11 @@ window.mdtool = {
     updateDirtyUI();
     updateStats();
     if (kind === 'markdown') scheduleMarkdownDiagnostics(0);
+    if (kind === 'markdown') {
+      updateWorkspaceDocumentToc(markdownTocFromSource(content));
+    } else if (kind !== 'epub' && kind !== 'pdf') {
+      updateWorkspaceDocumentToc([]);
+    }
 
     if (preserve) {
       if (!isCodeViewKind(kind)) {
@@ -21846,7 +22243,12 @@ window.mdtool = {
     if (data.language) state.codeLanguage = data.language;
     if (changed) {
       switchDocumentKind(data.kind);
-      if (data.kind === 'markdown') scheduleMarkdownDiagnostics(0);
+      if (data.kind === 'markdown') {
+        scheduleMarkdownDiagnostics(0);
+        updateWorkspaceDocumentToc(markdownTocFromSource(currentText()));
+      } else if (data.kind !== 'epub' && data.kind !== 'pdf') {
+        updateWorkspaceDocumentToc([]);
+      }
       scheduleRender(true);
     }
     updateDirtyUI();

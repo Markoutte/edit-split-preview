@@ -199,11 +199,12 @@ struct Tab {
 
 pub struct Window {
     pub window: gtk::ApplicationWindow,
+    _header: gtk::HeaderBar,
     notebook: gtk::Notebook,
     save_button: gtk::Button,
     theme_button: gtk::Button,
     max_button: gtk::Button,
-    menu_popover: Option<gtk::Popover>,
+    menu: Option<gtk::Menu>,
     mode_box: gtk::Box,
     mode_buttons: HashMap<&'static str, gtk::ToggleButton>,
     actions: HashMap<&'static str, gio::SimpleAction>,
@@ -395,11 +396,12 @@ impl Window {
 
         let shared = Rc::new(RefCell::new(Window {
             window: window.clone(),
+            _header: header.clone(),
             notebook: notebook.clone(),
             save_button: save_button.clone(),
             theme_button: theme_button.clone(),
             max_button: max_button.clone(),
-            menu_popover: None,
+            menu: None,
             mode_box: mode_box.clone(),
             mode_buttons,
             actions: HashMap::new(),
@@ -1546,31 +1548,14 @@ impl Window {
     }
 
     fn build_menu(win: &SharedWindow) {
-        let window = win.borrow().window.clone();
-        let popover = gtk::Popover::new(Some(&window));
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        content.set_border_width(6);
-        popover.add(&content);
-
+        let menu = gtk::Menu::new();
         let add_item = |label: &str, action: &str| {
-            let item = gtk::ModelButton::new();
-            item.set_text(Some(label));
+            let item = gtk::MenuItem::with_label(label);
             item.set_action_name(Some(&format!("win.{action}")));
-            let popover = popover.clone();
-            let weak = Rc::downgrade(win);
-            item.connect_clicked(move |_| {
-                popover.popdown();
-                if let Some(win) = weak.upgrade() {
-                    Window::focus_active(&win);
-                }
-            });
-            content.pack_start(&item, false, false, 0);
+            menu.append(&item);
         };
         let add_separator = || {
-            let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
-            separator.set_margin_top(5);
-            separator.set_margin_bottom(5);
-            content.pack_start(&separator, false, false, 0);
+            menu.append(&gtk::SeparatorMenuItem::new());
         };
 
         add_item(crate::i18n::tr("New File"), "new-tab");
@@ -1589,15 +1574,13 @@ impl Window {
         add_item(crate::i18n::tr("Settings…"), "settings");
         add_separator();
         add_item(crate::i18n::tr("About ESP"), "about");
-        content.show_all();
+        menu.show_all();
 
-        win.borrow_mut().menu_popover = Some(popover);
+        win.borrow_mut().menu = Some(menu);
     }
 
     fn rebuild_menu(win: &SharedWindow) {
-        if let Some(popover) = win.borrow_mut().menu_popover.take() {
-            popover.popdown();
-        }
+        win.borrow_mut().menu = None;
         Window::build_menu(win);
     }
 
@@ -1692,8 +1675,8 @@ impl Window {
             }
             "close" => Window::action_close(win),
             "menu" => {
-                if let Some(popover) = win.borrow().menu_popover.clone() {
-                    popover.popup();
+                if let Some(menu) = win.borrow().menu.clone() {
+                    menu.popup_at_pointer(None);
                 }
             }
             "drag" => {
@@ -1920,6 +1903,7 @@ impl Window {
                     "dirty": tab.dirty,
                     "preview": tab.preview,
                     "path": tab.path.as_ref().map(|path| path.to_string_lossy().into_owned()),
+                    "draftPath": tab.draft_path.as_ref().map(|path| path.to_string_lossy().into_owned()),
                     "tooltip": tab.path.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
                     "active": tab.id == active_id,
                 })
