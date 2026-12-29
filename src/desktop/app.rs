@@ -25,6 +25,8 @@ use base64::Engine as _;
 
 /// Window id used by the single-window shells (Windows keeps one window).
 const WIN: u64 = 1;
+/// Native WebView id reserved for the persistent workspace sidebar on Windows.
+const SIDEBAR_VIEW_ID: u64 = u64::MAX;
 
 /// Request ids are shared by every window in the process. The native shells
 /// deliver JavaScript results, dialog answers and timer callbacks by this id
@@ -190,6 +192,14 @@ pub struct App {
     /// fields track that view instead of one native tab per document.
     view_id: u64,
     view_ready: bool,
+    /// Windows hosts the workspace tree in a second persistent WebView so
+    /// document/tab changes never repaint the sidebar.
+    native_sidebar: bool,
+    sidebar_view_id: u64,
+    sidebar_ready: bool,
+    sidebar_open: bool,
+    sidebar_transition: u64,
+    workspace_tocs: HashMap<String, Value>,
 
     saving: bool,
     closing: bool,
@@ -237,6 +247,16 @@ impl App {
             roots,
             view_id: 0,
             view_ready: false,
+            native_sidebar: cfg!(target_os = "windows"),
+            sidebar_view_id: if cfg!(target_os = "windows") {
+                SIDEBAR_VIEW_ID
+            } else {
+                0
+            },
+            sidebar_ready: false,
+            sidebar_open: true,
+            sidebar_transition: 0,
+            workspace_tocs: HashMap::new(),
             saving: false,
             closing: false,
             force_close: false,
@@ -328,6 +348,18 @@ impl App {
         backend::tab_load(self.win, self.view_id, &self.index_uri);
         backend::tab_set_zoom(self.win, self.view_id, self.zoom);
         backend::tab_set_background(self.win, self.view_id, background_color(&self.theme));
+        if self.native_sidebar {
+            let sidebar = self.sidebar_view_id;
+            backend::sidebar_attach(self.win, sidebar);
+            backend::tab_create(self.win, sidebar, &self.index_uri);
+            backend::tab_load(self.win, sidebar, &self.index_uri);
+            backend::tab_set_zoom(self.win, sidebar, 1.0);
+            backend::tab_set_background(
+                self.win,
+                sidebar,
+                sidebar_background_color(&self.theme),
+            );
+        }
         backend::tab_select(self.win, self.view_id);
         backend::tab_set_bar_visible(self.win, false);
         self.add_tab(None, true, false);
@@ -479,8 +511,9 @@ impl App {
             workspace: window.__mdview ? window.__mdview.state.workspace : false, \
             roots: window.__mdview ? window.__mdview.state.roots.length : -1, \
             openFiles: window.__mdview ? window.__mdview.state.workspaceFiles.length : -1, \
-            sidebar: document.getElementById('project-sidebar') \
-                ? !document.getElementById('project-sidebar').hidden : false, \
+            sidebar: (window.__mdview && window.__mdview.state.nativeSidebar) \
+                ? true : (document.getElementById('project-sidebar') \
+                ? !document.getElementById('project-sidebar').hidden : false), \
             welcome: document.getElementById('welcome') \
                 ? !document.getElementById('welcome').hidden : false, \
             welcomeClass: document.body.classList.contains('empty'), \
@@ -874,10 +907,7 @@ impl App {
         self.save_session();
     }
 
-    fn sync_project_tabs(&mut self) {
-        if self.active == 0 {
-            return;
-        }
+    fn workspace_payload(&self) -> Value {
         let files: Vec<Value> = self
             .tabs
             .iter()
@@ -913,16 +943,22 @@ impl App {
             .active_tab()
             .and_then(|tab| tab.path.as_ref())
             .map(|path| path.to_string_lossy().into_owned());
-        self.js_call(
-            active,
-            "setWorkspace",
-            Some(json!({
-                "roots": roots,
-                "files": files,
-                "active": active,
-                "activePath": active_path,
-            })),
-        );
+        json!({
+            "roots": roots,
+            "files": files,
+            "active": active,
+            "activePath": active_path,
+        })
+    }
+
+    fn sync_project_tabs(&mut self) {
+        if self.active == 0 {
+            return;
+        }
+        let workspace = self.workspace_payload();
+        let active = self.active;
+        self.js_call(active, "setWorkspace", Some(workspace.clone()));
+        self.js_call_sidebar("setWorkspace", Some(workspace));
     }
 
     fn update_tab_label(&mut self, id: u64) {
@@ -1040,6 +1076,11 @@ impl App {
                     self.js_call(id, "setUiState", Some(payload.clone()));
                 }
             }
+            let can_save = has_doc && kind != "binary";
+            self.js_call_sidebar(
+                "setSidebarState",
+                Some(json!({"hasDoc": has_doc, "canSave": can_save})),
+            );
         }
     }
 
@@ -2139,6 +2180,11 @@ impl App {
         if win != self.win {
             return;
         }
+        if self.native_sidebar && id == self.sidebar_view_id {
+            self.sidebar_ready = true;
+            self.send_init_sidebar();
+            return;
+        }
         if id != self.view_id {
             return;
         }
@@ -2163,7 +2209,7 @@ impl App {
         if win != self.win {
             return;
         }
-        if id != self.view_id {
+        if id != self.view_id && !(self.native_sidebar && id == self.sidebar_view_id) {
             return;
         }
         if self.debug {
@@ -3419,6 +3465,16 @@ impl App {
         self.theme = theme.to_string();
         backend::window_apply_theme(self.win, theme);
         backend::tab_set_background(self.win, self.view_id, background_color(theme));
+        if self.native_sidebar {
+            backend::tab_set_background(
+                self.win,
+                self.sidebar_view_id,
+                sidebar_background_color(theme),
+            );
+            if self.sidebar_ready {
+                self.js_call_sidebar("setTheme", Some(json!({"theme": theme})));
+            }
+        }
         if source.is_none() {
             self.js_call_active("setTheme", Some(json!({"theme": theme})));
         }
@@ -3497,7 +3553,7 @@ impl App {
     // ------------------------------------------------------------------
     // Bridge
     // ------------------------------------------------------------------
-    pub fn on_bridge(&mut self, win: u64, _id: u64, json: &str) {
+    pub fn on_bridge(&mut self, win: u64, id: u64, json: &str) {
         if win != self.win {
             return;
         }
@@ -3507,6 +3563,10 @@ impl App {
         let Some(kind) = payload.get("type").and_then(Value::as_str) else {
             return;
         };
+        if self.native_sidebar && id == self.sidebar_view_id {
+            self.handle_sidebar_bridge(kind, &payload);
+            return;
+        }
         let logical = self.active;
         let incoming_text = payload
             .get("text")
@@ -3784,6 +3844,26 @@ impl App {
                     backend::set_language(locale);
                 }
             }
+            "sidebar-set" => {
+                let open = payload
+                    .get("open")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                self.set_sidebar_open(open, true);
+            }
+            "workspace-toc" => {
+                if let Some(key) = payload.get("key").and_then(Value::as_str) {
+                    let entries = payload
+                        .get("entries")
+                        .cloned()
+                        .unwrap_or_else(|| json!([]));
+                    self.workspace_tocs.insert(key.to_string(), entries.clone());
+                    self.js_call_sidebar(
+                        "setWorkspaceToc",
+                        Some(json!({"key": key, "entries": entries})),
+                    );
+                }
+            }
             "close-root" => {
                 if let Some(path) = payload.get("path").and_then(Value::as_str) {
                     self.remove_folder_root(path);
@@ -3829,6 +3909,128 @@ impl App {
                 self.js_call(logical, "setRecents", Some(json!({ "recents": recents::entries() })));
             }
             "export-data" => self.handle_export_data(&payload),
+            _ => {}
+        }
+    }
+
+    fn handle_sidebar_bridge(&mut self, kind: &str, payload: &Value) {
+        match kind {
+            "select-tab" => {
+                if let Some(tab) = payload.get("tab").and_then(Value::as_u64) {
+                    self.capture_active_text(Box::new(move |app| app.select_tab(tab)));
+                }
+            }
+            "close-tab" => {
+                if let Some(tab) = payload.get("tab").and_then(Value::as_u64) {
+                    self.capture_active_text(Box::new(move |app| app.close_tab_by_id(tab)));
+                }
+            }
+            "close-root" => {
+                if let Some(path) = payload.get("path").and_then(Value::as_str) {
+                    self.remove_folder_root(path);
+                }
+            }
+            "open-path" => {
+                let value = payload
+                    .get("uri")
+                    .or_else(|| payload.get("path"))
+                    .and_then(Value::as_str);
+                let preview = payload
+                    .get("preview")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if let Some(path) = value.and_then(files::uri_to_path) {
+                    self.capture_active_text(Box::new(move |app| {
+                        app.open_project_file_mode(path, preview);
+                    }));
+                }
+            }
+            "list-dir" => {
+                let request = payload.get("id").and_then(Value::as_u64).unwrap_or(0);
+                let path = payload
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from);
+                let entries = path.as_deref().map(directory_entries).unwrap_or_default();
+                self.js_call_sidebar(
+                    "projectDir",
+                    Some(json!({
+                        "id": request,
+                        "path": path.as_ref().map(|path| path.to_string_lossy().into_owned()),
+                        "entries": entries,
+                    })),
+                );
+            }
+            "open-request" => {
+                self.capture_active_text(Box::new(|app| app.ask_open()));
+            }
+            "open-folder-request" => self.ask_open_folder(),
+            "new-request" => {
+                let doc_kind =
+                    files::document_kind_from_wire(payload.get("kind").and_then(Value::as_str));
+                self.capture_active_text(Box::new(move |app| app.new_document(doc_kind)));
+            }
+            "new-tab-request" => {
+                self.capture_active_text(Box::new(|app| app.new_document("markdown")));
+            }
+            "new-window-request" => self.request_new_window(),
+            "reload-request" => {
+                let id = self.active;
+                self.reload_tab(id, true);
+            }
+            "quit-request" => self.request_app_quit(),
+            "sidebar-set" => {
+                let open = payload
+                    .get("open")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                self.set_sidebar_open(open, true);
+            }
+            "sidebar-resize-start" => {
+                if self.native_sidebar {
+                    backend::sidebar_resize_start(self.win);
+                }
+            }
+            "open-workspace-toc" => {
+                let key = payload
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let tab = payload
+                    .get("tab")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(self.active);
+                if self.tab(tab).is_none() {
+                    return;
+                }
+                if self.active == tab {
+                    self.js_call(tab, "openWorkspaceTocEntry", Some(json!({"key": key})));
+                    return;
+                }
+                self.capture_active_text(Box::new(move |app| {
+                    app.select_tab(tab);
+                    let request = app.new_request();
+                    app.timers.insert(
+                        request,
+                        Box::new(move |app| {
+                            app.js_call(tab, "openWorkspaceTocEntry", Some(json!({"key": key})));
+                        }),
+                    );
+                    backend::later(app.win, request, 120);
+                }));
+            }
+            "set-ui-language" => {
+                if let Some(locale) = payload.get("locale").and_then(Value::as_str) {
+                    crate::i18n::set_locale(locale);
+                    backend::set_language(locale);
+                }
+            }
+            "open-external" => {
+                if let Some(uri) = payload.get("uri").and_then(Value::as_str) {
+                    self.open_external(uri);
+                }
+            }
             _ => {}
         }
     }
@@ -3950,6 +4152,33 @@ impl App {
         self.eval_js(id, &script, Box::new(|_, _| {}));
     }
 
+    fn eval_js_sidebar(&mut self, script: &str, callback: JsCallback) {
+        if !self.sidebar_ready {
+            if self.debug {
+                eprintln!("mdview: JS skipped, sidebar is not ready yet");
+            }
+            callback(self, None);
+            return;
+        }
+        let request = self.new_request();
+        self.js_callbacks.insert(request, callback);
+        backend::tab_eval(self.win, self.sidebar_view_id, script, request, true);
+    }
+
+    fn js_call_sidebar(&mut self, function: &str, payload: Option<Value>) {
+        if !self.native_sidebar {
+            return;
+        }
+        let script = match payload {
+            None => format!("window.mdtool.{function}();"),
+            Some(payload) => format!(
+                "window.mdtool.{function}({});",
+                serde_json::to_string(&payload).unwrap_or_else(|_| "null".to_string())
+            ),
+        };
+        self.eval_js_sidebar(&script, Box::new(|_, _| {}));
+    }
+
     fn js_call_active(&mut self, function: &str, payload: Option<Value>) {
         if self.active != 0 {
             let id = self.active;
@@ -3987,9 +4216,97 @@ impl App {
             "topInset": self.top_inset(),
             "welcome": welcome,
             "workspace": true,
+            "nativeSidebar": self.native_sidebar,
+            "showSidebar": !self.native_sidebar,
+            "sidebarOnly": false,
+            "sidebarOpen": self.sidebar_open,
             "roots": roots,
         });
         self.js_call(id, "init", Some(payload));
+    }
+
+    fn send_init_sidebar(&mut self) {
+        if !self.native_sidebar {
+            return;
+        }
+        let workspace = self.workspace_payload();
+        let roots = workspace.get("roots").cloned().unwrap_or_else(|| json!([]));
+        let tocs: Vec<Value> = self
+            .workspace_tocs
+            .iter()
+            .map(|(key, entries)| json!({"key": key, "entries": entries}))
+            .collect();
+        let (has_doc, kind) = match self.active_tab() {
+            Some(tab) => (tab.has_doc, tab.kind),
+            None => (false, "markdown"),
+        };
+        let payload = json!({
+            "systemTheme": self.system_theme,
+            "mode": self.mode,
+            "theme": self.theme,
+            "zoom": 1.0,
+            "cwdHref": files::cwd_uri(),
+            "recents": Vec::<Value>::new(),
+            "version": VERSION,
+            "platform": PLATFORM,
+            "topInset": self.top_inset(),
+            "welcome": false,
+            "workspace": true,
+            "sidebarOnly": true,
+            "nativeSidebar": true,
+            "showSidebar": true,
+            "sidebarOpen": self.sidebar_open,
+            "roots": roots,
+            "workspaceData": workspace,
+            "tocs": tocs,
+            "hasDoc": has_doc,
+            "canSave": has_doc && kind != "binary",
+        });
+        self.js_call_sidebar("init", Some(payload));
+    }
+
+    fn broadcast_sidebar_open(&mut self, open: bool) {
+        if self.view_ready && self.active != 0 {
+            self.js_call(
+                self.active,
+                "setSidebarOpen",
+                Some(json!({"open": open})),
+            );
+        }
+        if self.native_sidebar && self.sidebar_ready {
+            self.js_call_sidebar("setSidebarOpen", Some(json!({"open": open})));
+        }
+        if !open && self.view_ready {
+            backend::tab_focus(self.win, self.view_id);
+        }
+    }
+
+    fn set_sidebar_open(&mut self, open: bool, animate: bool) {
+        if self.sidebar_open == open {
+            return;
+        }
+        self.sidebar_open = open;
+        self.sidebar_transition = self.sidebar_transition.wrapping_add(1);
+        let token = self.sidebar_transition;
+        if self.native_sidebar {
+            backend::sidebar_set_open(self.win, open, animate);
+        }
+        if open || !animate {
+            self.broadcast_sidebar_open(open);
+            return;
+        }
+        // Keep the expand button hidden while the sidebar slides away; show
+        // it at the collapsed position once the animation has finished.
+        let request = self.new_request();
+        self.timers.insert(
+            request,
+            Box::new(move |app| {
+                if app.sidebar_transition == token {
+                    app.broadcast_sidebar_open(false);
+                }
+            }),
+        );
+        backend::later(self.win, request, 190);
     }
 
     fn toast(&mut self, text: &str, kind: &str) {
@@ -4116,5 +4433,13 @@ fn background_color(theme: &str) -> &'static str {
         "#0e1116"
     } else {
         "#ffffff"
+    }
+}
+
+fn sidebar_background_color(theme: &str) -> &'static str {
+    if theme == "dark" {
+        "#151a21"
+    } else {
+        "#f7f8fa"
     }
 }

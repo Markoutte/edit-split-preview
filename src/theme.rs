@@ -143,6 +143,14 @@ paned.project-paned > separator {
     background-color: @GROUP_BG@;
     min-width: 1px;
 }
+paned.doc-shell > separator {
+    background-color: transparent;
+    border-left: 1px solid @GROUP_BG@;
+    min-width: 6px;
+}
+paned.doc-shell > separator:hover {
+    background-color: @HOVER@;
+}
 box.project-sidebar {
     background-color: @BG@;
     border-right: 1px solid @GROUP_BG@;

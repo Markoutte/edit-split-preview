@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
@@ -32,8 +33,8 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
-    CreateSolidBrush, DeleteObject, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, HBRUSH,
-    HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    CreateSolidBrush, DeleteObject, GetMonitorInfoW, InvalidateRect, MonitorFromWindow,
+    ScreenToClient, HBRUSH, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -43,7 +44,7 @@ use windows::Win32::System::Threading::{AttachThreadInput, CreateMutexW, GetCurr
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::Shell::{
     DragAcceptFiles, DragFinish, DragQueryFileW, SetCurrentProcessExplicitAppUserModelID,
     ShellExecuteW, HDROP,
@@ -81,6 +82,11 @@ static CLASS_REGISTERED: std::sync::atomic::AtomicBool =
 /// The width of the native resize border kept on the left, right and bottom.
 /// The top edge is flush so the header sits at the very top of the window.
 const FRAME_THICKNESS: i32 = 4;
+
+/// Logical width of the persistent workspace sidebar, matching the CSS width.
+const SIDEBAR_WIDTH: f64 = 260.0;
+/// Reserved Win32 timer id used to animate the sidebar bounds.
+const SIDEBAR_TIMER_ID: usize = 0xEF01;
 
 thread_local! {
     static SHELLS: std::cell::RefCell<BTreeMap<u64, Shell>> =
@@ -155,6 +161,13 @@ pub struct Shell {
     pending: BTreeMap<u64, TabConfig>,
     tabs: BTreeMap<u64, TabView>,
     active: u64,
+    sidebar_view: Option<u64>,
+    sidebar_width: f64,
+    sidebar_target: f64,
+    sidebar_preferred: f64,
+    sidebar_anim_from: f64,
+    sidebar_anim_start: Option<Instant>,
+    sidebar_resizing: bool,
     dialogs: VecDeque<dialogs::Dialog>,
     js_results: VecDeque<(u64, Option<String>)>,
     timers: HashMap<usize, u64>,
@@ -459,6 +472,13 @@ pub fn create_window(win: u64) {
             pending: BTreeMap::new(),
             tabs: BTreeMap::new(),
             active: 0,
+            sidebar_view: None,
+            sidebar_width: 0.0,
+            sidebar_target: 0.0,
+            sidebar_preferred: SIDEBAR_WIDTH,
+            sidebar_anim_from: 0.0,
+            sidebar_anim_start: None,
+            sidebar_resizing: false,
             dialogs: VecDeque::new(),
             js_results: VecDeque::new(),
             timers: HashMap::new(),
@@ -821,8 +841,15 @@ fn install_tab(
         let mut client = RECT::default();
         let _ = GetClientRect(hwnd, &mut client);
         let _ = controller.SetBounds(client);
-        let active = with_shell(win, |shell| shell.active).unwrap_or(0);
-        let _ = controller.SetIsVisible(id == active);
+        let visible = with_shell(win, |shell| {
+            if shell.sidebar_view == Some(id) {
+                shell.sidebar_width > 0.5
+            } else {
+                id == shell.active
+            }
+        })
+        .unwrap_or(false);
+        let _ = controller.SetIsVisible(visible);
         if let Ok(controller2) = controller.cast::<ICoreWebView2Controller2>() {
             let _ = controller2.SetDefaultBackgroundColor(config.background);
         }
@@ -955,6 +982,7 @@ fn install_tab(
                     webview,
                 },
             );
+            shell.resize_webviews();
         });
 
         if !config.uri.is_empty() {
@@ -1349,21 +1377,60 @@ pub fn tab_remove(win: u64, tab: u64) {
 }
 
 pub fn tab_select(win: u64, tab: u64) {
-    let views = with_shell(win, |shell| {
+    with_shell(win, |shell| {
         shell.active = tab;
-        shell
-            .tabs
-            .iter()
-            .map(|(id, view)| (*id, view.controller.clone()))
-            .collect::<Vec<_>>()
+        shell.resize_webviews();
     });
-    if let Some(views) = views {
-        for (id, controller) in views {
+}
+
+/// The persistent workspace sidebar lives in its own WebView2 controller so
+/// document loads never repaint it. Attach the view before creating it.
+pub fn sidebar_attach(win: u64, tab: u64) {
+    with_shell(win, |shell| {
+        shell.sidebar_view = Some(tab);
+        shell.sidebar_width = shell.sidebar_preferred;
+        shell.sidebar_target = shell.sidebar_preferred;
+        shell.sidebar_anim_start = None;
+        shell.resize_webviews();
+    });
+}
+
+pub fn sidebar_set_open(win: u64, open: bool, animate: bool) {
+    with_shell(win, |shell| {
+        let target = if open { shell.sidebar_preferred } else { 0.0 };
+        shell.sidebar_target = target;
+        if !animate {
+            shell.sidebar_width = target;
+            shell.sidebar_anim_start = None;
             unsafe {
-                let _ = controller.SetIsVisible(id == tab);
+                let _ = KillTimer(Some(shell.hwnd), SIDEBAR_TIMER_ID);
             }
+            shell.resize_webviews();
+        } else {
+            shell.sidebar_anim_from = shell.sidebar_width;
+            shell.sidebar_anim_start = Some(Instant::now());
+            unsafe {
+                let _ = SetTimer(Some(shell.hwnd), SIDEBAR_TIMER_ID, 16, None);
+            }
+            shell.resize_webviews();
         }
-    }
+    });
+}
+
+pub fn sidebar_resize_start(win: u64) {
+    with_shell(win, |shell| {
+        if shell.sidebar_view.is_none() {
+            return;
+        }
+        shell.sidebar_resizing = true;
+        shell.sidebar_anim_start = None;
+        shell.sidebar_anim_from = shell.sidebar_width;
+        shell.sidebar_target = shell.sidebar_width;
+        unsafe {
+            let _ = KillTimer(Some(shell.hwnd), SIDEBAR_TIMER_ID);
+            SetCapture(shell.hwnd);
+        }
+    });
 }
 
 pub fn tab_set_zoom(win: u64, tab: u64, zoom: f64) {
@@ -1788,10 +1855,75 @@ impl Shell {
             if GetClientRect(self.hwnd, &mut client).is_err() {
                 return;
             }
-            for view in self.tabs.values() {
-                let _ = view.controller.SetBounds(client);
+            let scale = self.dpi.max(96) as f64 / 96.0;
+            let sidebar_width = ((self.sidebar_width.max(0.0) * scale).round() as i32)
+                .clamp(0, client.right - client.left);
+            for (id, view) in &self.tabs {
+                let mut bounds = client;
+                if self.sidebar_view == Some(*id) {
+                    bounds.left = client.left;
+                    bounds.right = (client.left + sidebar_width).min(client.right);
+                    let _ = view.controller.SetBounds(bounds);
+                    let _ = view.controller.SetIsVisible(sidebar_width > 0);
+                } else {
+                    bounds.left = (client.left + sidebar_width).min(client.right);
+                    let _ = view.controller.SetBounds(bounds);
+                    let _ = view.controller.SetIsVisible(*id == self.active);
+                }
             }
         }
+    }
+
+    fn tick_sidebar_animation(&mut self) {
+        let Some(start) = self.sidebar_anim_start else {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), SIDEBAR_TIMER_ID);
+            }
+            return;
+        };
+        let t = (start.elapsed().as_secs_f64() / 0.18).min(1.0);
+        let eased = 1.0 - (1.0 - t).powi(3);
+        self.sidebar_width =
+            self.sidebar_anim_from + (self.sidebar_target - self.sidebar_anim_from) * eased;
+        if t >= 1.0 {
+            self.sidebar_width = self.sidebar_target;
+            self.sidebar_anim_start = None;
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), SIDEBAR_TIMER_ID);
+            }
+        }
+        self.resize_webviews();
+    }
+
+    fn resize_sidebar_from_cursor(&mut self) {
+        if !self.sidebar_resizing {
+            return;
+        }
+        let mut point = POINT::default();
+        unsafe {
+            if GetCursorPos(&mut point).is_err() {
+                return;
+            }
+            let _ = ScreenToClient(self.hwnd, &mut point);
+        }
+        let scale = self.dpi.max(96) as f64 / 96.0;
+        let width = (point.x as f64 / scale).clamp(120.0, 480.0);
+        self.sidebar_width = width;
+        self.sidebar_preferred = width;
+        self.sidebar_target = width;
+        self.sidebar_anim_from = width;
+        self.resize_webviews();
+    }
+
+    fn finish_sidebar_resize(&mut self) {
+        if !self.sidebar_resizing {
+            return;
+        }
+        self.sidebar_resizing = false;
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        self.resize_webviews();
     }
 
     fn focus_active(&self) {
@@ -2049,6 +2181,10 @@ unsafe extern "system" fn window_proc(
         }
         WM_TIMER => {
             let timer = wparam.0;
+            if timer == SIDEBAR_TIMER_ID {
+                with_shell_hwnd(hwnd, |shell| shell.tick_sidebar_animation());
+                return LRESULT(0);
+            }
             let request = with_shell_hwnd(hwnd, |shell| {
                 let request = shell.timers.remove(&timer);
                 if request.is_some() {
@@ -2061,6 +2197,33 @@ unsafe extern "system" fn window_proc(
                 crate::windows::on_timer(request);
             }
             LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let resizing = with_shell_hwnd(hwnd, |shell| {
+                shell.resize_sidebar_from_cursor();
+                shell.sidebar_resizing
+            })
+            .unwrap_or(false);
+            if resizing {
+                LRESULT(0)
+            } else {
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            }
+        }
+        WM_LBUTTONUP => {
+            let resizing = with_shell_hwnd(hwnd, |shell| {
+                let was = shell.sidebar_resizing;
+                if was {
+                    shell.finish_sidebar_resize();
+                }
+                was
+            })
+            .unwrap_or(false);
+            if resizing {
+                LRESULT(0)
+            } else {
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            }
         }
         WM_CLOSE => {
             crate::windows::on_window_should_close(win);
@@ -2079,6 +2242,7 @@ unsafe extern "system" fn window_proc(
                 for (id, _) in std::mem::take(&mut shell.timers) {
                     let _ = KillTimer(Some(hwnd), id);
                 }
+                let _ = KillTimer(Some(hwnd), SIDEBAR_TIMER_ID);
             });
             LRESULT(0)
         }

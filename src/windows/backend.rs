@@ -118,6 +118,18 @@ pub fn tab_select(win: u64, tab: u64) {
     shell::tab_select(win, tab);
 }
 
+pub fn sidebar_attach(win: u64, tab: u64) {
+    shell::sidebar_attach(win, tab);
+}
+
+pub fn sidebar_set_open(win: u64, open: bool, animate: bool) {
+    shell::sidebar_set_open(win, open, animate);
+}
+
+pub fn sidebar_resize_start(win: u64) {
+    shell::sidebar_resize_start(win);
+}
+
 pub fn tab_set_bar_visible(win: u64, _visible: bool) {
     let _ = win;
 }

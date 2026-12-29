@@ -206,9 +206,14 @@ pub struct Window {
     notebook: gtk::Notebook,
     /// Persistent sidebar WebView (Linux): owns the workspace tree so document
     /// tabs and their previews never repaint the sidebar.
+    paned: gtk::Paned,
     sidebar: WebView,
     sidebar_ready: bool,
     sidebar_open: bool,
+    sidebar_width: f64,
+    sidebar_preferred_width: f64,
+    sidebar_animating: bool,
+    sidebar_anim_token: u64,
     /// Workspace TOCs published by document tabs, replayed to the sidebar.
     workspace_tocs: HashMap<String, Value>,
     save_button: gtk::Button,
@@ -408,18 +413,28 @@ impl Window {
         if let Ok(rgba) = gdk::RGBA::parse(sidebar_background_color(&system_theme)) {
             sidebar.set_background_color(&rgba);
         }
-        sidebar.set_size_request(260, -1);
+        sidebar.set_size_request(0, -1);
         sidebar.set_hexpand(false);
         sidebar.set_vexpand(true);
         sidebar.set_visible(true);
+        let paned = gtk::Paned::new(gtk::Orientation::Horizontal);
+        paned.style_context().add_class("doc-shell");
+        paned.set_wide_handle(true);
+        paned.set_hexpand(true);
+        paned.set_vexpand(true);
 
         let shared = Rc::new(RefCell::new(Window {
             window: window.clone(),
             _header: header.clone(),
             notebook: notebook.clone(),
+            paned: paned.clone(),
             sidebar: sidebar.clone(),
             sidebar_ready: false,
             sidebar_open: true,
+            sidebar_width: 260.0,
+            sidebar_preferred_width: 260.0,
+            sidebar_animating: false,
+            sidebar_anim_token: 0,
             workspace_tocs: HashMap::new(),
             save_button: save_button.clone(),
             theme_button: theme_button.clone(),
@@ -454,6 +469,21 @@ impl Window {
         }));
 
         Window::wire_sidebar(&shared);
+        {
+            let weak = Rc::downgrade(&shared);
+            paned.connect_notify_local(Some("position"), move |paned, _| {
+                let position = paned.position().max(0) as f64;
+                if let Some(win) = weak.upgrade() {
+                    let mut state = win.borrow_mut();
+                    if state.sidebar_open && !state.sidebar_animating {
+                        state.sidebar_width = position;
+                        if position >= 120.0 {
+                            state.sidebar_preferred_width = position;
+                        }
+                    }
+                }
+            });
+        }
 
         {
             let weak = Rc::downgrade(&shared);
@@ -608,10 +638,10 @@ impl Window {
 
         Window::create_actions(&shared);
         Window::build_menu(&shared);
-        let shell = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        shell.pack_start(&sidebar, false, false, 0);
-        shell.pack_start(&notebook, true, true, 0);
-        window.add(&shell);
+        paned.pack1(&sidebar, false, false);
+        paned.pack2(&notebook, true, false);
+        paned.set_position(260);
+        window.add(&paned);
         {
             let (view, uri) = {
                 let state = shared.borrow();
@@ -851,6 +881,109 @@ impl Window {
         }
         webview.set_zoom_level(zoom);
         webview
+    }
+
+    fn set_sidebar_open(win: &SharedWindow, open: bool, animate: bool) {
+        let (paned, sidebar, token, from, to) = {
+            let mut state = win.borrow_mut();
+            if state.sidebar_open == open {
+                return;
+            }
+            state.sidebar_open = open;
+            state.sidebar_anim_token = state.sidebar_anim_token.wrapping_add(1);
+            state.sidebar_animating = animate;
+            let from = state.sidebar_width;
+            let to = if open {
+                state.sidebar_preferred_width.max(120.0)
+            } else {
+                0.0
+            };
+            (
+                state.paned.clone(),
+                state.sidebar.clone(),
+                state.sidebar_anim_token,
+                from,
+                to,
+            )
+        };
+        let broadcast = |open: bool| {
+            let ids: Vec<u64> = win.borrow().tabs.iter().map(|tab| tab.id).collect();
+            for tab_id in ids {
+                Window::js_call_tab(
+                    win,
+                    tab_id,
+                    "setSidebarOpen",
+                    Some(json!({"open": open})),
+                );
+            }
+        };
+        if open || !animate {
+            broadcast(open);
+        }
+        if !animate {
+            let mut state = win.borrow_mut();
+            state.sidebar_width = to;
+            state.sidebar_animating = false;
+            drop(state);
+            if open {
+                sidebar.set_visible(true);
+                paned.set_position(to.round() as i32);
+            } else {
+                paned.set_position(0);
+                sidebar.set_visible(false);
+                Window::focus_active(win);
+            }
+            return;
+        }
+        if open {
+            sidebar.set_visible(true);
+            paned.set_position(from.round().max(0.0) as i32);
+        }
+        let weak = Rc::downgrade(win);
+        let start = std::time::Instant::now();
+        glib::timeout_add_local(Duration::from_millis(16), move || {
+            let Some(win) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if win.borrow().sidebar_anim_token != token {
+                return glib::ControlFlow::Break;
+            }
+            let t = (start.elapsed().as_secs_f64() / 0.18).min(1.0);
+            let eased = 1.0 - (1.0 - t).powi(3);
+            let width = from + (to - from) * eased;
+            let done = t >= 1.0;
+            let paned = {
+                let mut state = win.borrow_mut();
+                state.sidebar_width = if done { to } else { width };
+                if done {
+                    state.sidebar_animating = false;
+                }
+                state.paned.clone()
+            };
+            if done {
+                if open {
+                    paned.set_position(to.round() as i32);
+                } else {
+                    paned.set_position(0);
+                    sidebar.set_visible(false);
+                    let ids: Vec<u64> =
+                        win.borrow().tabs.iter().map(|tab| tab.id).collect();
+                    for tab_id in ids {
+                        Window::js_call_tab(
+                            &win,
+                            tab_id,
+                            "setSidebarOpen",
+                            Some(json!({"open": false})),
+                        );
+                    }
+                    Window::focus_active(&win);
+                }
+                glib::ControlFlow::Break
+            } else {
+                paned.set_position(width.round().max(0.0) as i32);
+                glib::ControlFlow::Continue
+            }
+        });
     }
 
     fn wire_sidebar(win: &SharedWindow) {
@@ -2116,6 +2249,15 @@ impl Window {
             Window::js_call_tab(win, id, "setWorkspace", Some(workspace.clone()));
         }
         Window::js_call_tab(win, SIDEBAR_ID, "setWorkspace", Some(workspace));
+        Window::js_call_tab(
+            win,
+            SIDEBAR_ID,
+            "setSidebarState",
+            Some(json!({
+                "hasDoc": has_doc,
+                "canSave": has_doc && kind != "binary",
+            })),
+        );
     }
 
     fn sync_mode_buttons(win: &SharedWindow, mode: &str) {
@@ -5273,37 +5415,7 @@ impl Window {
                     .get("open")
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
-                let changed = {
-                    let mut state = win.borrow_mut();
-                    if state.sidebar_open != open {
-                        state.sidebar_open = open;
-                        state.sidebar.set_visible(open);
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if changed {
-                    let ids: Vec<u64> = win.borrow().tabs.iter().map(|tab| tab.id).collect();
-                    for tab_id in ids {
-                        Window::js_call_tab(
-                            win,
-                            tab_id,
-                            "setSidebarOpen",
-                            Some(json!({"open": open})),
-                        );
-                    }
-                    if open {
-                        Window::js_call_tab(
-                            win,
-                            SIDEBAR_ID,
-                            "setSidebarOpen",
-                            Some(json!({"open": true})),
-                        );
-                    } else {
-                        Window::focus_active(win);
-                    }
-                }
+                Window::set_sidebar_open(win, open, true);
             }
             "workspace-toc" => {
                 if let Some(key) = payload.get("key").and_then(Value::as_str) {
@@ -5512,7 +5624,7 @@ impl Window {
     }
 
     fn send_init_sidebar(win: &SharedWindow) {
-        let (system_theme, theme, zoom, sidebar_open, workspace, tocs) = {
+        let (system_theme, theme, zoom, sidebar_open, workspace, tocs, has_doc, kind) = {
             let state = win.borrow();
             let active_index = state.notebook.current_page().map(|index| index as usize);
             let current = active_index.and_then(|index| state.tabs.get(index));
@@ -5531,6 +5643,8 @@ impl Window {
                 .iter()
                 .map(|(key, entries)| json!({"key": key, "entries": entries}))
                 .collect::<Vec<_>>();
+            let has_doc = current.map(|tab| tab.has_doc).unwrap_or(false);
+            let kind = current.map(|tab| tab.kind).unwrap_or("markdown");
             (
                 state.system_theme.clone(),
                 state.current_theme.clone(),
@@ -5538,6 +5652,8 @@ impl Window {
                 state.sidebar_open,
                 workspace,
                 tocs,
+                has_doc,
+                kind,
             )
         };
         Window::js_call_tab(
@@ -5553,7 +5669,7 @@ impl Window {
                 "recents": Vec::<Value>::new(),
                 "version": VERSION,
                 "platform": "linux",
-                "topInset": 0.0,
+                "topInset": 32.0,
                 "welcome": false,
                 "workspace": true,
                 "sidebarOnly": true,
@@ -5563,6 +5679,8 @@ impl Window {
                 "roots": workspace.get("roots").cloned().unwrap_or_else(|| json!([])),
                 "workspaceData": workspace,
                 "tocs": tocs,
+                "hasDoc": has_doc,
+                "canSave": has_doc && kind != "binary",
             })),
         );
     }

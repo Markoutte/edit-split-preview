@@ -221,6 +221,12 @@ pub fn tab_select(win: u64, tab: u64) {
     unsafe { mdv_tab_select(win, tab) }
 }
 
+pub fn sidebar_attach(_win: u64, _tab: u64) {}
+
+pub fn sidebar_set_open(_win: u64, _open: bool, _animate: bool) {}
+
+pub fn sidebar_resize_start(_win: u64) {}
+
 pub fn tab_set_bar_visible(win: u64, visible: bool) {
     unsafe { mdv_tab_set_bar_visible(win, visible as c_int) }
 }

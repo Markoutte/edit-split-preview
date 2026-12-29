@@ -362,6 +362,9 @@ function renderChrome() {
 
   const save = chromeElement('chrome-save');
   if (save) save.disabled = !chromeState.hasDoc || chromeState.kind === 'binary';
+  if (!state.sidebarOnly) {
+    updateSidebarSaveButton(chromeState.hasDoc && chromeState.kind !== 'binary');
+  }
 
   const toggle = chromeElement('chrome-tabs-toggle');
   if (toggle) {
@@ -673,8 +676,22 @@ function setupWindowResize() {
 
 function updateWindowResizeHandles() {
   const host = document.getElementById('window-resize-edges');
-  if (host) host.hidden = !!chromeState.maximized;
-  document.body.classList.toggle('window-maximized', !!chromeState.maximized);
+  const maximized = !!chromeState.maximized;
+  if (host) host.hidden = maximized;
+  document.body.classList.toggle('window-maximized', maximized);
+  if (!host) return;
+  const sidebarOnly = state.sidebarOnly === true;
+  const nativeDoc = state.nativeSidebar === true && !sidebarOnly;
+  const sidebarOpen = state.nativeSidebar === true && state.projectOpen !== false;
+  const left = host.querySelector('.window-resize-left');
+  const right = host.querySelector('.window-resize-right');
+  const bottomLeft = host.querySelector('.window-resize-bottom-left');
+  const bottomRight = host.querySelector('.window-resize-bottom-right');
+  // Internal sidebar/document boundaries must not behave like window edges.
+  if (left) left.hidden = nativeDoc && sidebarOpen;
+  if (bottomLeft) bottomLeft.hidden = nativeDoc && sidebarOpen;
+  if (right) right.hidden = sidebarOnly;
+  if (bottomRight) bottomRight.hidden = sidebarOnly;
 }
 
 /* ------------------------------------------------------------------ *
@@ -725,6 +742,7 @@ const state = {
   workspaceTocSignatures: new Map(),
   workspaceTocCollapsed: new Set(),
   pendingWorkspaceToc: null,
+  pendingPreviewHeading: null,
   workspaceRootSignature: '',
   recents: [],
   projectOpen: true,
@@ -8363,6 +8381,10 @@ async function renderPreview(force, options) {
     state.pendingPreviewScroll = null;
   } else {
     dom.previewPane.scrollTop = previousTop;
+  }
+  if (state.pendingPreviewHeading) {
+    const heading = state.pendingPreviewHeading;
+    if (scrollPreviewToHeading(heading)) state.pendingPreviewHeading = null;
   }
   if (!resetScroll && state.mode === 'split' && editor && editor.hasFocus()) {
     syncFromEditor(true);
@@ -20422,6 +20444,10 @@ const PROJECT_CHEVRON =
 const WORKSPACE_CLOSE_ICON =
   '<svg viewBox="0 0 8 8" aria-hidden="true"><path d="m1.6 1.6 4.8 4.8M6.4 1.6 1.6 6.4"/></svg>';
 
+function updateSidebarSaveButton(canSave) {
+  if (dom.workspaceSaveFile) dom.workspaceSaveFile.disabled = !canSave;
+}
+
 function applyProjectSidebar() {
   const hasProject = state.workspace || !!state.project;
   const inlineSidebar = hasProject && state.showSidebar;
@@ -20734,6 +20760,19 @@ function findWorkspaceTocEntry(entries, key) {
   return null;
 }
 
+function scrollPreviewToHeading(id) {
+  if (!id || !dom.preview) return false;
+  const target = Array.from(
+    dom.preview.querySelectorAll('h1,h2,h3,h4,h5,h6')
+  ).find((heading) => heading.id === id);
+  if (!target) return false;
+  const pane = dom.previewPane;
+  const paneRect = pane.getBoundingClientRect();
+  const rect = target.getBoundingClientRect();
+  pane.scrollTop += rect.top - paneRect.top - 16;
+  return true;
+}
+
 function navigateWorkspaceTocEntry(entry) {
   if (!entry) return;
   if (entry.kind === 'markdown' && state.kind === 'markdown') {
@@ -20745,14 +20784,18 @@ function navigateWorkspaceTocEntry(entry) {
       }
     }
     if (entry.id && dom.preview && state.mode !== 'edit') {
-      const target = Array.from(
-        dom.preview.querySelectorAll('h1,h2,h3,h4,h5,h6')
-      ).find((heading) => heading.id === entry.id);
-      if (target) {
-        const pane = dom.previewPane;
-        const paneRect = pane.getBoundingClientRect();
-        const rect = target.getBoundingClientRect();
-        pane.scrollTop += rect.top - paneRect.top - 16;
+      if (!scrollPreviewToHeading(entry.id)) {
+        state.pendingPreviewHeading = entry.id;
+        window.setTimeout(() => {
+          if (
+            state.pendingPreviewHeading === entry.id &&
+            scrollPreviewToHeading(entry.id)
+          ) {
+            state.pendingPreviewHeading = null;
+          }
+        }, 100);
+      } else {
+        state.pendingPreviewHeading = null;
       }
     }
     return;
@@ -20813,7 +20856,7 @@ function tryNavigatePendingWorkspaceToc() {
   const pending = state.pendingWorkspaceToc;
   if (!pending) return;
   const key = currentWorkspaceTocKey();
-  if (!key || key !== pending.fileKey) return;
+  if (!key || (pending.fileKey && key !== pending.fileKey)) return;
   const entry = findWorkspaceTocEntry(state.workspaceTocs.get(key), pending.entryKey);
   if (!entry) return;
   state.pendingWorkspaceToc = null;
@@ -21085,7 +21128,7 @@ function renderWorkspaceRoots(force) {
 
 function renderWorkspace() {
   if (!state.workspace || !state.showSidebar) return;
-  if (dom.projectTitle) dom.projectTitle.textContent = 'Workspace';
+  if (dom.projectTitle) dom.projectTitle.textContent = '';
   const files = Array.isArray(state.workspaceFiles) ? state.workspaceFiles : [];
   const roots = Array.isArray(state.roots) ? state.roots : [];
   if (dom.workspaceFilesSection) dom.workspaceFilesSection.hidden = files.length === 0;
@@ -21279,8 +21322,25 @@ function setupProjectSidebar() {
       native.send('open-path', { path: node.dataset.path, preview: false, text: currentText() });
     });
   }
+  if (dom.workspaceNewFile) {
+    dom.workspaceNewFile.addEventListener('click', () =>
+      native.send('command', { command: 23 })
+    );
+  }
   if (dom.workspaceOpenFile) {
     dom.workspaceOpenFile.addEventListener('click', () => native.send('open-request'));
+  }
+  if (dom.workspaceSaveFile) {
+    dom.workspaceSaveFile.addEventListener('click', () =>
+      native.send('command', { command: 3 })
+    );
+  }
+  if (dom.sidebarResize) {
+    dom.sidebarResize.addEventListener('pointerdown', (event) => {
+      if (!isWindowsPlatform()) return;
+      event.preventDefault();
+      native.send('sidebar-resize-start', {});
+    });
   }
   if (dom.workspaceOpenFolder) {
     dom.workspaceOpenFolder.addEventListener('click', () =>
@@ -21806,6 +21866,7 @@ window.mdtool = {
     if (state.nativeSidebar) state.projectOpen = data.sidebarOpen !== false;
     document.body.classList.toggle('sidebar-only', state.sidebarOnly);
     document.body.classList.toggle('no-sidebar', !state.showSidebar);
+    updateWindowResizeHandles();
     state.roots = Array.isArray(data.roots) ? data.roots.slice() : [];
     state.project =
       !state.workspace && data.project && data.project.root
@@ -21855,6 +21916,8 @@ window.mdtool = {
         }
       }
       renderProjectSidebar();
+      updateSidebarSaveButton(data.canSave === true);
+      updateWindowResizeHandles();
       return;
     }
     renderRecents(state.recents);
@@ -21929,13 +21992,24 @@ window.mdtool = {
     const key = String(data.key == null ? '' : data.key);
     const entries = state.workspaceTocs.get(currentWorkspaceTocKey()) || [];
     const entry = findWorkspaceTocEntry(entries, key);
-    if (entry) navigateWorkspaceTocEntry(entry);
+    if (entry) {
+      state.pendingWorkspaceToc = null;
+      navigateWorkspaceTocEntry(entry);
+    } else {
+      state.pendingWorkspaceToc = { fileKey: null, entryKey: key };
+    }
   },
 
   setSidebarOpen(payload) {
     const data = payload || {};
     state.projectOpen = data.open !== false;
     applyProjectSidebar();
+    updateWindowResizeHandles();
+  },
+
+  setSidebarState(payload) {
+    const data = payload || {};
+    updateSidebarSaveButton(data.canSave === true);
   },
 
   jqResult(payload) {
@@ -23027,8 +23101,11 @@ function cacheDom() {
   dom.projectCollapse = document.getElementById('project-collapse');
   dom.projectExpand = document.getElementById('project-expand');
   dom.projectRefresh = document.getElementById('project-refresh');
+  dom.workspaceNewFile = document.getElementById('workspace-new-file');
   dom.workspaceOpenFile = document.getElementById('workspace-open-file');
   dom.workspaceOpenFolder = document.getElementById('workspace-open-folder');
+  dom.workspaceSaveFile = document.getElementById('workspace-save-file');
+  dom.sidebarResize = document.getElementById('sidebar-resize');
   dom.workspaceFilesSection = document.getElementById('workspace-files-section');
   dom.workspaceFiles = document.getElementById('workspace-files');
   dom.workspaceFoldersSection = document.getElementById('workspace-folders-section');
