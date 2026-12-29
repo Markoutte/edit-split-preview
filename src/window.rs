@@ -419,7 +419,6 @@ impl Window {
         sidebar.set_visible(true);
         let paned = gtk::Paned::new(gtk::Orientation::Horizontal);
         paned.style_context().add_class("doc-shell");
-        paned.set_wide_handle(true);
         paned.set_hexpand(true);
         paned.set_vexpand(true);
 

@@ -144,12 +144,11 @@ paned.project-paned > separator {
     min-width: 1px;
 }
 paned.doc-shell > separator {
-    background-color: transparent;
-    border-left: 1px solid @GROUP_BG@;
-    min-width: 6px;
+    background-color: @ACCENT@;
+    min-width: 1px;
 }
 paned.doc-shell > separator:hover {
-    background-color: @HOVER@;
+    background-color: @ACCENT@;
 }
 box.project-sidebar {
     background-color: @BG@;
@@ -192,29 +191,34 @@ treeview.project-tree:selected {
 "#;
 
 pub fn chrome_css(theme: &str) -> String {
-    let (bg, fg, hover, active, checked, disabled, group_bg, muted) = if theme == "dark" {
-        (
-            "#0e1116",
-            "#e6edf3",
-            "rgba(255, 255, 255, 0.075)",
-            "rgba(255, 255, 255, 0.12)",
-            "rgba(255, 255, 255, 0.14)",
-            "rgba(230, 237, 243, 0.32)",
-            "rgba(255, 255, 255, 0.055)",
-            "#9aa4ae",
-        )
-    } else {
-        (
-            "#ffffff",
-            "#1b1f24",
-            "rgba(0, 0, 0, 0.055)",
-            "rgba(0, 0, 0, 0.09)",
-            "rgba(0, 0, 0, 0.10)",
-            "rgba(27, 31, 36, 0.32)",
-            "rgba(0, 0, 0, 0.035)",
-            "#57606a",
-        )
-    };
+    let (bg, fg, hover, active, checked, disabled, group_bg, muted, accent, sidebar_bg) =
+        if theme == "dark" {
+            (
+                "#0e1116",
+                "#e6edf3",
+                "rgba(255, 255, 255, 0.075)",
+                "rgba(255, 255, 255, 0.12)",
+                "rgba(255, 255, 255, 0.14)",
+                "rgba(230, 237, 243, 0.32)",
+                "rgba(255, 255, 255, 0.055)",
+                "#9aa4ae",
+                "#2f81f7",
+                "#151a21",
+            )
+        } else {
+            (
+                "#ffffff",
+                "#1b1f24",
+                "rgba(0, 0, 0, 0.055)",
+                "rgba(0, 0, 0, 0.09)",
+                "rgba(0, 0, 0, 0.10)",
+                "rgba(27, 31, 36, 0.32)",
+                "rgba(0, 0, 0, 0.035)",
+                "#57606a",
+                "#3584e4",
+                "#f7f8fa",
+            )
+        };
 
     TEMPLATE
         .replace("@BG@", bg)
@@ -225,4 +229,6 @@ pub fn chrome_css(theme: &str) -> String {
         .replace("@DISABLED@", disabled)
         .replace("@GROUP_BG@", group_bg)
         .replace("@MUTED@", muted)
+        .replace("@ACCENT@", accent)
+        .replace("@SIDEBAR_BG@", sidebar_bg)
 }
