@@ -788,6 +788,20 @@ impl App {
         }
     }
 
+    fn keep_tab(&mut self, id: u64) {
+        let changed = match self.tab_mut(id) {
+            Some(tab) if tab.preview => {
+                tab.preview = false;
+                true
+            }
+            _ => false,
+        };
+        if changed {
+            self.update_tab_label(id);
+            self.save_session();
+        }
+    }
+
     pub fn set_tab_pinned(&mut self, id: u64, pinned: bool) {
         let Some(index) = self.tab_index(id) else {
             return;
@@ -3844,6 +3858,11 @@ impl App {
                     backend::set_language(locale);
                 }
             }
+            "keep-tab" => {
+                if let Some(tab) = payload.get("tab").and_then(Value::as_u64) {
+                    self.keep_tab(tab);
+                }
+            }
             "sidebar-set" => {
                 let open = payload
                     .get("open")
@@ -3989,6 +4008,11 @@ impl App {
             "sidebar-resize-start" => {
                 if self.native_sidebar {
                     backend::sidebar_resize_start(self.win);
+                }
+            }
+            "keep-tab" => {
+                if let Some(tab) = payload.get("tab").and_then(Value::as_u64) {
+                    self.keep_tab(tab);
                 }
             }
             "open-workspace-toc" => {

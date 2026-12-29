@@ -21392,6 +21392,14 @@ function setupProjectSidebar() {
   if (dom.projectTree) {
     dom.projectTree.addEventListener('click', handleWorkspaceTreeClick);
     dom.projectTree.addEventListener('keydown', handleWorkspaceTreeKeydown);
+    dom.projectTree.addEventListener('dblclick', (event) => {
+      if (!state.workspace) return;
+      if (event.target.closest('.workspace-close')) return;
+      const fileRow = event.target.closest('.workspace-file');
+      if (!fileRow) return;
+      event.preventDefault();
+      native.send('keep-tab', { tab: Number(fileRow.dataset.tab) });
+    });
   }
   applyProjectSidebar();
 }

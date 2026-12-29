@@ -1671,6 +1671,23 @@ impl Window {
         Window::save_session(win);
     }
 
+    fn keep_tab(win: &SharedWindow, id: u64) {
+        let changed = {
+            let mut state = win.borrow_mut();
+            match state.tabs.iter_mut().find(|tab| tab.id == id) {
+                Some(tab) if tab.preview => {
+                    tab.preview = false;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if changed {
+            Window::update_tab_label(win, id);
+            Window::save_session(win);
+        }
+    }
+
     fn set_tab_pinned(win: &SharedWindow, id: u64, pinned: bool) {
         {
             let mut state = win.borrow_mut();
@@ -5520,6 +5537,11 @@ impl Window {
                             );
                         }
                     });
+                }
+            }
+            "keep-tab" => {
+                if let Some(tab) = payload.get("tab").and_then(Value::as_u64) {
+                    Window::keep_tab(win, tab);
                 }
             }
             "close-root" => {
