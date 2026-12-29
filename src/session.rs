@@ -41,6 +41,8 @@ pub struct Session {
     /// One entry per path. Untitled documents store their kind here because
     /// the temporary draft file has no extension to infer it from.
     pub kinds: Vec<Option<String>>,
+    /// One entry per path: the view mode remembered for that document.
+    pub modes: Vec<Option<String>>,
     /// Native window frame in screen coordinates `[x, y, width, height]`.
     /// None for a new window or a session written by an older build.
     pub frame: Option<[f64; 4]>,
@@ -114,6 +116,11 @@ fn parse_session(value: &Value) -> Session {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let mode_values = value
+        .get("modes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     let root_values = value
         .get("roots")
         .and_then(Value::as_array)
@@ -145,6 +152,13 @@ fn parse_session(value: &Value) -> Session {
             kind_values
                 .get(index)
                 .and_then(Value::as_str)
+                .map(str::to_string),
+        );
+        session.modes.push(
+            mode_values
+                .get(index)
+                .and_then(Value::as_str)
+                .filter(|mode| matches!(*mode, "edit" | "split" | "preview"))
                 .map(str::to_string),
         );
         if session.paths.len() >= MAX_SESSION_TABS {
@@ -222,7 +236,7 @@ pub fn save(paths: &[PathBuf], active: usize, pinned: &[bool], kinds: &[Option<S
     let Some(path) = store_path() else {
         return;
     };
-    save_to(&path, paths, active, pinned, kinds, &[]);
+    save_to(&path, paths, active, pinned, kinds, &[], &[]);
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -237,7 +251,7 @@ pub fn save_workspace(
     let Some(path) = store_path() else {
         return;
     };
-    save_to(&path, paths, active, pinned, kinds, roots);
+    save_to(&path, paths, active, pinned, kinds, &[], roots);
 }
 
 /// Persist all windows. The top-level fields mirror the first window so older
@@ -279,6 +293,7 @@ fn workspace_payload(session: &Session) -> Value {
         session.active,
         &session.pinned,
         &session.kinds,
+        &session.modes,
         &session.roots,
         session.frame,
     )
@@ -291,12 +306,13 @@ fn save_to(
     active: usize,
     pinned: &[bool],
     kinds: &[Option<String>],
+    modes: &[Option<String>],
     roots: &[PathBuf],
 ) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let payload = workspace_payload_from(paths, active, pinned, kinds, roots, None);
+    let payload = workspace_payload_from(paths, active, pinned, kinds, modes, roots, None);
     let Ok(text) = serde_json::to_string_pretty(&payload) else {
         return;
     };
@@ -308,6 +324,7 @@ fn workspace_payload_from(
     active: usize,
     pinned: &[bool],
     kinds: &[Option<String>],
+    modes: &[Option<String>],
     roots: &[PathBuf],
     frame: Option<[f64; 4]>,
 ) -> Value {
@@ -315,6 +332,7 @@ fn workspace_payload_from(
     let mut kept = Vec::new();
     let mut kept_pinned = Vec::new();
     let mut kept_kinds = Vec::new();
+    let mut kept_modes = Vec::new();
     let mut saved_active = 0;
     let mut active_mapped = false;
     for (index, path) in paths.iter().enumerate() {
@@ -328,6 +346,7 @@ fn workspace_payload_from(
         kept.push(path.clone());
         kept_pinned.push(pinned.get(index).copied().unwrap_or(false));
         kept_kinds.push(kinds.get(index).cloned().flatten());
+        kept_modes.push(modes.get(index).cloned().flatten());
         if kept.len() >= MAX_SESSION_TABS {
             break;
         }
@@ -357,6 +376,7 @@ fn workspace_payload_from(
             .collect::<Vec<_>>(),
         "pinned": kept_pinned,
         "kinds": kept_kinds,
+        "modes": kept_modes,
         "frame": session_frame,
     })
 }
@@ -386,6 +406,7 @@ mod tests {
                 None,
                 Some("html".to_string()),
             ],
+            &[Some("preview".to_string()), None, Some("edit".to_string()), None],
             &[dir.path().to_path_buf()],
         );
         let restored = load_from(&store);
@@ -394,6 +415,10 @@ mod tests {
         assert_eq!(restored.roots, vec![dir.path().to_path_buf()]);
         assert_eq!(restored.pinned, vec![true, false]);
         assert_eq!(restored.kinds, vec![Some("markdown".to_string()), None]);
+        assert_eq!(
+            restored.modes,
+            vec![Some("preview".to_string()), Some("edit".to_string())]
+        );
     }
 
     #[test]
@@ -416,6 +441,7 @@ mod tests {
                 roots: vec![],
                 pinned: vec![true],
                 kinds: vec![None],
+                modes: vec![Some("split".to_string())],
                 frame: None,
             },
             Session {
@@ -424,6 +450,7 @@ mod tests {
                 roots: vec![root.clone()],
                 pinned: vec![false, true],
                 kinds: vec![None, None],
+                modes: vec![Some("edit".to_string()), Some("preview".to_string())],
                 frame: Some([120.0, 140.0, 900.0, 700.0]),
             },
         ];
@@ -448,7 +475,7 @@ mod tests {
         fs::write(&first, "# first").unwrap();
         let store = dir.path().join("session.json");
 
-        save_to(&store, &[first], 4, &[false], &[None], &[]);
+        save_to(&store, &[first], 4, &[false], &[None], &[], &[]);
         let restored = load_from(&store);
         assert_eq!(restored.paths.len(), 1);
         assert_eq!(restored.active, 0);

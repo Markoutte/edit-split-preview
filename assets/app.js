@@ -22666,7 +22666,9 @@ window.mdtool = {
   },
 
   setViewMode(payload) {
-    if (payload && payload.mode) applyMode(payload.mode, { notify: false });
+    if (payload && payload.mode) {
+      applyMode(payload.mode, { persist: false, notify: false });
+    }
   },
 
   toggleTheme() {
@@ -23409,8 +23411,8 @@ function boot() {
     handleViewportResize();
   });
 
-  sendUiState();
-  sendZoomState();
+  // The native shell sends the initial mode/state in init(); do not publish
+  // boot-time defaults before that or they can overwrite restored tab modes.
 
   // If the native shell never calls init (for example a broken bridge), do not
   // leave the window permanently blank. Normal startup clears this timer when

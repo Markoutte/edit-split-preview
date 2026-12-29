@@ -170,6 +170,9 @@ struct Tab {
     draft_path: Option<PathBuf>,
     untitled_kind: &'static str,
     kind: &'static str,
+    /// View mode remembered for this document. A new document inherits the
+    /// mode of the previously active one.
+    mode: String,
     language: &'static str,
     encoding: String,
     /// True for the single "preview" tab in a folder window: a new single-click
@@ -660,6 +663,12 @@ impl Window {
                     pending_doc_for_path(path)
                 };
                 let id = Window::add_tab(&shared, Some(pending), false, false);
+                let restored_mode = restored
+                    .modes
+                    .get(index)
+                    .and_then(|mode| mode.as_deref())
+                    .filter(|mode| matches!(*mode, "edit" | "split" | "preview"))
+                    .map(str::to_string);
                 if files::is_draft_path(path) {
                     let kind = restored
                         .kinds
@@ -671,6 +680,12 @@ impl Window {
                     {
                         tab.kind = kind;
                         tab.untitled_kind = kind;
+                    }
+                }
+                if let Some(mode) = restored_mode {
+                    if let Some(tab) = shared.borrow_mut().tabs.iter_mut().find(|tab| tab.id == id)
+                    {
+                        tab.mode = mode;
                     }
                 }
             }
@@ -709,8 +724,10 @@ impl Window {
             notebook.set_current_page(Some(page as u32));
         }
 
+        let active_mode = Window::active_tab_mode(&shared);
+        shared.borrow_mut().mode = active_mode.clone();
         Window::apply_chrome_theme(&shared);
-        Window::sync_mode_buttons(&shared, "split");
+        Window::sync_mode_buttons(&shared, &active_mode);
         Window::update_title(&shared);
         Window::update_chrome_state(&shared);
         Window::sync_theme_button(&shared, &shared.borrow().current_theme.clone());
@@ -757,6 +774,10 @@ impl Window {
                 }
             })
             .collect::<Vec<_>>();
+        let modes = documents
+            .iter()
+            .map(|tab| Some(tab.mode.clone()))
+            .collect::<Vec<_>>();
         let frame = if state.geometry.width > 0 && state.geometry.height > 0 {
             Some([
                 0.0,
@@ -773,6 +794,7 @@ impl Window {
             roots: state.roots.clone(),
             pinned,
             kinds,
+            modes,
             frame,
         }
     }
@@ -1178,6 +1200,15 @@ impl Window {
             state.next_tab_id += 1;
             id
         };
+        let inherited_mode = {
+            let state = win.borrow();
+            let active_index = state.notebook.current_page().map(|index| index as usize);
+            active_index
+                .and_then(|index| state.tabs.get(index))
+                .map(|tab| tab.mode.clone())
+                .or_else(|| state.tabs.last().map(|tab| tab.mode.clone()))
+                .unwrap_or_else(|| state.mode.clone())
+        };
         let (label, title_label, pin_icon, close_button) = Window::build_tab_label(win, id);
         let (path, draft_path, has_doc, pending, untitled_kind, kind, language) = match pending {
             Some(PendingDoc::Path(path)) => {
@@ -1248,6 +1279,7 @@ impl Window {
                 draft_path,
                 untitled_kind,
                 kind,
+                mode: inherited_mode,
                 language,
                 encoding: "utf-8".to_string(),
                 preview,
@@ -1718,8 +1750,16 @@ impl Window {
     }
 
     fn on_tab_activated(win: &SharedWindow) {
-        let mode = win.borrow().mode.clone();
-        let theme = win.borrow().current_theme.clone();
+        let (mode, theme) = {
+            let state = win.borrow();
+            let active_index = state.notebook.current_page().map(|index| index as usize);
+            let mode = active_index
+                .and_then(|index| state.tabs.get(index))
+                .map(|tab| tab.mode.clone())
+                .unwrap_or_else(|| state.mode.clone());
+            (mode, state.current_theme.clone())
+        };
+        win.borrow_mut().mode = mode.clone();
         Window::update_title(win);
         Window::update_chrome_state(win);
         Window::sync_mode_buttons(win, &mode);
@@ -2292,7 +2332,11 @@ impl Window {
                 "active": active_id,
                 "activePath": active_path,
             });
-            let ids = state.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>();
+            let ids = state
+                .tabs
+                .iter()
+                .map(|tab| (tab.id, tab.mode.clone()))
+                .collect::<Vec<_>>();
             (
                 state.mode.clone(),
                 state.current_theme.clone(),
@@ -2321,8 +2365,12 @@ impl Window {
             "maximized": maximized,
         });
         let _ = active_id;
-        for id in ids {
-            Window::js_call_tab(win, id, "setUiState", Some(payload.clone()));
+        for (id, tab_mode) in ids {
+            let mut tab_payload = payload.clone();
+            if let Some(object) = tab_payload.as_object_mut() {
+                object.insert("mode".to_string(), json!(tab_mode));
+            }
+            Window::js_call_tab(win, id, "setUiState", Some(tab_payload));
             Window::js_call_tab(win, id, "setWorkspace", Some(workspace.clone()));
         }
         Window::js_call_tab(win, SIDEBAR_ID, "setWorkspace", Some(workspace));
@@ -2404,17 +2452,55 @@ impl Window {
         Window::apply_chrome_theme(win);
     }
 
+    fn active_tab_mode(win: &SharedWindow) -> String {
+        let state = win.borrow();
+        let active_index = state.notebook.current_page().map(|index| index as usize);
+        active_index
+            .and_then(|index| state.tabs.get(index))
+            .map(|tab| tab.mode.clone())
+            .unwrap_or_else(|| state.mode.clone())
+    }
+
+    fn set_tab_mode(win: &SharedWindow, id: u64, mode: &str) {
+        let mode = match mode {
+            "edit" | "split" | "preview" => mode,
+            _ => "split",
+        };
+        let active = Window::active_id(win) == Some(id);
+        let changed = {
+            let mut state = win.borrow_mut();
+            match state.tabs.iter_mut().find(|tab| tab.id == id) {
+                Some(tab) if tab.mode != mode => {
+                    tab.mode = mode.to_string();
+                    if active {
+                        state.mode = mode.to_string();
+                    }
+                    true
+                }
+                _ => false,
+            }
+        };
+        if changed {
+            Window::js_call_tab(win, id, "setViewMode", Some(json!({"mode": mode})));
+            if active {
+                Window::sync_mode_buttons(win, mode);
+                Window::sync_shell_ui(win);
+                Window::save_session(win);
+            }
+        }
+    }
+
     fn apply_view_mode(win: &SharedWindow, mode: &str) {
         let mode = match mode {
             "edit" | "split" | "preview" => mode,
             _ => "split",
         };
+        let active = Window::active_id(win);
+        if let Some(id) = active {
+            Window::set_tab_mode(win, id, mode);
+        }
         win.borrow_mut().mode = mode.to_string();
         Window::sync_mode_buttons(win, mode);
-        let ids: Vec<u64> = win.borrow().tabs.iter().map(|tab| tab.id).collect();
-        for id in ids {
-            Window::js_call_tab(win, id, "setViewMode", Some(json!({"mode": mode})));
-        }
         Window::sync_shell_ui(win);
     }
 
@@ -2429,24 +2515,37 @@ impl Window {
         if active != Some(source) {
             return;
         }
+        let ready = win
+            .borrow()
+            .tabs
+            .iter()
+            .find(|tab| tab.id == source)
+            .map(|tab| tab.ready)
+            .unwrap_or(false);
+        if !ready {
+            return;
+        }
 
         if let Some(mode) = mode {
             if ["edit", "split", "preview"].contains(&mode) {
-                let changed = win.borrow().mode != mode;
-                win.borrow_mut().mode = mode.to_string();
+                let changed = {
+                    let mut state = win.borrow_mut();
+                    let changed = state.mode != mode
+                        || state
+                            .tabs
+                            .iter()
+                            .find(|tab| tab.id == source)
+                            .map(|tab| tab.mode != mode)
+                            .unwrap_or(false);
+                    state.mode = mode.to_string();
+                    if let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == source) {
+                        tab.mode = mode.to_string();
+                    }
+                    changed
+                };
                 Window::sync_mode_buttons(win, mode);
                 if changed {
-                    let ids: Vec<u64> = win.borrow().tabs.iter().map(|tab| tab.id).collect();
-                    for id in ids {
-                        if id != source {
-                            Window::js_call_tab(
-                                win,
-                                id,
-                                "setViewMode",
-                                Some(json!({"mode": mode})),
-                            );
-                        }
-                    }
+                    Window::save_session(win);
                 }
             }
         }
@@ -3160,6 +3259,8 @@ impl Window {
                 .find(|tab| tab.preview)
                 .map(|tab| tab.id);
             if let Some(id) = preview_tab {
+                let inherited_mode = Window::active_tab_mode(win);
+                Window::set_tab_mode(win, id, &inherited_mode);
                 let index = win
                     .borrow()
                     .tabs
@@ -3180,6 +3281,8 @@ impl Window {
                 .find(|tab| !tab.has_doc && tab.path.is_none() && !tab.pinned)
                 .map(|tab| tab.id);
             if let Some(id) = welcome_tab {
+                let inherited_mode = Window::active_tab_mode(win);
+                Window::set_tab_mode(win, id, &inherited_mode);
                 let index = win
                     .borrow()
                     .tabs
@@ -5664,15 +5767,14 @@ impl Window {
     fn send_init_tab(win: &SharedWindow, id: u64) {
         let (system_theme, mode, theme, zoom, recents, welcome, roots, sidebar_open) = {
             let state = win.borrow();
-            let welcome = state
-                .tabs
-                .iter()
-                .find(|tab| tab.id == id)
+            let tab = state.tabs.iter().find(|tab| tab.id == id);
+            let welcome = tab
                 .map(|tab| !tab.has_doc && tab.path.is_none())
                 .unwrap_or(false);
             (
                 state.system_theme.clone(),
-                state.mode.clone(),
+                tab.map(|tab| tab.mode.clone())
+                    .unwrap_or_else(|| state.mode.clone()),
                 state.current_theme.clone(),
                 state.zoom,
                 Window::recent_files(),

@@ -130,6 +130,7 @@ struct Tab {
     draft_path: Option<PathBuf>,
     untitled_kind: &'static str,
     kind: &'static str,
+    mode: String,
     language: &'static str,
     encoding: String,
     preview: bool,
@@ -629,6 +630,10 @@ impl App {
         let id = self.next_tab;
         self.next_tab += 1;
 
+        let inherited_mode = self
+            .active_tab()
+            .map(|tab| tab.mode.clone())
+            .unwrap_or_else(|| self.mode.clone());
         let (path, draft_path, has_doc, pending, untitled_kind, kind, language) = match pending {
             Some(PendingDoc::Path(path)) => {
                 let kind = files::document_kind(Some(&path));
@@ -692,6 +697,7 @@ impl App {
             draft_path,
             untitled_kind,
             kind,
+            mode: inherited_mode,
             language,
             encoding: "utf-8".to_string(),
             preview,
@@ -731,6 +737,15 @@ impl App {
             return;
         }
         self.active = id;
+        let mode = self
+            .tab(id)
+            .map(|tab| tab.mode.clone())
+            .unwrap_or_else(|| self.mode.clone());
+        self.mode = mode.clone();
+        backend::window_sync_mode(self.win, &mode);
+        if self.view_ready {
+            self.js_call(id, "setViewMode", Some(json!({"mode": mode})));
+        }
         self.update_title();
         self.update_chrome();
         self.sync_project_tabs();
@@ -1699,6 +1714,13 @@ impl App {
 
         if preview {
             if let Some(id) = self.tabs.iter().find(|tab| tab.preview).map(|tab| tab.id) {
+                let inherited_mode = self
+                    .active_tab()
+                    .map(|tab| tab.mode.clone())
+                    .unwrap_or_else(|| self.mode.clone());
+                if let Some(tab) = self.tab_mut(id) {
+                    tab.mode = inherited_mode;
+                }
                 self.select_tab(id);
                 self.assign_document_or_prompt(id, path, kind);
                 return;
@@ -1823,6 +1845,12 @@ impl App {
             return;
         }
         for (index, path) in restored.paths.iter().enumerate() {
+            let restored_mode = restored
+                .modes
+                .get(index)
+                .and_then(|mode| mode.as_deref())
+                .filter(|mode| matches!(*mode, "edit" | "split" | "preview"))
+                .map(str::to_string);
             if files::is_draft_path(path) {
                 let id = self.add_tab(Some(PendingDoc::DraftPath(path.clone())), true, false);
                 let kind = restored
@@ -1834,9 +1862,21 @@ impl App {
                 if let Some(tab) = self.tab_mut(id) {
                     tab.kind = kind;
                     tab.untitled_kind = kind;
+                    if let Some(mode) = restored_mode {
+                        tab.mode = mode;
+                    }
                 }
             } else {
                 self.open_path(path.clone());
+                if let Some(mode) = restored_mode {
+                    if let Some(tab) = self
+                        .tabs
+                        .iter_mut()
+                        .find(|tab| tab.path.as_deref() == Some(path.as_path()))
+                    {
+                        tab.mode = mode;
+                    }
+                }
             }
         }
         let active_path = restored.paths.get(restored.active).cloned();
@@ -1858,6 +1898,10 @@ impl App {
             })
             .or_else(|| self.tabs.first().map(|tab| tab.id));
         if let Some(id) = active_id {
+            if let Some(mode) = self.tab(id).map(|tab| tab.mode.clone()) {
+                self.mode = mode.clone();
+                backend::window_sync_mode(self.win, &mode);
+            }
             self.select_tab(id);
         }
     }
@@ -1898,12 +1942,19 @@ impl App {
                 }
             })
             .collect::<Vec<_>>();
+        let modes = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.path.is_some() || tab.draft_path.is_some())
+            .map(|tab| Some(tab.mode.clone()))
+            .collect::<Vec<_>>();
         session::Session {
             paths,
             active,
             roots: self.roots.clone(),
             pinned,
             kinds,
+            modes,
             frame: backend::window_frame(self.win),
         }
     }
@@ -3466,12 +3517,18 @@ impl App {
             "edit" | "split" | "preview" => mode,
             _ => "split",
         };
+        if self.active != 0 {
+            if let Some(tab) = self.tab_mut(self.active) {
+                tab.mode = mode.to_string();
+            }
+        }
         self.mode = mode.to_string();
         backend::window_sync_mode(self.win, mode);
         if source.is_none() {
             self.js_call_active("setViewMode", Some(json!({"mode": mode})));
         }
         self.sync_shell_ui();
+        self.save_session();
     }
 
     fn apply_theme(&mut self, theme: &str, source: Option<u64>) {
@@ -3528,16 +3585,25 @@ impl App {
         theme: Option<&str>,
         has_doc: Option<bool>,
     ) {
-        if self.active != source {
+        if !self.view_ready || self.active != source {
             return;
         }
 
         if let Some(mode) = mode {
             if ["edit", "split", "preview"].contains(&mode) {
-                if self.mode != mode {
-                    self.apply_view_mode(mode, Some(source));
-                } else {
-                    backend::window_sync_mode(self.win, mode);
+                let changed = self.mode != mode
+                    || self
+                        .tab(source)
+                        .map(|tab| tab.mode != mode)
+                        .unwrap_or(false);
+                if let Some(tab) = self.tab_mut(source) {
+                    tab.mode = mode.to_string();
+                }
+                self.mode = mode.to_string();
+                backend::window_sync_mode(self.win, mode);
+                if changed {
+                    self.sync_shell_ui();
+                    self.save_session();
                 }
             }
         }
@@ -4215,6 +4281,10 @@ impl App {
             .tab(id)
             .map(|tab| !tab.has_doc && tab.path.is_none())
             .unwrap_or(false);
+        let mode = self
+            .tab(id)
+            .map(|tab| tab.mode.clone())
+            .unwrap_or_else(|| self.mode.clone());
         let roots: Vec<Value> = self
             .roots
             .iter()
@@ -4230,7 +4300,7 @@ impl App {
             .collect();
         let payload = json!({
             "systemTheme": self.system_theme,
-            "mode": self.mode,
+            "mode": mode,
             "theme": self.theme,
             "zoom": self.zoom,
             "cwdHref": files::cwd_uri(),
