@@ -542,8 +542,16 @@ function setupChrome() {
       native.send('command', { command: modeCommand(modeButton.dataset.mode) });
       return;
     }
-    if (event.target.closest('[data-menu]')) {
-      native.send('window', { action: 'menu' });
+    const menuButton = event.target.closest('[data-menu]');
+    if (menuButton) {
+      const rect = menuButton.getBoundingClientRect();
+      native.send('window', {
+        action: 'menu',
+        x: Math.round(rect.left + rect.width / 2),
+        y: Math.round(rect.bottom),
+        screenX: event.screenX,
+        screenY: event.screenY,
+      });
       return;
     }
     const commandButton = event.target.closest('[data-command]');
@@ -559,18 +567,50 @@ function setupChrome() {
 
   // Dragging the window is a native move loop started by the shell. Empty
   // header space and the tab strip are draggable; controls and tabs are not.
+  // Delay the native move until the pointer actually moves so a double-click
+  // on the titlebar can still toggle maximize.
   const interactive = 'button, [role="button"], .chrome-tab, .chrome-mode, input';
+  let chromeDrag = null;
   chrome.addEventListener('mousedown', (event) => {
     if (event.button !== 0) return;
     if (event.target.closest(interactive)) return;
     if (!event.target.closest('.chrome-row')) return;
+    if (isMacPlatform()) {
+      event.preventDefault();
+      native.send('window', {
+        action: 'drag',
+        button: event.button,
+        screenX: event.screenX,
+        screenY: event.screenY,
+      });
+      return;
+    }
+    chromeDrag = { button: event.button, x: event.screenX, y: event.screenY };
+  });
+  window.addEventListener('mousemove', (event) => {
+    if (!chromeDrag) return;
+    if ((event.buttons & 1) === 0) {
+      chromeDrag = null;
+      return;
+    }
+    if (
+      Math.abs(event.screenX - chromeDrag.x) < 4 &&
+      Math.abs(event.screenY - chromeDrag.y) < 4
+    ) {
+      return;
+    }
+    const drag = chromeDrag;
+    chromeDrag = null;
     event.preventDefault();
     native.send('window', {
       action: 'drag',
-      button: event.button,
+      button: drag.button,
       screenX: event.screenX,
       screenY: event.screenY,
     });
+  });
+  window.addEventListener('mouseup', () => {
+    chromeDrag = null;
   });
 
   chrome.addEventListener('dblclick', (event) => {

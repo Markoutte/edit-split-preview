@@ -1872,6 +1872,8 @@ impl Window {
         add_separator();
         add_item(crate::i18n::tr("About ESP"), "about");
         menu.show_all();
+        let window = win.borrow().window.clone();
+        menu.set_attach_widget(Some(&window));
 
         win.borrow_mut().menu = Some(menu);
     }
@@ -1958,7 +1960,7 @@ impl Window {
         win.borrow().window.close();
     }
 
-    fn handle_window_action(win: &SharedWindow, payload: &Value) {
+    fn handle_window_action(win: &SharedWindow, id: u64, payload: &Value) {
         let action = payload.get("action").and_then(Value::as_str).unwrap_or("");
         let window = win.borrow().window.clone();
         match action {
@@ -1972,8 +1974,46 @@ impl Window {
             }
             "close" => Window::action_close(win),
             "menu" => {
-                if let Some(menu) = win.borrow().menu.clone() {
-                    menu.popup_at_pointer(None);
+                let menu = win.borrow().menu.clone();
+                let webview = {
+                    let state = win.borrow();
+                    state
+                        .tabs
+                        .iter()
+                        .find(|tab| tab.id == id)
+                        .map(|tab| tab.webview.clone())
+                        .or_else(|| {
+                            state
+                                .notebook
+                                .current_page()
+                                .and_then(|index| state.tabs.get(index as usize))
+                                .map(|tab| tab.webview.clone())
+                        })
+                };
+                if let Some(menu) = menu {
+                    let x = payload.get("x").and_then(Value::as_f64).unwrap_or(-1.0) as i32;
+                    let y = payload.get("y").and_then(Value::as_f64).unwrap_or(-1.0) as i32;
+                    let mut shown = false;
+                    if let (Some(view), Some(gdk_window), true) = (
+                        webview.as_ref(),
+                        window.window(),
+                        x >= 0 && y >= 0,
+                    ) {
+                        if let Some((wx, wy)) = view.translate_coordinates(&window, x, y) {
+                            let rect = gdk::Rectangle::new(wx.max(0), wy.max(0), 1, 1);
+                            menu.popup_at_rect(
+                                &gdk_window,
+                                &rect,
+                                gdk::Gravity::NorthWest,
+                                gdk::Gravity::NorthWest,
+                                None,
+                            );
+                            shown = true;
+                        }
+                    }
+                    if !shown {
+                        menu.popup_at_pointer(None);
+                    }
                 }
             }
             "drag" => {
@@ -5178,7 +5218,7 @@ impl Window {
         }
 
         match kind {
-            "window" => Window::handle_window_action(win, &payload),
+            "window" => Window::handle_window_action(win, id, &payload),
             "recents-request" => {
                 Window::js_call_tab(
                     win,
