@@ -343,7 +343,7 @@ body.sidebar-only .project-sidebar.collapsed {
 }
 html[data-platform="windows"] body.sidebar-only .project-sidebar,
 html[data-platform="windows"] body.sidebar-only .project-sidebar.collapsed {
-  border-right: 1px solid var(--accent);
+  border-right: 1px solid var(--border);
 }
 body.sidebar-only .project-expand-btn {
   display: none !important;

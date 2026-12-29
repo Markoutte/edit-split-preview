@@ -144,11 +144,11 @@ paned.project-paned > separator {
     min-width: 1px;
 }
 paned.doc-shell > separator {
-    background-color: @ACCENT@;
+    background-color: @GROUP_BG@;
     min-width: 1px;
 }
 paned.doc-shell > separator:hover {
-    background-color: @ACCENT@;
+    background-color: @GROUP_BG@;
 }
 box.project-sidebar {
     background-color: @BG@;
