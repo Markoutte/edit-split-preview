@@ -565,7 +565,8 @@ html[data-platform="windows"] body.sidebar-only .sidebar-resize {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.workspace-close {
+.workspace-close,
+.workspace-refresh {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -583,12 +584,18 @@ html[data-platform="windows"] body.sidebar-only .sidebar-resize {
   cursor: pointer;
 }
 .project-row:hover > .workspace-close,
+.project-row:hover > .workspace-refresh,
 .project-row:focus-within > .workspace-close,
-.workspace-close:focus-visible {
+.project-row:focus-within > .workspace-refresh,
+.workspace-close:focus-visible,
+.workspace-refresh:focus-visible {
   opacity: 1;
   pointer-events: auto;
 }
-.workspace-close:hover {
+.workspace-root-row > .workspace-refresh { margin-left: auto; }
+.workspace-root-row > .workspace-close { margin-left: 0; }
+.workspace-close:hover,
+.workspace-refresh:hover {
   background: var(--bg-hover);
   color: var(--text);
 }
@@ -600,13 +607,23 @@ html[data-platform="windows"] body.sidebar-only .sidebar-resize {
   stroke-width: 1.3;
   stroke-linecap: round;
 }
+.workspace-refresh svg {
+  width: 11px;
+  height: 11px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 .workspace-empty {
   padding: 12px 10px;
   color: var(--text-faint);
   font-size: 11.5px;
 }
 @media (hover: none) {
-  .workspace-close { opacity: 0.65; pointer-events: auto; }
+  .workspace-close,
+  .workspace-refresh { opacity: 0.65; pointer-events: auto; }
 }
 .project-expand-btn {
   position: absolute;

@@ -3959,7 +3959,9 @@ impl Window {
                     .and_then(|tab| tab.path.as_ref())
                     .and_then(|current| current.extension().map(|ext| ext.to_os_string()))
                     .unwrap_or_else(|| OsString::from(files::default_extension(untitled_kind)));
-                path.set_extension(extension);
+                if !extension.is_empty() {
+                    path.set_extension(extension);
+                }
             }
             Window::write_and_finish(&win, id, &path, &text, rev, autosave, then.take());
         });

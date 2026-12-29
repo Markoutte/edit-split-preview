@@ -20485,6 +20485,8 @@ const PROJECT_CHEVRON =
   '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="m3.5 2.2 3.2 2.8-3.2 2.8"/></svg>';
 const WORKSPACE_CLOSE_ICON =
   '<svg viewBox="0 0 8 8" aria-hidden="true"><path d="m1.6 1.6 4.8 4.8M6.4 1.6 1.6 6.4"/></svg>';
+const WORKSPACE_REFRESH_ICON =
+  '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M9.6 5A3.7 3.7 0 1 0 9 8.2"/><path d="M9.8 2.4V5H7.2"/></svg>';
 
 function updateSidebarSaveButton(canSave) {
   if (dom.workspaceSaveFile) dom.workspaceSaveFile.disabled = !canSave;
@@ -20605,6 +20607,16 @@ function workspaceCloseButton(label) {
   close.setAttribute('aria-label', `Close ${label}`);
   close.innerHTML = WORKSPACE_CLOSE_ICON;
   return close;
+}
+
+function workspaceRefreshButton(label) {
+  const refresh = document.createElement('button');
+  refresh.type = 'button';
+  refresh.className = 'workspace-refresh';
+  refresh.title = `Refresh ${label}`;
+  refresh.setAttribute('aria-label', `Refresh ${label}`);
+  refresh.innerHTML = WORKSPACE_REFRESH_ICON;
+  return refresh;
 }
 
 function workspaceFileKey(file) {
@@ -21060,6 +21072,49 @@ function renderWorkspaceFiles() {
   updateWorkspaceActive();
 }
 
+function restoreWorkspaceOpenFolders(container, depth, openPaths) {
+  for (const child of Array.from(container.children)) {
+    if (!child.classList || !child.classList.contains('project-node')) continue;
+    if (child.dataset.dir !== '1' || !openPaths.has(child.dataset.path)) continue;
+    child.classList.add('open');
+    const row = child.querySelector(':scope > .project-row');
+    if (row) row.setAttribute('aria-expanded', 'true');
+    const children = child.querySelector(':scope > .project-children');
+    if (!children) continue;
+    child.dataset.loaded = '1';
+    children.textContent = '';
+    const loading = document.createElement('li');
+    loading.className = 'project-empty';
+    loading.textContent = 'Loading…';
+    children.appendChild(loading);
+    requestProjectDir(child.dataset.path, (entries) => {
+      renderProjectEntries(children, entries, depth + 1);
+      restoreWorkspaceOpenFolders(children, depth + 1, openPaths);
+      updateWorkspaceActive();
+    });
+  }
+}
+
+function refreshWorkspaceRoot(node) {
+  const children = node.querySelector('.workspace-root-children');
+  if (!children) return;
+  const openPaths = new Set();
+  children.querySelectorAll('.project-node.open').forEach((child) => {
+    if (child.dataset.path) openPaths.add(child.dataset.path);
+  });
+  node.dataset.loaded = '1';
+  children.textContent = '';
+  const loading = document.createElement('li');
+  loading.className = 'project-empty';
+  loading.textContent = 'Loading…';
+  children.appendChild(loading);
+  requestProjectDir(node.dataset.path, (entries) => {
+    renderProjectEntries(children, entries, 1);
+    restoreWorkspaceOpenFolders(children, 1, openPaths);
+    updateWorkspaceActive();
+  });
+}
+
 function loadWorkspaceRootChildren(node) {
   if (node.dataset.loaded === '1') return;
   const children = node.querySelector('.workspace-root-children');
@@ -21107,6 +21162,7 @@ function workspaceRootElement(root) {
     chevron,
     icon,
     name,
+    workspaceRefreshButton(root.name || 'folder'),
     workspaceCloseButton(root.name || 'folder')
   );
   const children = document.createElement('ul');
@@ -21183,6 +21239,15 @@ function renderWorkspace() {
 
 function handleWorkspaceTreeClick(event) {
   if (!state.workspace) return;
+  const refresh = event.target.closest('.workspace-refresh');
+  if (refresh) {
+    event.preventDefault();
+    event.stopPropagation();
+    const rootRow = refresh.closest('.workspace-root-row');
+    const node = rootRow && rootRow.parentElement;
+    if (node) refreshWorkspaceRoot(node);
+    return;
+  }
   const close = event.target.closest('.workspace-close');
   if (close) {
     event.preventDefault();
@@ -21280,7 +21345,7 @@ function handleWorkspaceTreeKeydown(event) {
   if (!state.workspace) return;
   if (event.key !== 'Enter' && event.key !== ' ') return;
   const target = event.target;
-  if (target.closest('.workspace-close')) return;
+  if (target.closest('.workspace-close, .workspace-refresh')) return;
   const tocRow = target.closest('.workspace-toc-row');
   if (tocRow) {
     event.preventDefault();
@@ -21366,16 +21431,11 @@ function setupProjectSidebar() {
   }
   if (dom.workspaceNewFile) {
     dom.workspaceNewFile.addEventListener('click', () =>
-      native.send('command', { command: 23 })
+      native.send('new-request', { kind: 'text' })
     );
   }
   if (dom.workspaceOpenFile) {
     dom.workspaceOpenFile.addEventListener('click', () => native.send('open-request'));
-  }
-  if (dom.workspaceSaveFile) {
-    dom.workspaceSaveFile.addEventListener('click', () =>
-      native.send('command', { command: 3 })
-    );
   }
   if (dom.sidebarResize) {
     dom.sidebarResize.addEventListener('pointerdown', (event) => {

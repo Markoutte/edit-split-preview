@@ -732,7 +732,7 @@ pub fn default_untitled_name(kind: &str) -> &'static str {
         "todo" => "Untitled.todo.txt",
         "dot" => "Untitled.dot",
         "html" => "Untitled.html",
-        "text" => "Untitled.txt",
+        "text" => "Untitled",
         _ => "Untitled.md",
     }
 }
@@ -744,7 +744,7 @@ pub fn default_extension(kind: &str) -> &'static str {
         "todo" => "todo.txt",
         "dot" => "dot",
         "html" => "html",
-        "text" => "txt",
+        "text" => "",
         _ => "md",
     }
 }
@@ -1352,8 +1352,8 @@ mod tests {
         assert_eq!(default_untitled_name("html"), "Untitled.html");
         assert_eq!(default_extension("html"), "html");
         assert_eq!(document_kind_from_wire(Some("text")), "text");
-        assert_eq!(default_untitled_name("text"), "Untitled.txt");
-        assert_eq!(default_extension("text"), "txt");
+        assert_eq!(default_untitled_name("text"), "Untitled");
+        assert_eq!(default_extension("text"), "");
     }
 
     #[test]

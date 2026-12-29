@@ -2438,7 +2438,7 @@ impl App {
             Box::new(move |app, chosen| match chosen {
                 None => app.finish_save(false, then),
                 Some(mut path) => {
-                    if path.extension().is_none() {
+                    if path.extension().is_none() && !chosen_extension.is_empty() {
                         path.set_extension(&chosen_extension);
                     }
                     app.write_and_finish(id, &path, &text, rev, autosave, then);
