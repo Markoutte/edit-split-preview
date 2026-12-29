@@ -743,6 +743,8 @@ const state = {
   workspaceTocCollapsed: new Set(),
   pendingWorkspaceToc: null,
   pendingPreviewHeading: null,
+  sidebarAnimating: false,
+  pendingResizeRefresh: false,
   workspaceRootSignature: '',
   recents: [],
   projectOpen: true,
@@ -22012,6 +22014,17 @@ window.mdtool = {
     updateSidebarSaveButton(data.canSave === true);
   },
 
+  setSidebarAnimating(payload) {
+    const data = payload || {};
+    state.sidebarAnimating = data.animating === true;
+    if (!state.sidebarAnimating && state.pendingResizeRefresh) {
+      state.pendingResizeRefresh = false;
+      window.requestAnimationFrame(() => {
+        if (!state.sidebarAnimating) handleViewportResize();
+      });
+    }
+  },
+
   jqResult(payload) {
     const data = payload || {};
     const request = Number(data.request) || 0;
@@ -23192,6 +23205,13 @@ function cacheDom() {
   dom.chartClose = document.getElementById('chart-close');
 }
 
+function handleViewportResize() {
+  if (editor) editor.refresh();
+  setSplit(state.split, false);
+  if (!dom.lightbox.hidden) fitViewer();
+  if (state.mode === 'split' && state.kind === 'markdown') syncFromEditor(true);
+}
+
 function boot() {
   cacheDom();
   state.csvSettings = loadCsvSettings();
@@ -23274,10 +23294,11 @@ function boot() {
     else cancelAutosave();
   });
   window.addEventListener('resize', () => {
-    if (editor) editor.refresh();
-    setSplit(state.split, false);
-    if (!dom.lightbox.hidden) fitViewer();
-    if (state.mode === 'split' && state.kind === 'markdown') syncFromEditor(true);
+    if (state.sidebarAnimating) {
+      state.pendingResizeRefresh = true;
+      return;
+    }
+    handleViewportResize();
   });
 
   sendUiState();

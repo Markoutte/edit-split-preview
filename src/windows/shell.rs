@@ -1882,9 +1882,8 @@ impl Shell {
             return;
         };
         let t = (start.elapsed().as_secs_f64() / 0.18).min(1.0);
-        let eased = 1.0 - (1.0 - t).powi(3);
         self.sidebar_width =
-            self.sidebar_anim_from + (self.sidebar_target - self.sidebar_anim_from) * eased;
+            self.sidebar_anim_from + (self.sidebar_target - self.sidebar_anim_from) * t;
         if t >= 1.0 {
             self.sidebar_width = self.sidebar_target;
             self.sidebar_anim_start = None;

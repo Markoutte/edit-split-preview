@@ -4293,7 +4293,16 @@ impl App {
         }
         if open || !animate {
             self.broadcast_sidebar_open(open);
+        }
+        if !animate {
             return;
+        }
+        if self.view_ready && self.active != 0 {
+            self.js_call(
+                self.active,
+                "setSidebarAnimating",
+                Some(json!({"animating": true})),
+            );
         }
         // Keep the expand button hidden while the sidebar slides away; show
         // it at the collapsed position once the animation has finished.
@@ -4301,8 +4310,18 @@ impl App {
         self.timers.insert(
             request,
             Box::new(move |app| {
-                if app.sidebar_transition == token {
+                if app.sidebar_transition != token {
+                    return;
+                }
+                if !open {
                     app.broadcast_sidebar_open(false);
+                }
+                if app.view_ready && app.active != 0 {
+                    app.js_call(
+                        app.active,
+                        "setSidebarAnimating",
+                        Some(json!({"animating": false})),
+                    );
                 }
             }),
         );

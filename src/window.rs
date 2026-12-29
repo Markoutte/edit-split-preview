@@ -917,8 +917,22 @@ impl Window {
                 );
             }
         };
+        let broadcast_animating = |animating: bool| {
+            let ids: Vec<u64> = win.borrow().tabs.iter().map(|tab| tab.id).collect();
+            for tab_id in ids {
+                Window::js_call_tab(
+                    win,
+                    tab_id,
+                    "setSidebarAnimating",
+                    Some(json!({"animating": animating})),
+                );
+            }
+        };
         if open || !animate {
             broadcast(open);
+        }
+        if animate {
+            broadcast_animating(true);
         }
         if !animate {
             let mut state = win.borrow_mut();
@@ -941,7 +955,8 @@ impl Window {
         }
         let weak = Rc::downgrade(win);
         let start = std::time::Instant::now();
-        glib::timeout_add_local(Duration::from_millis(16), move || {
+        let anim_sidebar = sidebar.clone();
+        paned.add_tick_callback(move |paned, _clock| {
             let Some(win) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
@@ -949,26 +964,24 @@ impl Window {
                 return glib::ControlFlow::Break;
             }
             let t = (start.elapsed().as_secs_f64() / 0.18).min(1.0);
-            let eased = 1.0 - (1.0 - t).powi(3);
-            let width = from + (to - from) * eased;
+            let width = from + (to - from) * t;
             let done = t >= 1.0;
-            let paned = {
+            {
                 let mut state = win.borrow_mut();
                 state.sidebar_width = if done { to } else { width };
                 if done {
                     state.sidebar_animating = false;
                 }
-                state.paned.clone()
-            };
+            }
             if done {
+                let ids: Vec<u64> =
+                    win.borrow().tabs.iter().map(|tab| tab.id).collect();
                 if open {
                     paned.set_position(to.round() as i32);
                 } else {
                     paned.set_position(0);
-                    sidebar.set_visible(false);
-                    let ids: Vec<u64> =
-                        win.borrow().tabs.iter().map(|tab| tab.id).collect();
-                    for tab_id in ids {
+                    anim_sidebar.set_visible(false);
+                    for tab_id in ids.iter().copied() {
                         Window::js_call_tab(
                             &win,
                             tab_id,
@@ -977,6 +990,14 @@ impl Window {
                         );
                     }
                     Window::focus_active(&win);
+                }
+                for tab_id in ids {
+                    Window::js_call_tab(
+                        &win,
+                        tab_id,
+                        "setSidebarAnimating",
+                        Some(json!({"animating": false})),
+                    );
                 }
                 glib::ControlFlow::Break
             } else {

@@ -337,6 +337,7 @@ body.sidebar-only .project-sidebar,
 body.sidebar-only .project-sidebar.collapsed {
   flex: 1 1 auto;
   width: 100%;
+  padding-top: 0;
   border-right: 0;
   transition: none;
 }
@@ -374,10 +375,21 @@ body.no-sidebar .project-sidebar {
 .project-sidebar-head {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 0;
   flex-shrink: 0;
-  padding: 7px 6px 7px 8px;
+  padding: 0;
   border-bottom: 1px solid var(--border);
+}
+body.sidebar-only .project-sidebar-head {
+  height: 32px;
+  min-height: 32px;
+  border-bottom: 0;
+}
+.project-sidebar-head .project-icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 0;
+  background: var(--bg-subtle);
 }
 .project-title {
   flex: 1;
@@ -392,7 +404,7 @@ body.no-sidebar .project-sidebar {
 .project-head-actions {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 0;
   flex-shrink: 0;
   margin-left: auto;
 }
@@ -598,20 +610,20 @@ html[data-platform="windows"] body.sidebar-only .sidebar-resize {
 }
 .project-expand-btn {
   position: absolute;
-  top: calc(var(--mdv-top-inset) + 6px);
-  left: 7px;
-  z-index: 25;
+  top: 0;
+  left: 0;
+  z-index: 90;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 32px;
+  height: 32px;
   padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg);
+  border: 0;
+  border-radius: 0;
+  background: var(--bg-subtle);
   color: var(--text-faint);
-  box-shadow: var(--shadow);
+  box-shadow: none;
   cursor: pointer;
 }
 .project-expand-btn[hidden] { display: none; }
@@ -1277,7 +1289,7 @@ body.resizing #divider { cursor: col-resize; }
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 0 14px;
+  padding: 0 14px 0 0;
   background: var(--bg-subtle);
   border-top: 1px solid var(--border);
   color: var(--text-faint);
@@ -1308,7 +1320,7 @@ button.status-doc-name {
 button.status-doc-name:hover { background: var(--bg-hover); color: var(--text); }
 button.status-doc-name:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .status-doc-name[hidden] { display: none; }
-.status-tabs-toggle { padding: 3px 5px; }
+.status-tabs-toggle { padding: 3px 5px 3px 0; }
 .status-tabs-toggle svg {
   width: 12px;
   height: 12px;
